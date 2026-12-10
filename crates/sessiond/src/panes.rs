@@ -580,6 +580,12 @@ pub struct SpawnRequest {
     /// The environment of the window that asked for the pane, in place of
     /// the service's own ([`pane_command_as`]); `None`: the service's.
     pub env: Option<Arc<ClientEnv>>,
+    /// A connection a window of this computer asked for (`IntentSsh`,
+    /// feature `REMOTE_MARKS`), checked on receipt: the program is ssh,
+    /// built here with this daemon's own copy of the command that carries
+    /// the marks, and the pane keeps the facts. `launch.argv` is then not
+    /// used.
+    pub remote: Option<Box<crabitty_core::remote_launch::RemoteLaunch>>,
 }
 
 /// A window's environment (`ClientEnv`), without the variables the service
@@ -666,6 +672,15 @@ pub trait PaneFactory: Send {
     fn handed_exit(&mut self, pane: PaneId) -> bool {
         let _ = pane;
         false
+    }
+
+    /// Whether `pane`, just started, is a pane handed over running with a
+    /// connection (a live upgrade, a window that became a session), and
+    /// then whether a command mark had come on it; asked once. Default:
+    /// none.
+    fn handed_via(&mut self, pane: PaneId) -> Option<bool> {
+        let _ = pane;
+        None
     }
 
     /// The engine configuration for a pane of `profile` (for the message
@@ -960,6 +975,7 @@ impl ConfigFactory {
                 .into_iter()
                 .map(OsString::from)
                 .collect(),
+            remote: r.remote.clone(),
             ..LaunchOptions::default()
         }
     }
@@ -971,7 +987,15 @@ impl ConfigFactory {
     /// start their new panes from it.
     #[must_use]
     pub fn prepare(&self, r: &SpawnRequest) -> Prepared {
-        let launch = Self::launch_options(r);
+        let mut launch = Self::launch_options(r);
+        // A connection's marks are lowered by the daemon's own
+        // configuration only, never by a profile's.
+        if let Some(remote) = launch.remote.as_deref() {
+            launch.remote = Some(Box::new(crabitty_core::env::effective_remote(
+                &self.startup.config,
+                remote,
+            )));
+        }
         let (profile, config, warning) = self.startup.launch_config(&launch);
         let mut pc = self.command(&config, &launch, r.env.as_deref());
         crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
@@ -990,6 +1014,7 @@ impl ConfigFactory {
                 warning,
                 program,
                 jobs_token: pc.jobs_token,
+                remote: pc.remote,
             },
         }
     }
@@ -1470,6 +1495,7 @@ mod tests {
             ring: RingConfig::default(),
             prelude: Vec::new(),
             env: None,
+            remote: None,
         };
         let w = r.win_size();
         assert_eq!(

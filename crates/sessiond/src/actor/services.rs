@@ -401,6 +401,19 @@ impl crate::plugins::DaemonClients for Clients<'_> {
             .ok_or_else(|| "the tab could not be opened".into())
     }
 
+    fn open_ssh(
+        &self,
+        session: Option<u64>,
+        launch: crabitty_core::remote_launch::RemoteLaunch,
+    ) -> Result<u64, String> {
+        // The pane this open starts makes the connection (`spawn_with`).
+        let argv = launch.plain_argv();
+        self.0.borrow_mut().spawn_remote = Some(Box::new(launch));
+        let r = self.open_pane(session, None, Some(argv), None);
+        self.0.borrow_mut().spawn_remote = None;
+        r
+    }
+
     /// A plugin's write goes the way of every outside write: the replay
     /// guard, a person when it holds the write, the access log, then the
     /// pane (`actor/control/plugin.rs`).

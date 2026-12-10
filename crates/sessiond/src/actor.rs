@@ -745,6 +745,20 @@ pub(crate) struct Actor {
     dormant_days: u32,
     /// When the dormant sessions were last looked at for their age.
     last_expiry: Instant,
+    /// The connection the pane the next spawn starts makes, for the one
+    /// request that asked for it (`IntentSsh`, a daemon plugin's ssh
+    /// open; `commands`). Cleared when that request is done.
+    spawn_remote: Option<Box<crabitty_core::remote_launch::RemoteLaunch>>,
+    /// The connections of the panes of the session layout a connection
+    /// sends next (`LayoutRemotes`), until that request or another one of
+    /// the same connection.
+    layout_remotes: Option<(
+        ConnId,
+        Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
+    )>,
+    /// The connections of the panes of the session layout being built, by
+    /// pane, each without command marks; taken by their spawns.
+    pane_remotes: BTreeMap<PaneId, Box<crabitty_core::remote_launch::RemoteLaunch>>,
 }
 
 /// See `Actor::adopt_hold`.
@@ -854,6 +868,9 @@ impl Actor {
             config_watch: BTreeSet::new(),
             dormant_days,
             last_expiry: Instant::now(),
+            spawn_remote: None,
+            layout_remotes: None,
+            pane_remotes: BTreeMap::new(),
         }
     }
 
@@ -1560,6 +1577,21 @@ impl Actor {
         let Some(c) = self.tokens_park(conn, c) else {
             return;
         };
+        // The connections of a session layout go only with the layout that
+        // follows them: any other request of the same connection drops
+        // them.
+        if !matches!(
+            c,
+            ControlMsg::LayoutRemotes { .. }
+                | ControlMsg::NewSessionLayout { .. }
+                | ControlMsg::NewSessionLayout2 { .. }
+        ) && self
+            .layout_remotes
+            .as_ref()
+            .is_some_and(|(k, _)| *k == conn)
+        {
+            self.layout_remotes = None;
+        }
         match c {
             ControlMsg::Ping { nonce } => {
                 self.send(conn, ControlMsg::Pong { nonce });
@@ -1720,6 +1752,14 @@ impl Actor {
                     self.asked_by(conn, false, |a| a.intent(conn, id, rev, &intent));
                 }
             }
+            // A pane that is a connection (`commands`).
+            ControlMsg::IntentSsh {
+                id,
+                rev,
+                intent,
+                remote,
+            } => self.ssh_intent(conn, id, rev, &intent, &remote),
+            ControlMsg::LayoutRemotes { remotes } => self.keep_layout_remotes(conn, remotes),
             ControlMsg::ClientArea {
                 cols,
                 rows,
@@ -3460,6 +3500,7 @@ impl Actor {
             },
             prelude,
             env: self.pane_env(sid),
+            remote: self.remote_for_spawn(w, replace),
         };
         let waker = self.wake.waker(w);
         let mut st = PaneState {
@@ -3514,6 +3555,8 @@ impl Actor {
         let handle = PaneHandle::new(w, pane_obj, req.win_size());
         self.h.panes().insert(handle);
         self.panes.insert(w, st);
+        // A connection's fact, from the pane's launch (`commands`).
+        self.via_opened(w);
         self.pane_started(w);
         // Events or output that arrived before the pane was in the table.
         self.wake.kick(w);
@@ -3593,15 +3636,21 @@ impl Actor {
             .get(&sid)
             .and_then(|s| s.on_exit)
             .map_or(self.cfg.on_exit, manage::config_on_exit);
-        let close = match on_exit {
-            OnExit::Close => true,
-            OnExit::Hold => false,
-            OnExit::HoldOnError => e.code == Some(0),
-        };
+        // A connection whose host refused the command marks holds with
+        // the offer to connect without them (`commands`).
+        let refused = self.via_failed_fast(p, e.code, e.signal);
+        let close = !refused
+            && match on_exit {
+                OnExit::Close => true,
+                OnExit::Hold => false,
+                OnExit::HoldOnError => e.code == Some(0),
+            };
         if let Some(st) = self.panes.get_mut(&p) {
             st.exited = Some(e);
             st.command_since_ms = None;
-            if !close {
+            if refused {
+                st.hold = Some(crabitty_core::instance::marks_refused_banner());
+            } else if !close {
                 st.hold = Some(exit_text(&e));
             }
         }

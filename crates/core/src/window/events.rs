@@ -154,6 +154,7 @@ impl TerminalWindow {
         }
         redraw |= self.fallback_wake(host, now);
         self.elevation_wake(host, now);
+        self.ssh_wake(host, now);
         if self.foreground_wake(host, now) {
             self.update_title(host);
             host.chrome_changed();
@@ -283,6 +284,9 @@ impl TerminalWindow {
                 true
             }
             PaneEvent::Exited(status) => {
+                if self.ssh_failed_fast(id, status, now) {
+                    return true;
+                }
                 let Some(st) = self.panes.get_mut(&id) else {
                     return false;
                 };
@@ -630,6 +634,28 @@ impl TerminalWindow {
             return;
         };
         let cwd = st.cwd.as_ref().map(|w| w.path.clone());
+        // A pane this window connected with ssh: a mark came, and the rule
+        // against a flood of them. Marks that are not followed change no
+        // record; a command running when a flood starts ends there.
+        if let Some(v) = st.ssh.as_mut() {
+            v.mark_seen = true;
+            let followed = if kind == PromptKind::OutputStart {
+                v.flood.start(now)
+            } else {
+                !v.flood.flooding(now)
+            };
+            if !followed {
+                if kind == PromptKind::OutputStart
+                    && let Some(r) = st.prompt.running.take()
+                {
+                    let record = r.close(EndState::Superseded, None, now, Vec::new());
+                    log.push_capture(CaptureEvent::End(Box::new(record)));
+                }
+                self.ssh_tell(id, now);
+                return;
+            }
+        }
+        let unmarked = capture_unmarked(&st.pane);
         // Capture events of this mark, in order (`CommandLog::push_capture`).
         let mut events: Vec<CaptureEvent> = Vec::new();
         // A command still running when a prompt (A) or another command
@@ -704,6 +730,8 @@ impl TerminalWindow {
                             user: crate::elevation::local_account(),
                             cols: size.cols,
                             rows: size.rows,
+                            // Known from the launch, never from output.
+                            via: st.ssh.as_ref().map(|v| v.via(unmarked)),
                         }
                     }
                     None => CommandFacts::default(),
@@ -725,8 +753,16 @@ impl TerminalWindow {
                     facts,
                 };
                 if capture {
-                    let (elevation, requested) =
-                        crate::elevation::Sampler::new(now, start.command_line.as_deref());
+                    // A connected pane's foreground program is ssh: never
+                    // looked at, only the line's own `requested` mark.
+                    let (elevation, requested) = if st.ssh.is_some() {
+                        crate::elevation::Sampler::requested_only(
+                            now,
+                            start.command_line.as_deref(),
+                        )
+                    } else {
+                        crate::elevation::Sampler::new(now, start.command_line.as_deref())
+                    };
                     events.push(CaptureEvent::Begin(Box::new(start.clone())));
                     if let Some(m) = requested {
                         events.push(CaptureEvent::Elevated(CommandElevated {
@@ -748,6 +784,7 @@ impl TerminalWindow {
             PromptKind::CommandEnd => {
                 let mut p = std::mem::take(&mut st.prompt);
                 if !capture {
+                    self.ssh_tell(id, now);
                     return;
                 }
                 let record = match p.running.take() {
@@ -791,6 +828,7 @@ impl TerminalWindow {
             self.process
                 .with_plugin_bridge(|b| b.command_started(start));
         }
+        self.ssh_tell(id, now);
     }
 
     /// The program of pane `id` ended: a command still running in it ends
@@ -865,6 +903,171 @@ impl TerminalWindow {
         if let Some(n) = next {
             host.schedule_wake(n);
         }
+    }
+
+    // ------------------------------------------- panes connected with ssh
+
+    /// Tells the plugin host what the terminal knows of pane `id`'s
+    /// connection when its marks mode is not the one told last (the first
+    /// time too), and counts in the command log the command starts a
+    /// flood that ended did not follow. Nothing for other panes.
+    pub(super) fn ssh_tell(&mut self, id: PaneId, now: Instant) {
+        let Some(st) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let unmarked = capture_unmarked(&st.pane);
+        let Some(v) = st.ssh.as_mut() else {
+            return;
+        };
+        if let Some(n) = v.flood.take_ended(now) {
+            self.commands.note_flood(n);
+        }
+        let Some(marks) = v.changed(unmarked) else {
+            return;
+        };
+        let via = crate::plugins::PaneVia {
+            pane: id,
+            launch: v.launch.clone(),
+            marks,
+        };
+        self.process.with_plugin_bridge(|b| b.pane_via(via));
+    }
+
+    /// Pane `id` was placed in this window: one with a connection's fact is
+    /// told to the plugin host (again, when it moved here).
+    pub(super) fn ssh_pane_placed(&mut self, id: PaneId) {
+        let Some(v) = self.panes.get_mut(&id).and_then(|st| st.ssh.as_mut()) else {
+            return;
+        };
+        v.told = None;
+        self.ssh_tell(id, Instant::now());
+    }
+
+    /// The wake's look at the connected panes: a mode that changed (the
+    /// capture's options changed whether panes without marks are kept), a
+    /// flood that ended; and the wake for the end of one that lasts.
+    pub(super) fn ssh_wake(&mut self, host: &mut dyn Host, now: Instant) {
+        let ids: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, st)| st.ssh.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let mut next: Option<Instant> = None;
+        for id in ids {
+            self.ssh_tell(id, now);
+            if let Some(end) = self
+                .panes
+                .get(&id)
+                .and_then(|st| st.ssh.as_ref())
+                .and_then(|v| v.flood.ends())
+            {
+                next = Some(next.map_or(end, |n| n.min(end)));
+            }
+        }
+        if let Some(n) = next {
+            host.schedule_wake(n);
+        }
+    }
+
+    /// The program of pane `id` ended with `status`: when that is the fast
+    /// failure of a connection with command marks
+    /// ([`ViaPane::fast_failure`](crate::instance::ViaPane::fast_failure)),
+    /// the pane holds (whatever `shell.on_exit` says) with the banner that
+    /// offers to connect without them, the plugin that opened it is told,
+    /// and `true` is returned.
+    fn ssh_failed_fast(&mut self, id: PaneId, status: Option<ExitStatus>, now: Instant) -> bool {
+        let Some(st) = self.panes.get_mut(&id) else {
+            return false;
+        };
+        let Some(v) = st.ssh.as_mut() else {
+            return false;
+        };
+        let (code, signal) = status.map_or((None, None), |s| (s.code, s.signal));
+        if !v.fast_failure(now, code, signal) {
+            return false;
+        }
+        v.failed = true;
+        let (source, alias) = (v.launch.source.clone(), v.launch.alias.clone());
+        st.exited = Some(status);
+        st.exit_banner = Some(crate::instance::marks_refused_banner());
+        if id == self.focused_pane() {
+            self.banner = None;
+        }
+        self.process
+            .with_plugin_bridge(|b| b.ssh_marks_failed(&source, id, &alias));
+        true
+    }
+
+    /// A key on pane `id`'s end banner: after a fast failure, Enter
+    /// connects to the same host without command marks in the pane's place
+    /// ("Connect without command marks"); a session's pane asks its daemon
+    /// to start it again that way. `false`: the key is not taken here (the
+    /// banner closes as every end banner does).
+    pub(super) fn ssh_retry_key(&mut self, host: &mut dyn Host, id: PaneId, enter: bool) -> bool {
+        if !enter {
+            return false;
+        }
+        if self.is_session() {
+            // The daemon holds the fact and lowers the marks itself.
+            let refused = self.session_of_this_machine()
+                && self
+                    .state(id)
+                    .exit_banner
+                    .as_deref()
+                    .is_some_and(|b| b.starts_with(crate::instance::MARKS_REFUSED));
+            if refused {
+                let respawn = crabitty_session_proto::intent::Intent::RespawnPane {
+                    pane: super::model::wp(id),
+                };
+                self.session_intent(respawn, Instant::now());
+            }
+            return refused;
+        }
+        let Some((plain, profile, size)) = self.panes.get(&id).and_then(|st| {
+            let v = st.ssh.as_ref().filter(|v| v.failed)?;
+            let size = st.pane.lock().size();
+            Some((v.plain(), st.profile.clone(), size))
+        }) else {
+            return false;
+        };
+        let Ok((profile, config)) = self.profile_config(profile.as_deref()) else {
+            return false;
+        };
+        let (cw, ch) = self.panes.get(&id).map_or((0, 0), |st| st.cell_pixels);
+        let req = crate::instance::PaneRequest {
+            profile,
+            config,
+            command: plain.plain_argv().into_iter().map(Into::into).collect(),
+            working_directory: None,
+            size: crabitty_pty::WinSize {
+                cols: size.cols,
+                rows: size.rows,
+                pixel_width: size.cols.saturating_mul(cw),
+                pixel_height: size.rows.saturating_mul(ch),
+            },
+            notes: Vec::new(),
+            restored_text: Vec::new(),
+            remote: Some(Box::new(plain)),
+        };
+        let pane = match self.spawn(&req) {
+            Ok(p) => p,
+            Err(e) => {
+                self.show_banner(format!("Cannot connect again: {e}"), BannerKind::Warning);
+                host.request_redraw();
+                return true;
+            }
+        };
+        if let Some(old) = self.panes.remove(&id) {
+            old.pane.terminate();
+        }
+        self.place_pane(id, pane, &req);
+        self.renderer.retain_views(&[]);
+        self.plugin_handles_stale();
+        self.record_window();
+        host.chrome_changed();
+        host.request_redraw();
+        true
     }
 
     fn palette_previewing(&self) -> bool {
@@ -1008,4 +1211,11 @@ pub(super) fn exit_text(status: Option<ExitStatus>) -> String {
         _ => "exited".into(),
     };
     format!("The program {what}. Press a key to close.")
+}
+
+/// Whether the capture of `pane` keeps output of panes without marks
+/// (`capture.capture-options.unmarked`); the default when capture is off.
+fn capture_unmarked(pane: &crate::Pane) -> bool {
+    pane.capture_unmarked()
+        .unwrap_or(crate::capture::CaptureOptions::default().unmarked)
 }

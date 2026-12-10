@@ -1391,3 +1391,61 @@ fn a_pane_leaves_from_the_command_line_and_only_for_who_may() {
     assert!(!td.scripts().terminated(p1));
     let _ = td.stop();
 }
+
+/// A connection's facts as a window names them, with `marks`.
+fn layout_remote(
+    marks: crabitty_session_proto::remote::SshMarks,
+) -> crabitty_session_proto::remote::RemoteSpawn {
+    crabitty_session_proto::remote::RemoteSpawn {
+        alias: "web".into(),
+        wsl_distro: None,
+        marks,
+        target: Some("me@web.example:22".into()),
+        jump: None,
+        group: Some("Clients".into()),
+        source: "dev.example.ssh".into(),
+    }
+}
+
+/// Broken, this shows a session layout's pane that the window named as a
+/// connection started without its facts, started with command marks (a
+/// pane started from saved state never sends them), another pane given
+/// them, a refused or out-of-range entry taken, or the names kept past
+/// another request of the connection.
+#[test]
+fn a_session_layouts_connections_start_plain_with_their_facts() {
+    use crabitty_core::remote_launch::RemoteMarks;
+    use crabitty_session_proto::remote::SshMarks;
+    let td = scripted();
+    let c = td.connect();
+    let mut bad = layout_remote(SshMarks::Posix);
+    bad.alias = "-oProxyCommand=sh".into();
+    c.send(ControlMsg::LayoutRemotes {
+        remotes: vec![
+            (1, layout_remote(SshMarks::Posix)),
+            (2, bad),
+            (7, layout_remote(SshMarks::Posix)),
+        ],
+    });
+    let (_, _, _, panes) = from_layout(&c, window_doc(), Some("far"), false, launches()).unwrap();
+    let fact = td
+        .scripts()
+        .request(panes[1])
+        .remote
+        .expect("the connection");
+    assert_eq!(fact.alias, "web");
+    assert_eq!(fact.marks, RemoteMarks::Plain);
+    assert_eq!(fact.group.as_deref(), Some("Clients"));
+    assert!(td.scripts().request(panes[0]).remote.is_none());
+    assert!(td.scripts().request(panes[2]).remote.is_none(), "refused");
+
+    // Another request in between drops them.
+    c.send(ControlMsg::LayoutRemotes {
+        remotes: vec![(0, layout_remote(SshMarks::Posix))],
+    });
+    c.send(ControlMsg::ListSessions { dormant: false });
+    c.expect("the list", |m| matches!(m, ControlMsg::SessionList { .. }));
+    let (_, _, _, later) = from_layout(&c, window_doc(), Some("near"), false, launches()).unwrap();
+    assert!(td.scripts().request(later[0]).remote.is_none());
+    let _ = td.stop();
+}

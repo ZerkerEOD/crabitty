@@ -22,6 +22,19 @@
 //! ([`PaneCapture::bind`]). When the engine reported more than it keeps
 //! for one chunk, the rest of that chunk attaches nothing: the segment then
 //! open ends as a loss.
+//!
+//! **A pane the terminal connected with ssh** (one with a connection's
+//! fact, [`PaneCapture::set_via`]): its host's marks are the main record,
+//! and a host can forge them. So what lies outside commands keeps being
+//! kept as slices after marks were seen (prompt and echo between an end
+//! and the next start; a forged end followed by output is still kept), and
+//! command output stays in its command's segment only, never twice. While
+//! no marks come, an Enter typed while the primary screen shows cuts the
+//! slice there ([`PaneCapture::enter_typed`]; the boundary only, the input
+//! is never kept). More than [`MAX_MARKS_PER_SECOND`] command starts in a
+//! second: the marks are not followed for the rest of that second and the
+//! bytes go to slices ([`MarkFlood`]). Panes without the fact take none
+//! of these paths: the reader thread's work for them is what it was.
 
 pub(crate) mod cut;
 #[cfg(test)]
@@ -70,6 +83,71 @@ pub const SLICE_IDLE: Duration = Duration::from_secs(2);
 pub const SLICE_MIN_AGE: Duration = Duration::from_secs(60);
 /// A slice closes at this age.
 pub const SLICE_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+/// Most command starts a second in a pane with a connection's fact; more
+/// and the marks are not followed for the rest of that second.
+pub const MAX_MARKS_PER_SECOND: u32 = 20;
+/// The second of [`MAX_MARKS_PER_SECOND`].
+pub const FLOOD_SECOND: Duration = Duration::from_secs(1);
+
+/// The rule against a flood of command starts in a pane with a
+/// connection's fact: more than [`MAX_MARKS_PER_SECOND`] in a second and
+/// marks are not followed until that second ends. The capture, the window
+/// and the session daemon each keep one per such pane and apply the same
+/// rule to the same marks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkFlood {
+    /// The start of the second being counted.
+    since: Option<Instant>,
+    /// Command starts in it.
+    count: u32,
+    /// Marks are not followed before this.
+    until: Option<Instant>,
+    /// Command starts not followed since the flood was last told.
+    skipped: u64,
+}
+
+impl MarkFlood {
+    /// A command start (OSC 133 C) at `now`: whether it is followed.
+    pub fn start(&mut self, now: Instant) -> bool {
+        if self.flooding(now) {
+            self.skipped += 1;
+            return false;
+        }
+        self.until = None;
+        let since = match self.since {
+            Some(s) if now.saturating_duration_since(s) < FLOOD_SECOND => s,
+            _ => {
+                self.count = 0;
+                now
+            }
+        };
+        self.since = Some(since);
+        self.count += 1;
+        if self.count > MAX_MARKS_PER_SECOND {
+            self.until = Some(since + FLOOD_SECOND);
+            self.skipped += 1;
+            return false;
+        }
+        true
+    }
+
+    /// Whether marks are not followed at `now`.
+    pub fn flooding(&self, now: Instant) -> bool {
+        self.until.is_some_and(|u| now < u)
+    }
+
+    /// When the flood that lasts ends, while some start was not followed
+    /// and not told yet.
+    pub fn ends(&self) -> Option<Instant> {
+        self.until.filter(|_| self.skipped > 0)
+    }
+
+    /// The command starts not followed in a flood that is over at `now`,
+    /// once; `None` while it lasts or when there was none.
+    pub fn take_ended(&mut self, now: Instant) -> Option<u64> {
+        (self.skipped > 0 && !self.flooding(now)).then(|| std::mem::take(&mut self.skipped))
+    }
+}
 
 pub(crate) type Hub = CaptureHub;
 
@@ -262,8 +340,13 @@ struct PaneState {
     cur: Option<(u64, Entry)>,
     /// Closed segments waiting for the pump, oldest first.
     queue: VecDeque<(u64, Entry)>,
-    /// A C mark was seen: no more slices.
+    /// A C mark was seen: no more slices (in a pane with a connection's
+    /// fact, slices go on between commands).
     marked: bool,
+    /// The pane has a connection's fact.
+    via: bool,
+    /// The flood rule (panes with the fact only).
+    flood: MarkFlood,
     size: (u16, u16),
     /// Capture ended for this pane (closed, or its engine replaced).
     ended: bool,
@@ -412,6 +495,8 @@ impl PaneCapture {
                 cur: None,
                 queue: VecDeque::new(),
                 marked: false,
+                via: false,
+                flood: MarkFlood::default(),
                 size: view.size,
                 ended: false,
                 overflows: 0,
@@ -425,6 +510,37 @@ impl PaneCapture {
     /// The pane.
     pub fn pane(&self) -> PaneId {
         self.pane
+    }
+
+    /// Whether the pane has a connection's fact (module comment): from
+    /// the next chunk on, its slices follow that rule.
+    pub fn set_via(&self, via: bool) {
+        lock(&self.inner).via = via;
+    }
+
+    /// An Enter was typed into the pane: in a pane with a connection's
+    /// fact where no marks came, while the primary screen shows, the open
+    /// slice closes where the output stands now, so the next output starts
+    /// the next slice. Only the boundary: nothing typed is kept.
+    pub fn enter_typed(&self) {
+        let now = Instant::now();
+        let closed = {
+            let mut st = lock(&self.inner);
+            let slice = st
+                .cur
+                .as_ref()
+                .is_some_and(|(_, e)| matches!(e.kind, Kind::Slice { .. }));
+            if st.ended || !st.via || st.marked || st.alt || !slice {
+                false
+            } else {
+                let end = st.last_ground;
+                st.close_cur(&self.hub, end, now);
+                true
+            }
+        };
+        if closed {
+            self.hub.sink.ready();
+        }
     }
 
     /// The hub it belongs to.
@@ -731,7 +847,14 @@ impl PaneState {
         if from >= to {
             return;
         }
-        if unmarked && !self.marked && self.cur.is_none() && self.at_ground {
+        // Slices: a pane without marks when asked for; a pane with a
+        // connection's fact also between commands once marks came.
+        let slicing = if self.via {
+            unmarked || self.marked
+        } else {
+            unmarked && !self.marked
+        };
+        if slicing && self.cur.is_none() && self.at_ground {
             self.open(
                 hub,
                 Kind::Slice {
@@ -766,6 +889,27 @@ impl PaneState {
                 // After the terminator the parser is in ground again.
                 self.last_ground = after;
                 self.at_ground = true;
+                // A flood in a pane with a connection's fact: the marks
+                // are not followed, the bytes go on into the slice. A
+                // command open when it began ends at its start.
+                if self.via
+                    && (if kind == PromptKind::OutputStart {
+                        !self.flood.start(now)
+                    } else {
+                        self.flood.flooding(now)
+                    })
+                {
+                    if kind == PromptKind::OutputStart
+                        && self
+                            .cur
+                            .as_ref()
+                            .is_some_and(|(_, e)| matches!(e.kind, Kind::Command { .. }))
+                    {
+                        self.close_cur(hub, before, now);
+                    }
+                    self.marked = true;
+                    return;
+                }
                 match kind {
                     PromptKind::OutputStart => {
                         self.close_cur(hub, before, now);

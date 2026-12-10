@@ -76,6 +76,7 @@ fn request(profile: Option<&str>) -> SpawnRequest {
         ring: crabitty_core::stream::RingConfig { bytes: 1 << 16 },
         prelude: Vec::new(),
         env: None,
+        remote: None,
     }
 }
 
@@ -1114,4 +1115,53 @@ fn the_list_and_the_settings_table_agree() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Broken, this shows a connection's command marks kept although the
+/// person switched shell integration off in the daemon's configuration,
+/// or lowered by something other than that setting.
+#[test]
+fn only_the_persons_setting_lowers_a_connections_marks() {
+    use crabitty_core::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+    let r = RemoteLaunch::new(
+        "web",
+        RemoteEnv::Native,
+        RemoteMarks::Posix,
+        None,
+        None,
+        None,
+        "dev.example.ssh",
+    )
+    .unwrap();
+    let asked = SpawnRequest {
+        remote: Some(Box::new(r.clone())),
+        ..request(None)
+    };
+    let argv = |p: &crate::panes::Prepared| -> Vec<String> {
+        std::iter::once(&p.command.program)
+            .chain(&p.command.args)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    let on = ConfigFactory::new(startup(config(""))).prepare(&asked);
+    assert_eq!(
+        on.launch.remote.as_ref().map(|r| r.marks),
+        Some(RemoteMarks::Posix)
+    );
+    assert!(
+        crabitty_core::env::holds_marks(&argv(&on)),
+        "{:?}",
+        argv(&on)
+    );
+    let off =
+        ConfigFactory::new(startup(config("shell_integration.enabled = false\n"))).prepare(&asked);
+    assert_eq!(
+        off.launch.remote.as_ref().map(|r| r.marks),
+        Some(RemoteMarks::Plain)
+    );
+    assert!(
+        !crabitty_core::env::holds_marks(&argv(&off)),
+        "{:?}",
+        argv(&off)
+    );
 }

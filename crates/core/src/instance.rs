@@ -100,6 +100,9 @@ pub struct WindowRequest {
     /// session `profile`, `command` and `working_directory` describe its
     /// first pane.
     pub session: Option<crate::launch::SessionWindow>,
+    /// The first pane is a connection a plugin asked for
+    /// ([`LaunchOptions::remote`]); `command` is then not used.
+    pub remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
 }
 
 impl WindowRequest {
@@ -111,6 +114,7 @@ impl WindowRequest {
             profile: self.profile.clone(),
             command: self.command.clone(),
             working_directory: self.working_directory.clone(),
+            remote: self.remote.clone(),
             ..LaunchOptions::default()
         }
     }
@@ -168,6 +172,10 @@ pub struct PaneRequest {
     /// [`restore::restored_prefix`](crate::restore::restored_prefix).
     /// Usually empty.
     pub restored_text: Vec<u8>,
+    /// A connection a plugin asked for (plugin API 1.6): the program is
+    /// ssh, built from these facts ([`LaunchOptions::remote`]), and the
+    /// pane keeps them. `command` is then not used.
+    pub remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
 }
 
 /// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
@@ -232,6 +240,7 @@ pub fn spawn_request_window(
     let launch = LaunchOptions {
         working_directory: req.working_directory.clone(),
         command: req.command.clone(),
+        remote: req.remote.clone(),
         ..LaunchOptions::default()
     };
     let mut pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
@@ -255,6 +264,7 @@ pub fn spawn_request_window(
         warning: None,
         program,
         jobs_token: pc.jobs_token,
+        remote: pc.remote,
     });
     pane.set_started_with(&req.command);
     Ok(pane)
@@ -391,6 +401,7 @@ impl Instance {
             as_tab,
             activation_token: request.activation_token.clone(),
             session,
+            remote: None,
         };
         Ok(match self.most_recent() {
             Some(target) if as_tab => OpenTarget::Tab(target, req),
@@ -1454,6 +1465,152 @@ pub struct CommandFacts {
     pub cols: u16,
     /// See `cols`.
     pub rows: u16,
+    /// The connection the terminal itself started in the pane, when it
+    /// is one ([`crate::PaneLaunch::remote`]): known from the launch,
+    /// never from output, so a host cannot forge it (unlike `host`).
+    pub via: Option<Box<RemoteVia>>,
+}
+
+/// What the terminal knows of the connection of a command's pane: the
+/// facts of the launch and what became of the command marks
+/// ([`ViaPane::mode`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteVia {
+    /// The connection as it was started.
+    pub launch: crate::remote_launch::RemoteLaunch,
+    /// The marks mode when the command started.
+    pub marks: crate::remote_launch::ViaMarks,
+}
+
+/// A pane with a connection's fact ends "fast" when its program ends
+/// within this long of the start (`ViaPane::fast_failure`).
+pub const FAST_FAILURE: Duration = Duration::from_secs(3);
+
+/// What a window or the session daemon follows of a pane it connected
+/// with ssh: the launch's facts, the marks mode told last, whether a mark
+/// came, and the rule against a flood of marks
+/// ([`crate::capture::MarkFlood`]). Made from the pane's launch only.
+#[derive(Clone, Debug)]
+pub struct ViaPane {
+    /// The connection as it was started (marks lowered when integration
+    /// was off).
+    pub launch: crate::remote_launch::RemoteLaunch,
+    /// The mode told last; `None` before the first telling.
+    pub told: Option<crate::remote_launch::ViaMarks>,
+    /// When the pane was started.
+    pub opened: Instant,
+    /// A prompt mark came from the host.
+    pub mark_seen: bool,
+    /// The flood rule.
+    pub flood: crate::capture::MarkFlood,
+    /// Its program ended as a fast failure ([`Self::fast_failure`]).
+    pub failed: bool,
+    /// The connection was taken over running (a live upgrade, a window
+    /// that became a session): its start was elsewhere, so its end is
+    /// never a fast failure here.
+    pub handed: bool,
+}
+
+impl ViaPane {
+    /// A pane started now with `launch`.
+    #[must_use]
+    pub fn new(launch: crate::remote_launch::RemoteLaunch, now: Instant) -> Self {
+        Self {
+            launch,
+            told: None,
+            opened: now,
+            mark_seen: false,
+            flood: crate::capture::MarkFlood::default(),
+            failed: false,
+            handed: false,
+        }
+    }
+
+    /// A connection taken over running at `now` (a live upgrade, a window
+    /// that became a session), with `marked`: a command mark had come on
+    /// it already, so its marks mode is what it was.
+    #[must_use]
+    pub fn handed(launch: crate::remote_launch::RemoteLaunch, marked: bool, now: Instant) -> Self {
+        Self {
+            mark_seen: marked,
+            handed: true,
+            ..Self::new(launch, now)
+        }
+    }
+
+    /// The marks mode: `injected` once a mark came after a launch with
+    /// marks; else `fallback-enter` (entries cut at each Enter), or
+    /// `plain` when the capture keeps no pane without marks (`unmarked`
+    /// off).
+    #[must_use]
+    pub fn mode(&self, unmarked: bool) -> crate::remote_launch::ViaMarks {
+        use crate::remote_launch::{RemoteMarks, ViaMarks};
+        if self.launch.marks != RemoteMarks::Plain && self.mark_seen {
+            ViaMarks::Injected
+        } else if unmarked {
+            ViaMarks::FallbackEnter
+        } else {
+            ViaMarks::Plain
+        }
+    }
+
+    /// The mode now, when it differs from the one told last (it is then
+    /// the one told).
+    pub fn changed(&mut self, unmarked: bool) -> Option<crate::remote_launch::ViaMarks> {
+        let now = self.mode(unmarked);
+        (self.told != Some(now)).then(|| {
+            self.told = Some(now);
+            now
+        })
+    }
+
+    /// The fact for a command that starts now.
+    #[must_use]
+    pub fn via(&self, unmarked: bool) -> Box<RemoteVia> {
+        Box::new(RemoteVia {
+            launch: self.launch.clone(),
+            marks: self.mode(unmarked),
+        })
+    }
+
+    /// Whether the program's end at `now` with `code` or `signal` is the
+    /// fast failure of command marks the host did not accept: a launch
+    /// with marks started here (not [`Self::handed`]), an end within
+    /// [`FAST_FAILURE`] of the start, a status other than 0 (an exit code
+    /// or a signal), and no mark seen. Each condition alone is not one.
+    #[must_use]
+    pub fn fast_failure(&self, now: Instant, code: Option<i32>, signal: Option<i32>) -> bool {
+        self.launch.marks != crate::remote_launch::RemoteMarks::Plain
+            && !self.handed
+            && now.saturating_duration_since(self.opened) < FAST_FAILURE
+            && (code.is_some_and(|c| c != 0) || signal.is_some())
+            && !self.mark_seen
+    }
+
+    /// The same connection without command marks (what "Connect without
+    /// command marks" opens).
+    #[must_use]
+    pub fn plain(&self) -> crate::remote_launch::RemoteLaunch {
+        let mut l = self.launch.clone();
+        l.marks = crate::remote_launch::RemoteMarks::Plain;
+        l
+    }
+}
+
+/// What a pane's end banner says when the host did not accept the command
+/// marks (a fast failure, [`ViaPane::fast_failure`]), before the action.
+pub const MARKS_REFUSED: &str = "The host did not accept the command marks.";
+
+/// The action of that banner.
+pub const CONNECT_WITHOUT_MARKS: &str = "Connect without command marks";
+
+/// The whole end banner of a fast failure: what happened and the keys.
+#[must_use]
+pub fn marks_refused_banner() -> String {
+    format!(
+        "{MARKS_REFUSED} Press Enter to {} or another key to close.",
+        CONNECT_WITHOUT_MARKS.to_lowercase()
+    )
 }
 
 /// How a command's record closed (session-control spec 2.3).
@@ -1614,6 +1771,9 @@ struct LogInner {
     last_capture: u64,
     /// Commands per pane in this run.
     cmds: std::collections::BTreeMap<u64, u64>,
+    /// Command starts of connected panes not followed in a flood of marks
+    /// (`capture::MarkFlood`), not drained yet.
+    flood: u64,
 }
 
 /// Most capture events a [`CommandLog`] holds; more are counted as lost.
@@ -1630,6 +1790,12 @@ pub struct CaptureDrain {
     pub events: Vec<crate::plugins::CaptureEvent>,
     /// Events dropped because the queue was full, since the last drain.
     pub lost: u64,
+    /// Command starts a pane the terminal connected with ssh sent faster
+    /// than they are followed (more than
+    /// [`MAX_MARKS_PER_SECOND`](crate::capture::MAX_MARKS_PER_SECOND) a
+    /// second), since the last drain: one gap each flood. The host tells
+    /// them as a loss of its own limit.
+    pub flood: u64,
 }
 
 impl LogInner {
@@ -1720,6 +1886,17 @@ impl CommandLog {
         CaptureDrain {
             events: i.capture.drain(..).collect(),
             lost: std::mem::take(&mut i.capture_missed),
+            flood: std::mem::take(&mut i.flood),
+        }
+    }
+
+    /// `n` command starts of a connected pane were not followed in a flood
+    /// that ended (kept only while a subscriber is attached, as capture
+    /// events are).
+    pub fn note_flood(&self, n: u64) {
+        let mut i = lock(&self.inner);
+        if i.attached {
+            i.flood = i.flood.saturating_add(n);
         }
     }
 
@@ -2492,6 +2669,7 @@ pub fn session_request(o: &crabitty_ipc::OpenSessionWindow) -> WindowRequest {
             note: o.note.as_deref().and_then(crate::launch::clean_note),
             ..crate::launch::SessionWindow::default()
         }),
+        remote: None,
     }
 }
 
@@ -2514,5 +2692,84 @@ pub fn launch_session(launch: &LaunchOptions, config: &Config) -> Option<WindowR
         as_tab: false,
         activation_token: None,
         session: Some(session),
+        remote: None,
     })
+}
+
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks, ViaMarks};
+
+    fn via(marks: RemoteMarks, now: Instant) -> ViaPane {
+        ViaPane::new(
+            RemoteLaunch::new("web", RemoteEnv::Native, marks, None, None, None, "p.x.y").unwrap(),
+            now,
+        )
+    }
+
+    /// Broken, this shows one of the conditions of a fast failure enough
+    /// on its own (a person who logs out at once, a host without marks
+    /// asked for, a slow failure, a host that did mark) to offer a plain
+    /// connection and tell the plugin that marks failed.
+    #[test]
+    fn a_fast_failure_needs_every_condition() {
+        let t0 = Instant::now();
+        let soon = t0 + Duration::from_millis(500);
+        let v = via(RemoteMarks::Posix, t0);
+        assert!(v.fast_failure(soon, Some(255), None));
+        assert!(v.fast_failure(soon, None, Some(9)), "a signal");
+        assert!(!v.fast_failure(soon, Some(0), None), "status 0");
+        assert!(!v.fast_failure(soon, None, None), "no status known");
+        assert!(
+            !v.fast_failure(t0 + FAST_FAILURE, Some(255), None),
+            "too late"
+        );
+        assert!(!via(RemoteMarks::Plain, t0).fast_failure(soon, Some(255), None));
+        let mut marked = via(RemoteMarks::PowerShell, t0);
+        marked.mark_seen = true;
+        assert!(!marked.fast_failure(soon, Some(255), None), "a mark came");
+        assert_eq!(v.plain().marks, RemoteMarks::Plain);
+        assert_eq!(v.plain().alias, "web");
+    }
+
+    /// Broken, this shows `injected` claimed before a mark came or for a
+    /// launch without marks, the capture's choice not to keep unmarked
+    /// panes ignored, or an unchanged mode told again.
+    #[test]
+    fn the_marks_mode_follows_the_launch_the_marks_and_the_capture() {
+        let t0 = Instant::now();
+        let mut v = via(RemoteMarks::Posix, t0);
+        assert_eq!(v.changed(true), Some(ViaMarks::FallbackEnter));
+        assert_eq!(v.changed(true), None, "told once");
+        assert_eq!(v.changed(false), Some(ViaMarks::Plain));
+        v.mark_seen = true;
+        assert_eq!(v.changed(false), Some(ViaMarks::Injected));
+        assert_eq!(v.via(true).marks, ViaMarks::Injected);
+        let mut p = via(RemoteMarks::Plain, t0);
+        p.mark_seen = true;
+        assert_eq!(p.mode(true), ViaMarks::FallbackEnter);
+        assert_eq!(p.mode(false), ViaMarks::Plain);
+        // What the person reads names the action.
+        let b = marks_refused_banner();
+        assert!(b.starts_with(MARKS_REFUSED), "{b}");
+        assert!(b.contains("connect without command marks"), "{b}");
+    }
+
+    /// Broken, this shows a connection taken over running (a live
+    /// upgrade, a window that became a session) losing its marks mode, or
+    /// its end soon after the take-over taken for a host that refused the
+    /// marks (the person would be offered a plain connection for nothing).
+    #[test]
+    fn a_handed_connection_keeps_its_mode_and_never_fails_fast() {
+        let t0 = Instant::now();
+        let soon = t0 + Duration::from_millis(500);
+        let launch = via(RemoteMarks::Posix, t0).launch;
+        let marked = ViaPane::handed(launch.clone(), true, t0);
+        assert_eq!(marked.mode(true), ViaMarks::Injected);
+        assert!(!marked.fast_failure(soon, Some(255), None));
+        let quiet = ViaPane::handed(launch, false, t0);
+        assert_eq!(quiet.mode(true), ViaMarks::FallbackEnter);
+        assert!(!quiet.fast_failure(soon, Some(255), None));
+    }
 }

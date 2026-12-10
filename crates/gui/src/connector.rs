@@ -945,6 +945,14 @@ impl Connector {
         } else {
             Prelude::None
         };
+        // The panes that are connections go right before the layout, to a
+        // service that offers the bit (`send_call` sends nothing to one
+        // without it, which runs the launches as they are).
+        if !l.remotes.is_empty() {
+            let _ = conn.send_call(crabitty_session_proto::msg::ControlMsg::LayoutRemotes {
+                remotes: l.remotes.clone(),
+            });
+        }
         let built = conn
             .new_session_layout_with(
                 l.layout.clone(),
@@ -3088,6 +3096,14 @@ impl SessionLink for PendingLink {
 
     fn features(&self) -> u64 {
         self.with(|s| s.link.as_ref().map_or(0, |l| l.features()))
+    }
+
+    fn send_intent_ssh(
+        &self,
+        i: Intent,
+        remote: crabitty_session_proto::remote::RemoteSpawn,
+    ) -> Option<IntentId> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.send_intent_ssh(i, remote)))
     }
 
     fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {

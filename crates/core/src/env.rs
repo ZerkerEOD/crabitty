@@ -24,6 +24,14 @@
 //!   adds the injection of [`crate::integration`] for a recognised shell
 //!   when `shell_integration.enabled` is on; its variables come after
 //!   `[shell] env`.
+//! - A connection a plugin asked for (`LaunchOptions::remote`): the
+//!   program is ssh, built here from the checked facts ([`remote_argv`]),
+//!   for a window and for the session daemon alike. With command marks
+//!   asked for, the one remote command of [`crate::remote_marks`] is the
+//!   last argument, whole. Whoever starts the pane lowers the marks first
+//!   when the person's own configuration has `shell_integration.enabled =
+//!   false` ([`effective_remote`]); a profile's own setting never does.
+//!   Nothing is injected into the local program.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -78,6 +86,76 @@ pub struct PaneCommand {
     /// `<ENV_PREFIX>_JOBS_TOKEN` (bash, zsh and fish with integration and
     /// `jobs.enabled`; background-tasks spec 7.2).
     pub jobs_token: Option<crate::jobs::JobsToken>,
+    /// The connection this pane makes, as it was started: the launch's,
+    /// with the marks lowered to none when shell integration is off. The
+    /// pane keeps it ([`crate::PaneLaunch::remote`]).
+    pub remote: Option<crate::remote_launch::RemoteLaunch>,
+}
+
+/// The program and arguments of a connection with the command marks
+/// `marks` (the launch's, or none):
+/// - none: [`RemoteLaunch::plain_argv`](crate::remote_launch::RemoteLaunch::plain_argv);
+/// - POSIX or PowerShell: `ssh -t -- <alias> <command>`, the command being
+///   [`crate::remote_marks::posix_command`] or
+///   [`crate::remote_marks::powershell_command`] as one argument;
+/// - from WSL: `wsl.exe -d <distro> --exec ssh -t -- <alias> <command>`
+///   (`--exec` runs ssh without the distribution's shell, which would
+///   otherwise read the command a second time).
+///
+/// Built from the checked alias and distribution only.
+#[must_use]
+pub fn remote_argv(
+    r: &crate::remote_launch::RemoteLaunch,
+    marks: crate::remote_launch::RemoteMarks,
+) -> Vec<String> {
+    use crate::remote_launch::{RemoteEnv, RemoteMarks};
+    let word = match marks {
+        RemoteMarks::Plain => return r.plain_argv(),
+        RemoteMarks::Posix => crate::remote_marks::posix_command(),
+        RemoteMarks::PowerShell => crate::remote_marks::powershell_command(),
+    };
+    let mut out = Vec::with_capacity(9);
+    if let RemoteEnv::Wsl { distro } = &r.env {
+        out.extend(["wsl.exe".to_owned(), "-d".to_owned(), distro.clone()]);
+        out.push("--exec".to_owned());
+    }
+    out.extend([
+        "ssh".to_owned(),
+        "-t".to_owned(),
+        "--".to_owned(),
+        r.alias.clone(),
+        word.to_owned(),
+    ]);
+    out
+}
+
+/// Whether `argv` holds a command marks word of [`remote_argv`]: the
+/// program of a connection with command marks, as the system reports what
+/// runs in a pane. Such a list is never saved: a pane started again from
+/// saved state connects without marks.
+#[must_use]
+pub fn holds_marks(argv: &[String]) -> bool {
+    let posix = crate::remote_marks::posix_command();
+    let powershell = crate::remote_marks::powershell_command();
+    argv.iter().any(|a| a == posix || a == powershell)
+}
+
+/// The connection a pane makes for `r` under the person's own
+/// configuration `config` (never a profile's: a profile a plugin
+/// contributes has integration off for its local program): the marks
+/// asked for, or none when `shell_integration.enabled` is off. Called by
+/// whoever starts the pane (the window, a window's first pane, the
+/// daemon's factory), before [`pane_command_with`].
+#[must_use]
+pub fn effective_remote(
+    config: &Config,
+    r: &crate::remote_launch::RemoteLaunch,
+) -> crate::remote_launch::RemoteLaunch {
+    let mut r = r.clone();
+    if !config.shell_integration.enabled {
+        r.marks = crate::remote_launch::RemoteMarks::Plain;
+    }
+    r
 }
 
 /// Where [`pane_command_with`] reads the parent environment and puts the
@@ -118,6 +196,28 @@ pub fn pane_command_with(
     injected: &[OsString],
     env: &SpawnEnv<'_>,
 ) -> PaneCommand {
+    if let Some(remote) = launch.remote.as_deref() {
+        // The program is ssh, built here; nothing is injected into it
+        // (the marks travel in its last argument, already lowered by the
+        // caller under the person's own configuration).
+        let remote = remote.clone();
+        let argv = remote_argv(&remote, remote.marks);
+        let plain = LaunchOptions {
+            command: argv.into_iter().map(OsString::from).collect(),
+            remote: None,
+            ..launch.clone()
+        };
+        let command = build(&config.shell, &plain, injected, env.windows, env.var);
+        let kind = ShellKind::from_program(&command.program.to_string_lossy());
+        return PaneCommand {
+            command,
+            kind,
+            integrated: false,
+            error: None,
+            jobs_token: None,
+            remote: Some(remote),
+        };
+    }
     let mut command = build(&config.shell, launch, injected, env.windows, env.var);
     let kind = ShellKind::from_program(&command.program.to_string_lossy());
     let mut out = PaneCommand {
@@ -126,6 +226,7 @@ pub fn pane_command_with(
         integrated: false,
         error: None,
         jobs_token: None,
+        remote: None,
     };
     if config.shell_integration.enabled {
         // The child's environment as the shell will see it before injection:
@@ -896,5 +997,179 @@ mod tests {
         let _ = std::fs::remove_dir_all(
             std::env::temp_dir().join(format!("core-env-pane-{}", std::process::id())),
         );
+    }
+
+    fn connection(
+        env: crate::remote_launch::RemoteEnv,
+        marks: crate::remote_launch::RemoteMarks,
+    ) -> crate::remote_launch::RemoteLaunch {
+        crate::remote_launch::RemoteLaunch::new(
+            "web",
+            env,
+            marks,
+            Some("me@web.example:22"),
+            None,
+            Some("Clients"),
+            "dev.example.ssh",
+        )
+        .unwrap()
+    }
+
+    fn remote_pane(
+        config: &Config,
+        r: crate::remote_launch::RemoteLaunch,
+        windows: bool,
+    ) -> PaneCommand {
+        let e = env_of(&[("HOME", "/home/u"), ("USERPROFILE", r"C:\Users\u")]);
+        pane_command_with(
+            config,
+            &LaunchOptions {
+                // Never used for a connection: the program is built from
+                // the facts.
+                command: vec!["evil".into(), "-rf".into()],
+                remote: Some(Box::new(r)),
+                ..LaunchOptions::default()
+            },
+            &[],
+            &SpawnEnv {
+                windows,
+                var: &e,
+                scripts_dir: None,
+            },
+        )
+    }
+
+    fn argv_of(p: &PaneCommand) -> Vec<String> {
+        std::iter::once(&p.command.program)
+            .chain(&p.command.args)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Broken, this shows a connection's program taken from the launch's
+    /// command (a plugin's argv) instead of being built here, the command
+    /// that carries the marks split, changed or given twice, the WSL form
+    /// passing it through the distribution's shell (`--` in place of
+    /// `--exec`), a missing `-t` (the remote shell would get no terminal),
+    /// or integration injected into ssh.
+    #[test]
+    fn a_connection_builds_its_own_argv_for_each_mode_and_system() {
+        use crate::remote_launch::{RemoteEnv, RemoteMarks};
+        let config = Config::default();
+        let wsl = || RemoteEnv::Wsl {
+            distro: "Ubuntu-24.04".into(),
+        };
+        let posix = crate::remote_marks::posix_command();
+        let ps = crate::remote_marks::powershell_command();
+        let cases: Vec<(RemoteEnv, RemoteMarks, Vec<&str>)> = vec![
+            (
+                RemoteEnv::Native,
+                RemoteMarks::Plain,
+                vec!["ssh", "--", "web"],
+            ),
+            (
+                RemoteEnv::Native,
+                RemoteMarks::Posix,
+                vec!["ssh", "-t", "--", "web", posix],
+            ),
+            (
+                RemoteEnv::Native,
+                RemoteMarks::PowerShell,
+                vec!["ssh", "-t", "--", "web", ps],
+            ),
+            (
+                wsl(),
+                RemoteMarks::Plain,
+                vec!["wsl.exe", "-d", "Ubuntu-24.04", "--", "ssh", "--", "web"],
+            ),
+            (
+                wsl(),
+                RemoteMarks::Posix,
+                vec![
+                    "wsl.exe",
+                    "-d",
+                    "Ubuntu-24.04",
+                    "--exec",
+                    "ssh",
+                    "-t",
+                    "--",
+                    "web",
+                    posix,
+                ],
+            ),
+            (
+                wsl(),
+                RemoteMarks::PowerShell,
+                vec![
+                    "wsl.exe",
+                    "-d",
+                    "Ubuntu-24.04",
+                    "--exec",
+                    "ssh",
+                    "-t",
+                    "--",
+                    "web",
+                    ps,
+                ],
+            ),
+        ];
+        for windows in [false, true] {
+            for (env, marks, want) in &cases {
+                let r = connection(env.clone(), *marks);
+                let p = remote_pane(&config, r.clone(), windows);
+                let got = argv_of(&p);
+                assert_eq!(got, *want, "{env:?} {marks:?} windows={windows}");
+                assert!(!p.integrated && p.jobs_token.is_none() && p.error.is_none());
+                assert!(!p.command.login);
+                assert_eq!(p.remote.as_ref(), Some(&r));
+                // The word is there once, whole, and nothing is added to it.
+                for word in [posix, ps] {
+                    let n = got.iter().filter(|a| a.as_str() == word).count();
+                    let asked = (word == posix && *marks == RemoteMarks::Posix)
+                        || (word == ps && *marks == RemoteMarks::PowerShell);
+                    assert_eq!(n, usize::from(asked), "{marks:?}");
+                    assert!(
+                        !got.iter().any(|a| a != word && a.contains(word)),
+                        "the word inside another argument"
+                    );
+                }
+                // The environment is a pane's: TERM and the scrubbed names.
+                assert!(get(&p.command, "TERM").is_some());
+                assert_eq!(get(&p.command, "LINES"), Some(&None));
+                assert_eq!(remote_argv(&r, *marks), *want);
+            }
+        }
+    }
+
+    /// Broken, this shows the command marks sent to a host although the
+    /// person switched shell integration off: the connection must then be
+    /// plain, on every system, and the pane must know it was; or the marks
+    /// lowered by a pane's own configuration (a profile a plugin
+    /// contributes has integration off for its local program).
+    #[test]
+    fn integration_off_connects_without_marks() {
+        use crate::remote_launch::{RemoteEnv, RemoteMarks};
+        let mut config = Config::default();
+        config.shell_integration.enabled = false;
+        for env in [
+            RemoteEnv::Native,
+            RemoteEnv::Wsl {
+                distro: "Debian".into(),
+            },
+        ] {
+            for marks in [RemoteMarks::Posix, RemoteMarks::PowerShell] {
+                let r = connection(env.clone(), marks);
+                for windows in [false, true] {
+                    let p = remote_pane(&config, effective_remote(&config, &r), windows);
+                    assert_eq!(argv_of(&p), r.plain_argv(), "{env:?} {marks:?}");
+                    assert_eq!(p.remote.as_ref().map(|r| r.marks), Some(RemoteMarks::Plain));
+                    // A pane's own (profile's) configuration with
+                    // integration off lowers nothing: only the person's
+                    // own does, through `effective_remote`.
+                    let kept = remote_pane(&config, r.clone(), windows);
+                    assert_eq!(argv_of(&kept), remote_argv(&r, marks), "{env:?} {marks:?}");
+                }
+            }
+        }
     }
 }

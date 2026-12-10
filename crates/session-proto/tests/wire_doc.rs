@@ -111,6 +111,7 @@ fn the_kind_tables_match_the_codec() {
                 features::SHOWN => "(`SHOWN`)",
                 features::HOST_STATS => "(`HOST_STATS`)",
                 features::CONFIG_STATE => "(`CONFIG_STATE`)",
+                features::REMOTE_MARKS => "(`REMOTE_MARKS`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

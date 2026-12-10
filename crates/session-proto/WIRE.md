@@ -358,12 +358,46 @@ While a problem is set the daemon keeps the settings it had. A daemon whose
 file could not be read when it started runs with the defaults and says so
 in the same way. A peer from another account is never granted the bit.
 
+**Panes connected with ssh** (feature `REMOTE_MARKS`, bit 33). The kinds
+0xCC and 0xCD need the bit; a peer without it is sent none and may send
+none.
+`IntentSsh` is a layout intent that opens a pane (`NewTab` or `Split`; any
+other intent in it is a protocol error) whose program the daemon builds
+itself from `remote`: `ssh -- <alias>`, or with command marks asked for
+`ssh -t -- <alias> <command>` with the daemon's own copy of that command,
+and from a WSL distribution `wsl.exe -d <distro> --exec ssh …`. The
+client never sends a program or its arguments for it; the intent's own
+`argv` is not used. The daemon checks the alias and the distribution name
+by their rules and cleans `target`, `jump` and `group` (control and hidden
+format characters removed, cut to their caps); a fact it refuses is
+answered `IntentResult` with `Failed`. With `[shell_integration] enabled =
+false` in the daemon's configuration the pane connects without marks. The
+daemon keeps the facts with the pane (over a live upgrade too) and fills
+the commands' and its plugin host's facts from them, never from the
+pane's output. Answered `IntentResult`, as `Intent`. A peer from another
+account is never granted the bit.
+
+`RemoteSpawn`: `alias: String` (1 to 255), `wsl_distro: Option<String>`
+(≤ 64), `marks: SshMarks`, `target: Option<String>` (≤ 300), `jump:
+Option<String>` (≤ 300), `group: Option<String>` (≤ 64), `source: String`
+(the plugin id, 1 to 64); no NUL in any of them. `SshMarks`: 0 `Plain`,
+1 `Posix`, 2 `PowerShell`.
+
+`LayoutRemotes` names the connections of the panes of the
+`NewSessionLayout` or `NewSessionLayout2` the same connection sends next:
+`(i, remote)` for `launches[i]` (at most 1040 entries, each index below
+1040). The daemon starts each such pane as that connection, always
+without command marks (a pane started from saved state never sends them),
+and keeps its facts; an entry it refuses, or one past the launches, leaves
+that pane to its launch. It is not answered; any other request of the
+connection before the layout drops it.
+
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0xBE to 0xBF, 0xCC to 0xCF,
+reused by accident: 0xBE to 0xBF, 0xCE to 0xCF,
 0xD8 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
@@ -497,6 +531,8 @@ one of them it is unknown.
 | 0xC9 | `HostStats` | C | `HostSample` (`HOST_STATS`) |
 | 0xCA | `ConfigWatch` | C | — (`CONFIG_STATE`) |
 | 0xCB | `ConfigState` | C | `problem: Option<String>` (≤ 4096; `None`: the daemon runs with what its config file says; otherwise one sentence for a person) (`CONFIG_STATE`) |
+| 0xCC | `IntentSsh` | C | `id: u64`, `rev: u64`, `intent: Intent` (`NewTab` or `Split`), `remote: RemoteSpawn` (`REMOTE_MARKS`) |
+| 0xCD | `LayoutRemotes` | L | `remotes: Vec<(u32, RemoteSpawn)>` (≤ 1040; each index < 1040) (`REMOTE_MARKS`) |
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
 | 0xD1 | `Here` | C | `session: SessionId`, `pane: PaneId` (`PROMOTE`) |
 | 0xD2 | `Nowhere` | C | — (`PROMOTE`) |
@@ -656,6 +692,8 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `HostStats` | daemon, to a subscribed connection | — |
 | `ConfigWatch` | a client of the owner's account, attached or not; never a peer from another account, which is not granted the bit, and never a control connection | `ConfigState` at once, then again whenever it changes, until the connection ends |
 | `ConfigState` | daemon, to a connection that sent `ConfigWatch` | — |
+| `IntentSsh` | a client attached to the session that may write, as `Intent`; never a peer from another account, which is not granted the bit, and never a control connection | `IntentResult` |
+| `LayoutRemotes` | a client that may write, right before `NewSessionLayout` or `NewSessionLayout2`; never a peer from another account, which is not granted the bit, and never a control connection | none |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -1273,9 +1311,10 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 30 | `SHOWN` (who shows a session: allows `ClientPlace`, `SessionShown`, `RaiseView`, `RaiseDone` and `RaiseAsked`) |
 | 31 | `HOST_STATS` (figures of the session's machine: allows `StatsSubscribe`, `StatsUnsubscribe` and `HostStats`) |
 | 32 | `CONFIG_STATE` (whether the daemon could read its config file: allows `ConfigWatch` and `ConfigState`; never granted to a peer from another account) |
+| 33 | `REMOTE_MARKS` (panes connected with ssh: allows `IntentSsh` and `LayoutRemotes`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 22 and bits 27 to 32 on every platform, bit 15 and bit 24 on Linux,
+bits 16 to 22 and bits 27 to 33 on every platform, bit 15 and bit 24 on Linux,
 macOS and Windows, where the hand-over endpoint and the shared socket (on
 Windows the shared pipe) exist, and bits 25 and 26 on Linux and macOS,
 where a process's ancestry is read and the roster is built

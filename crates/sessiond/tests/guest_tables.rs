@@ -74,6 +74,11 @@ const MAY_SEND: &[&str] = &[
 
 /// What a guest may not send.
 const MAY_NOT_SEND: &[&str] = &[
+    // Added on 2026-12-10: a pane the owner's daemon connects with ssh,
+    // and the connections of a session layout's panes (a guest is never
+    // offered the bit).
+    "IntentSsh",
+    "LayoutRemotes",
     // Added on 2026-12-06: whether the owner's config file could be read
     // (a guest is never offered the bit), and its answer.
     "ConfigWatch",
@@ -320,6 +325,9 @@ const IS_SENT: &[&str] = &[
 /// What a guest is never sent: the owner's clipboard, notifications,
 /// prompts and events, and every answer to a request it may not make.
 const IS_NEVER_SENT: &[&str] = &[
+    // Added on 2026-12-10: only a client sends them.
+    "IntentSsh",
+    "LayoutRemotes",
     // Added on 2026-12-06: whether the owner's config file could be read.
     "ConfigWatch",
     "ConfigState",

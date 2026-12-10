@@ -91,6 +91,11 @@ struct TapInner {
     offset: u64,
     /// Capture of command output (plugins spec 26).
     capture: Option<Arc<PaneCapture>>,
+    /// The pane has a connection's fact (`PaneLaunch::remote`): its
+    /// capture keeps what lies between commands and cuts at Enter while no
+    /// marks come (`crate::capture`). Read when capture starts and when an
+    /// Enter is typed, never by the reader thread.
+    via: bool,
 }
 
 fn lock(m: &Mutex<TapInner>) -> std::sync::MutexGuard<'_, TapInner> {
@@ -137,6 +142,7 @@ impl Tap {
                     old.close();
                 }
                 let c = PaneCapture::new(pane, hub.clone(), &EngineView::of(t));
+                c.set_via(i.via);
                 // The engine records where marks and screen switches are.
                 t.set_capture(true);
                 i.capture = Some(c.clone());
@@ -151,6 +157,29 @@ impl Tap {
                 }
                 None
             }
+        }
+    }
+
+    /// Whether the pane has a connection's fact (`Pane::set_launch`); its
+    /// capture follows it from now on.
+    pub(crate) fn set_via(&self, via: bool) {
+        let mut i = lock(&self.inner);
+        i.via = via;
+        if let Some(c) = &i.capture {
+            c.set_via(via);
+        }
+    }
+
+    /// An Enter was typed into a pane with a connection's fact: its
+    /// capture cuts its slice there while no marks come. Never called for
+    /// other panes; does nothing while capture is off.
+    pub(crate) fn enter_typed(&self) {
+        if !self.capture_on.load(Ordering::Acquire) {
+            return;
+        }
+        let c = lock(&self.inner).capture.clone();
+        if let Some(c) = c {
+            c.enter_typed();
         }
     }
 

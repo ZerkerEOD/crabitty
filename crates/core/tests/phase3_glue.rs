@@ -404,6 +404,7 @@ fn integrated_spawner(
             warning: None,
             program,
             jobs_token: pc.jobs_token,
+            remote: pc.remote,
         });
         Ok(pane)
     })

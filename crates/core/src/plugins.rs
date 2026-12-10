@@ -1592,9 +1592,7 @@ pub enum PluginRequest {
     /// marks only for bundled plugins). Answered like
     /// [`PluginRequest::OpenPane`], with [`PluginBridge::pane_opened`] and
     /// the same token. The window or the daemon builds the program and its
-    /// arguments; until command marks are built there it opens
-    /// [`RemoteLaunch::plain_argv`](crate::remote_launch::RemoteLaunch::plain_argv)
-    /// ([`PluginRequest::ssh_as_plain_open`]).
+    /// arguments.
     OpenSsh {
         /// Plugin.
         plugin: String,
@@ -1643,33 +1641,6 @@ pub enum PluginRequest {
         /// What was not done and why, plain text, as whole sentences.
         message: String,
     },
-}
-
-impl PluginRequest {
-    /// An [`OpenSsh`](Self::OpenSsh) as the [`OpenPane`](Self::OpenPane)
-    /// of its plain connection (same plugin, token, window and placement;
-    /// no profile, no folder); every other request as it is.
-    #[must_use]
-    pub fn ssh_as_plain_open(self) -> Self {
-        match self {
-            Self::OpenSsh {
-                plugin,
-                token,
-                launch,
-                window,
-                placement,
-            } => Self::OpenPane {
-                plugin,
-                token,
-                profile: None,
-                argv: Some(launch.plain_argv()),
-                cwd: None,
-                window,
-                placement,
-            },
-            other => other,
-        }
-    }
 }
 
 /// The action of the palette entry that opens a plugin's view:
@@ -2291,46 +2262,5 @@ mod tests {
             assert_eq!(ReachKind::parse(k.as_str()), Some(k));
         }
         assert_eq!(ReachKind::parse("Offline"), None);
-    }
-
-    /// Broken, this shows an ssh pane opened with anything but the plain
-    /// connection the core built (an argv from elsewhere, a profile or a
-    /// folder), or its reply token, window or placement lost, so the
-    /// plugin would never learn its pane.
-    #[test]
-    fn an_ssh_open_becomes_the_open_of_its_plain_connection() {
-        use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
-        let launch = RemoteLaunch::new(
-            "web",
-            RemoteEnv::Native,
-            RemoteMarks::Posix,
-            None,
-            None,
-            None,
-            "dev.example.ssh",
-        )
-        .unwrap();
-        let r = PluginRequest::OpenSsh {
-            plugin: "dev.example.ssh".into(),
-            token: 9,
-            launch,
-            window: Some(WindowId(2)),
-            placement: 1,
-        }
-        .ssh_as_plain_open();
-        assert_eq!(
-            r,
-            PluginRequest::OpenPane {
-                plugin: "dev.example.ssh".into(),
-                token: 9,
-                profile: None,
-                argv: Some(vec!["ssh".into(), "--".into(), "web".into()]),
-                cwd: None,
-                window: Some(WindowId(2)),
-                placement: 1,
-            }
-        );
-        let other = PluginRequest::Focus(PaneId(1));
-        assert_eq!(other.clone().ssh_as_plain_open(), other);
     }
 }

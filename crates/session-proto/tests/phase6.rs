@@ -1012,6 +1012,10 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         // one text is checked in `tests/config_state.rs`.
         "ConfigWatch",
         "ConfigState",
+        // Panes connected with ssh: the caps of its facts are checked in
+        // `tests/remote_marks.rs`.
+        "IntentSsh",
+        "LayoutRemotes",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -1217,9 +1221,9 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // paste, 0xB9 to a restored window's first lines, 0xBA to 0xBD and
     // 0xC2 to 0xC9 to bring here, who shows a session and the machine's
     // figures, 0xCA and 0xCB to whether the daemon could read its config
-    // file).
+    // file, 0xCC and 0xCD to panes connected with ssh).
     for k in (0xBE..=0xBF)
-        .chain(0xCC..=0xCF)
+        .chain(0xCE..=0xCF)
         .chain(0xD8..=0xDF)
         .chain(0xFA..=0xFF)
     {
@@ -1309,6 +1313,7 @@ fn feature_of(name: &str) -> u64 {
     ];
     const HOST_STATS: &[&str] = &["StatsSubscribe", "StatsUnsubscribe", "HostStats"];
     const CONFIG_STATE: &[&str] = &["ConfigWatch", "ConfigState"];
+    const REMOTE_MARKS: &[&str] = &["IntentSsh", "LayoutRemotes"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",
@@ -1350,6 +1355,8 @@ fn feature_of(name: &str) -> u64 {
         features::HOST_STATS
     } else if CONFIG_STATE.contains(&name) {
         features::CONFIG_STATE
+    } else if REMOTE_MARKS.contains(&name) {
+        features::REMOTE_MARKS
     } else if SHARING.contains(&name) {
         features::SHARING
     } else if ROSTER.contains(&name) {
@@ -1417,6 +1424,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::SHOWN
             | features::HOST_STATS
             | features::CONFIG_STATE
+            | features::REMOTE_MARKS
     );
     // Bring here, who shows a session and the machine's figures: bits 29,
     // 30 and 31, offered everywhere (the daemon never grants the first to
@@ -1429,6 +1437,9 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
     // everywhere (the daemon never grants it to a peer from another
     // account).
     assert_eq!(features::CONFIG_STATE, 1 << 32);
+    // Panes connected with ssh: bit 33, offered everywhere (never granted
+    // to a peer from another account).
+    assert_eq!(features::REMOTE_MARKS, 1 << 33);
     // The list the daemon applied, in the sharing status: bit 28, offered
     // everywhere.
     assert_eq!(features::SHARE_APPLIED, 1 << 28);
@@ -1495,8 +1506,9 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     // account identifier at 0xD6 and the one with the applied list at 0xD7,
     // the twelve of bring here, who shows a session and the machine's
     // figures (0xBA to 0xBD, 0xC2 to 0xC9), and the two of whether the
-    // daemon could read its config file (0xCA, 0xCB).
-    assert_eq!(samples.len(), 121);
+    // daemon could read its config file (0xCA, 0xCB), and the one of panes
+    // connected with ssh (0xCC).
+    assert_eq!(samples.len(), 122);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

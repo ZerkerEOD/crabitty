@@ -913,6 +913,90 @@ fn dev_null() -> std::fs::File {
 
 // ------------------------------------------------------------------ tests
 
+/// Broken, this shows a window's pane connected with ssh losing its
+/// connection's fact when the window becomes a session (its later
+/// commands would carry no label, a respawn would run a shell), a
+/// connection taken for a pane that was not sent, or its end soon after
+/// the hand-over taken for a host that refused the command marks (the
+/// person would be offered a plain connection for nothing).
+#[test]
+fn a_connected_pane_keeps_its_connection_when_the_window_becomes_a_session() {
+    let d = Daemon::start();
+    let mut w = Window::build(&d, "far", &[1], 0, |_| Some("echo ready; read a; exit 5"));
+    w.panes[0].read_until("ready");
+    let remote = |pane: u64| super::super::wire::PaneRemoteMsg {
+        session: 0,
+        pane,
+        remote: crabitty_session_proto::remote::RemoteSpawn {
+            alias: "web".into(),
+            wsl_distro: None,
+            marks: crabitty_session_proto::remote::SshMarks::Posix,
+            target: Some("me@web.example:22".into()),
+            jump: None,
+            group: Some("Clients".into()),
+            source: "dev.example.ssh".into(),
+        },
+        marked: true,
+    };
+    // A connection of a pane that was not sent: refused, nothing held.
+    {
+        let mut c = Client::connect(&d.path, APP, WAIT).expect("connected");
+        let r = c.reserve(w.reserve()).expect("held");
+        c.send_session(w.doc(&r), Window::facts(&r)).expect("sent");
+        let stray = super::super::wire::PaneRemoteMsg {
+            session: r.session,
+            ..remote(r.pane_ids[0])
+        };
+        let refused = c.send_remote(stray).and_then(|()| c.end());
+        assert!(refused.is_err(), "{refused:?}");
+        d.holds_nothing();
+    }
+    let mut c = Client::connect(&d.path, APP, WAIT).expect("connected");
+    let r = c.reserve(w.reserve()).expect("held");
+    c.send_session(w.doc(&r), Window::facts(&r)).expect("sent");
+    let id = r.pane_ids[0];
+    w.panes[0].send(&mut c, r.session, id).expect("sent");
+    c.send_remote(super::super::wire::PaneRemoteMsg {
+        session: r.session,
+        ..remote(id)
+    })
+    .expect("sent");
+    let b = c.end().expect("bound");
+    assert!(b.not_started.is_empty(), "{b:?}");
+    w.panes[0].let_go();
+
+    let launch = d
+        .handle
+        .panes()
+        .get(PaneId(id))
+        .expect("the pane runs")
+        .pane()
+        .launch()
+        .clone();
+    let fact = launch.remote.expect("the connection's fact");
+    assert_eq!(fact.alias, "web");
+    assert_eq!(fact.marks, crabitty_core::remote_launch::RemoteMarks::Posix);
+    assert_eq!(fact.group.as_deref(), Some("Clients"));
+
+    // Its program ends with a failure at once: not a refusal of marks.
+    let viewer = d.conn();
+    viewer.send(ControlMsg::Attach {
+        target: SessionTarget::Name("far".into()),
+        params: attach_params(SIZE.0, SIZE.1),
+    });
+    viewer.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    d.handle
+        .panes()
+        .get(PaneId(id))
+        .expect("the pane runs")
+        .write(b"\n".to_vec());
+    let refused = crabitty_core::instance::marks_refused_banner();
+    assert!(viewer.none_within(Duration::from_millis(600), |m| matches!(
+        m,
+        ControlMsg::PaneMeta { meta, .. } if meta.hold_text.as_deref() == Some(refused.as_str())
+    )));
+}
+
 #[test]
 fn a_window_becomes_a_session_with_its_programs_untouched() {
     let mut d = Daemon::start();

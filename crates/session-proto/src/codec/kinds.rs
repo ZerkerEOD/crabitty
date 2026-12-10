@@ -291,9 +291,13 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xC8, "StatsUnsubscribe", Cap::Control),
     (0xC9, "HostStats", Cap::Control),
     // Whether the daemon could read its config file (feature
-    // CONFIG_STATE). 0xCC to 0xCF stay free.
+    // CONFIG_STATE).
     (0xCA, "ConfigWatch", Cap::Control),
     (0xCB, "ConfigState", Cap::Control),
+    // Panes connected with ssh (feature REMOTE_MARKS). 0xCE and 0xCF stay
+    // free.
+    (0xCC, "IntentSsh", Cap::Control),
+    (0xCD, "LayoutRemotes", Cap::LargeControl),
     // Window hand-over (feature PROMOTE): which pane the asker runs in.
     (0xD0, "WhereAmI", Cap::Control),
     (0xD1, "Here", Cap::Control),
@@ -686,6 +690,7 @@ mod tests {
                 "ClientEnv",
                 "NewSessionLayout",
                 "NewSessionLayout2",
+                "LayoutRemotes",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

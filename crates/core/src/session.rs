@@ -828,6 +828,19 @@ pub trait SessionLink: Send {
     /// Sends a layout intent. Ids in it are this process's ids; the link
     /// maps them to wire ids.
     fn send_intent(&self, i: Intent) -> IntentId;
+    /// Sends a layout intent that opens a pane (`NewTab` or `Split`) whose
+    /// program the daemon builds from the connection `remote`
+    /// (`IntentSsh`, feature `REMOTE_MARKS`); the answer arrives as for
+    /// [`Self::send_intent`]. `None`: this link cannot (a daemon without
+    /// the feature, a link of another kind), and nothing was sent.
+    fn send_intent_ssh(
+        &self,
+        i: Intent,
+        remote: crabitty_session_proto::remote::RemoteSpawn,
+    ) -> Option<IntentId> {
+        let _ = (i, remote);
+        None
+    }
     /// Everything that happened since the last call, in order.
     fn take_updates(&self) -> Vec<SessionUpdate>;
     /// The window's available area for panes in cells, and its cell size
@@ -1098,6 +1111,11 @@ pub struct LayoutSession {
     /// A prelude holds kept text, which must not be lost: a service that
     /// cannot show it is not asked, and the window stays an ordinary one.
     pub kept_text: bool,
+    /// The panes that are connections a plugin contributes: `(i, facts)`
+    /// for `launches[i]`, always without command marks (`LayoutRemotes`,
+    /// feature `REMOTE_MARKS`; a service without the bit is not sent them
+    /// and runs the launches as they are).
+    pub remotes: Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
 }
 
 /// One tab of one pane at `cols` × `rows`, as a layout document for a new
@@ -1967,6 +1985,9 @@ pub mod handover {
         pub params: &'a EngineParams,
         /// The stream position the state reflects.
         pub seq: u64,
+        /// A command mark had come on the pane's connection
+        /// (`launch.remote`): its marks mode goes with it.
+        pub marked: bool,
     }
 
     /// The daemon runs the session.

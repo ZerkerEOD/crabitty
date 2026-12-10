@@ -673,3 +673,199 @@ fn switches_in_a_wrapped_tail_give_back_only_what_was_held() {
     assert!(tail.ends_with(b"end\r\n"));
     assert_eq!(f.hub.kept_bytes(), 0, "everything given back");
 }
+
+// ------------------------------------------- panes the terminal connected
+
+fn data_of(events: &[CaptureEvent]) -> Vec<(u64, Vec<u8>)> {
+    let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
+    for e in events {
+        if let CaptureEvent::Data { capture, bytes, .. } = e {
+            match out.last_mut() {
+                Some((c, b)) if c == capture => b.extend_from_slice(bytes),
+                _ => out.push((*capture, bytes.clone())),
+            }
+        }
+    }
+    out
+}
+
+fn slices(events: &[CaptureEvent]) -> Vec<u64> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CaptureEvent::Slice { capture, .. } => Some(*capture),
+            _ => None,
+        })
+        .collect()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Broken, this shows the prompt and the echo between two commands of a
+/// pane the terminal connected with ssh lost (a host could then hide
+/// output there behind marks of its own), a command's output kept twice,
+/// or an ordinary pane starting to keep its prompts.
+#[test]
+fn a_connected_pane_keeps_what_lies_between_commands() {
+    for via in [true, false] {
+        let mut f = Feeder::new(small(64 * 1024, 4096));
+        f.pc.set_via(via);
+        f.feed(&command(b"out one\r\n", 0));
+        f.feed(b"\x1b]133;A\x07host$ \x1b]133;B\x07ls\r\n");
+        let mut second = osc("C");
+        second.extend_from_slice(b"out two\r\n");
+        second.extend_from_slice(&osc("D;0"));
+        f.feed(&second);
+        assert_eq!(f.bind_all(), vec![true, true]);
+        f.pc.close();
+        let t = f.take_all();
+        let data = data_of(&t.events);
+        assert_eq!(parts(&t.events, 1).0, b"out one\r\n", "via={via}");
+        assert_eq!(parts(&t.events, 2).0, b"out two\r\n", "via={via}");
+        let between: Vec<&(u64, Vec<u8>)> = data.iter().filter(|(c, _)| *c > 2).collect();
+        if via {
+            assert_eq!(slices(&t.events).len(), 1, "{:?}", t.events);
+            assert_eq!(between.len(), 1);
+            let b = &between[0].1;
+            assert!(contains(b, b"host$ ") && contains(b, b"ls\r\n"), "{b:?}");
+            assert!(!contains(b, b"out "), "a command's output kept twice");
+        } else {
+            assert!(slices(&t.events).is_empty(), "{:?}", t.events);
+            assert!(between.is_empty());
+        }
+    }
+}
+
+/// Broken, this shows output after a forged end mark in a connected pane
+/// stored nowhere: a hostile host could print `OSC 133 ; D` and then
+/// anything, and the log would hold none of it.
+#[test]
+fn a_forged_end_does_not_hide_what_follows() {
+    let mut f = Feeder::new(small(64 * 1024, 4096));
+    f.pc.set_via(true);
+    let mut s = osc("C");
+    s.extend_from_slice(b"real\r\n");
+    s.extend_from_slice(&osc("D;0"));
+    s.extend_from_slice(b"hidden after a forged end\r\n");
+    f.feed_chunks(&s, 5);
+    assert_eq!(f.bind_all(), vec![true]);
+    f.pc.close();
+    let t = f.take_all();
+    assert_eq!(parts(&t.events, 1).0, b"real\r\n");
+    let rest: Vec<u8> = data_of(&t.events)
+        .into_iter()
+        .filter(|(c, _)| *c != 1)
+        .flat_map(|(_, b)| b)
+        .collect();
+    assert_eq!(rest, b"hidden after a forged end\r\n");
+}
+
+/// Broken, this shows a connected pane without marks kept as one long
+/// slice although the person pressed Enter (each command line should start
+/// its own entry), a cut while a full-screen program shows, or an ordinary
+/// pane cut at Enter.
+#[test]
+fn enter_cuts_a_connected_pane_without_marks() {
+    let opts = CaptureOptions {
+        unmarked: true,
+        ..small(4096, 4096)
+    };
+    let mut f = Feeder::new(opts);
+    f.pc.set_via(true);
+    f.feed(b"host$ ");
+    f.pc.enter_typed();
+    f.feed(b"ls\r\nfile\r\nhost$ ");
+    f.pc.enter_typed();
+    f.feed(b"pwd\r\n/home\r\n");
+    // A full-screen program: an Enter there is no command line.
+    f.feed(b"\x1b[?1049hvi screen");
+    f.pc.enter_typed();
+    f.feed(b"more of vi\x1b[?1049l");
+    f.pc.close();
+    let t = f.take_all();
+    let got: Vec<Vec<u8>> = data_of(&t.events).into_iter().map(|(_, b)| b).collect();
+    assert_eq!(slices(&t.events).len(), 3, "{:?}", t.events);
+    assert_eq!(got[0], b"host$ ");
+    assert_eq!(got[1], b"ls\r\nfile\r\nhost$ ");
+    assert!(got[2].starts_with(b"pwd\r\n/home\r\n"), "{:?}", got[2]);
+
+    // An ordinary pane: Enter cuts nothing.
+    let mut f = Feeder::new(opts);
+    f.feed(b"local$ ");
+    f.pc.enter_typed();
+    f.feed(b"ls\r\n");
+    f.pc.close();
+    assert_eq!(slices(&f.take_all().events).len(), 1);
+}
+
+/// Broken, this shows a host's flood of command starts followed one by one
+/// (each a record, the log flooded), or the output of the commands not
+/// followed kept nowhere.
+#[test]
+fn a_flood_of_marks_goes_to_slices() {
+    let mut f = Feeder::new(small(64 * 1024, 4096));
+    f.pc.set_via(true);
+    let n = MAX_MARKS_PER_SECOND as usize + 5;
+    let mut s = Vec::new();
+    for i in 0..n {
+        s.extend_from_slice(&osc("C"));
+        s.extend_from_slice(format!("out {i}\r\n").as_bytes());
+        s.extend_from_slice(&osc("D;0"));
+    }
+    f.feed(&s);
+    let bound = f.bind_all();
+    assert_eq!(bound.len(), n);
+    let followed = MAX_MARKS_PER_SECOND as usize;
+    assert!(bound[..followed].iter().all(|b| *b), "{bound:?}");
+    assert!(bound[followed..].iter().all(|b| !*b), "{bound:?}");
+    f.pc.close();
+    let t = f.take_all();
+    for i in 0..followed {
+        assert_eq!(
+            parts(&t.events, i as u64 + 1).0,
+            format!("out {i}\r\n").as_bytes()
+        );
+    }
+    let rest: Vec<u8> = data_of(&t.events)
+        .into_iter()
+        .filter(|(c, _)| *c > n as u64)
+        .flat_map(|(_, b)| b)
+        .collect();
+    for i in followed..n {
+        assert!(contains(&rest, format!("out {i}\r\n").as_bytes()), "{i}");
+    }
+
+    // An ordinary pane follows every mark (the rule is for connected
+    // panes only).
+    let mut f = Feeder::new(small(64 * 1024, 4096));
+    f.feed(&s);
+    assert!(f.bind_all().iter().all(|b| *b));
+}
+
+/// Broken, this shows the flood rule counting more or less than a second,
+/// stopping at 20 starts instead of after them, never giving the count of
+/// starts not followed, or giving it twice.
+#[test]
+fn the_flood_rule_counts_one_second() {
+    let ms = |n: u64| Duration::from_millis(n);
+    let t0 = Instant::now();
+    let mut f = MarkFlood::default();
+    for i in 0..u64::from(MAX_MARKS_PER_SECOND) {
+        assert!(f.start(t0 + ms(i * 10)), "{i}");
+    }
+    assert!(!f.flooding(t0 + ms(300)));
+    assert!(!f.start(t0 + ms(400)), "the 21st start in the second");
+    assert!(f.flooding(t0 + ms(999)));
+    assert!(!f.start(t0 + ms(900)));
+    assert_eq!(f.take_ended(t0 + ms(950)), None, "not while it lasts");
+    assert_eq!(f.take_ended(t0 + ms(1000)), Some(2));
+    assert_eq!(f.take_ended(t0 + ms(1100)), None, "told once");
+    assert!(f.start(t0 + ms(1000)), "the next second is followed");
+    // Twenty a second, every second, is never a flood.
+    let mut f = MarkFlood::default();
+    for i in 0..100u64 {
+        assert!(f.start(t0 + ms(i * 50)), "{i}");
+    }
+}

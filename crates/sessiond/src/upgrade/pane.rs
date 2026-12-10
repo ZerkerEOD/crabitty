@@ -95,6 +95,9 @@ pub struct Adopted {
     pub exit: Option<ExitStatus>,
     /// PTY size.
     pub size: WinSize,
+    /// A command mark had come on its connection (`launch.remote`) before
+    /// the hand-over.
+    pub via_marked: bool,
 }
 
 impl Adopted {
@@ -145,6 +148,9 @@ pub struct UpgradeFactory {
     /// Handed-over panes whose program had exited
     /// ([`PaneFactory::handed_exit`]).
     exited: Mutex<std::collections::HashSet<PaneId>>,
+    /// Handed-over panes with a connection, and whether a mark had come
+    /// on it ([`PaneFactory::handed_via`]).
+    via: Mutex<HashMap<PaneId, bool>>,
 }
 
 /// Panes waiting to be claimed by the actor's resurrection.
@@ -163,6 +169,7 @@ impl UpgradeFactory {
             registry,
             adopted,
             exited: Mutex::new(std::collections::HashSet::new()),
+            via: Mutex::new(HashMap::new()),
         }
     }
 
@@ -233,6 +240,9 @@ impl UpgradeFactory {
             return Err(format!("its pane host refused the claim: {e}"));
         }
         let launch = std::mem::take(&mut a.launch);
+        if launch.remote.is_some() {
+            lock(&self.via).insert(r.pane, a.via_marked);
+        }
         let terminal = std::mem::replace(
             &mut a.terminal,
             Terminal::new(crabitty_vt_core::Config::default()),
@@ -290,6 +300,10 @@ impl PaneFactory for UpgradeFactory {
 
     fn handed_exit(&mut self, pane: PaneId) -> bool {
         lock(&self.exited).remove(&pane)
+    }
+
+    fn handed_via(&mut self, pane: PaneId) -> Option<bool> {
+        lock(&self.via).remove(&pane)
     }
 
     fn profiles(&self) -> Vec<crabitty_session_proto::msg::ProfileInfo> {

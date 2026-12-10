@@ -340,6 +340,7 @@ impl TerminalWindow {
             size: self.new_tab_size(),
             notes: Vec::new(),
             restored_text: Vec::new(),
+            remote: None,
         };
         let waker = self.pane().waker().clone();
         let pane = match self.spawn(&req) {
@@ -421,10 +422,14 @@ impl TerminalWindow {
     pub fn open_layout_session(
         &mut self,
         host: &mut dyn Host,
-        session: LayoutSession,
+        mut session: LayoutSession,
         auto: bool,
         record: Option<&WindowRecord>,
     ) {
+        // A pane whose saved profile or program is a connection a plugin
+        // contributes starts as it, with its facts and without command
+        // marks (as a plain window's restored pane does).
+        session.remotes = self.layout_remotes(&session.launches);
         let request = WindowRequest {
             session: Some(crate::launch::SessionWindow {
                 session: session.name.clone(),
@@ -459,6 +464,30 @@ impl TerminalWindow {
                 preludes,
             });
         }
+    }
+
+    /// The connections of a session layout's panes: `(i, facts)` for each
+    /// launch whose profile, or whose exact program, is a connection a
+    /// plugin contributes ([`restored_remote`](Self::restored_remote)),
+    /// without command marks.
+    pub(super) fn layout_remotes(
+        &self,
+        launches: &[crabitty_session_proto::intent::Launch],
+    ) -> Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)> {
+        launches
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let argv: Vec<std::ffi::OsString> = l
+                    .argv
+                    .iter()
+                    .flatten()
+                    .map(std::ffi::OsString::from)
+                    .collect();
+                let r = self.restored_remote(l.profile.as_deref(), &argv)?;
+                Some((u32::try_from(i).ok()?, crate::launch::remote_to_wire(&r)))
+            })
+            .collect()
     }
 
     /// The new session a restored window becomes ([`open_layout_session`]):
@@ -534,6 +563,8 @@ impl TerminalWindow {
             free_name: true,
             preludes,
             kept_text,
+            // Named when the window opens it (`open_layout_session`).
+            remotes: Vec::new(),
         })
     }
 

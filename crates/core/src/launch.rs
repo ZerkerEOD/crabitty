@@ -90,6 +90,14 @@ pub struct LaunchOptions {
     /// when no instance runs; not for a person to type. (Boxed: few starts
     /// have one.)
     pub layout: Option<Box<LayoutStart>>,
+    /// A connection a plugin asked for (plugin API 1.6, `terminal3.open-ssh`
+    /// and contributed profiles with ssh facts): the pane's program is ssh,
+    /// built by [`crate::env::pane_command_with`] from these checked facts
+    /// (never from `command`, which is then not used), and the pane keeps
+    /// them as its fact ([`crate::PaneLaunch::remote`]). Not a command-line
+    /// option: set by the window, never parsed. (Boxed: few starts have
+    /// one.)
+    pub remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
 }
 
 /// A layout file to open at the start (window-restore spec 7.3): what
@@ -309,6 +317,62 @@ impl LaunchOptions {
             || self.startup_trace.is_some()
             || self.exit_after.is_some()
     }
+}
+
+/// A connection's facts as a window tells its own session daemon
+/// (`IntentSsh`, feature `REMOTE_MARKS`). Only facts: the daemon builds the
+/// program itself.
+#[must_use]
+pub fn remote_to_wire(
+    r: &crate::remote_launch::RemoteLaunch,
+) -> crabitty_session_proto::remote::RemoteSpawn {
+    use crate::remote_launch::{RemoteEnv, RemoteMarks};
+    use crabitty_session_proto::remote::{RemoteSpawn, SshMarks};
+    RemoteSpawn {
+        alias: r.alias.clone(),
+        wsl_distro: match &r.env {
+            RemoteEnv::Native => None,
+            RemoteEnv::Wsl { distro } => Some(distro.clone()),
+        },
+        marks: match r.marks {
+            RemoteMarks::Plain => SshMarks::Plain,
+            RemoteMarks::Posix => SshMarks::Posix,
+            RemoteMarks::PowerShell => SshMarks::PowerShell,
+        },
+        target: r.target.clone(),
+        jump: r.jump.clone(),
+        group: r.group.clone(),
+        source: r.source.clone(),
+    }
+}
+
+/// A connection's facts as the session daemon receives them, checked again
+/// as a plugin's are ([`RemoteLaunch::new`](crate::remote_launch::RemoteLaunch::new)):
+/// the alias and the distribution by their rules, the three texts cleaned
+/// and bounded. `Err` is one sentence.
+pub fn remote_from_wire(
+    w: &crabitty_session_proto::remote::RemoteSpawn,
+) -> Result<crate::remote_launch::RemoteLaunch, String> {
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+    use crabitty_session_proto::remote::SshMarks;
+    let env = match &w.wsl_distro {
+        None => RemoteEnv::Native,
+        Some(d) => RemoteEnv::Wsl { distro: d.clone() },
+    };
+    let marks = match w.marks {
+        SshMarks::Plain => RemoteMarks::Plain,
+        SshMarks::Posix => RemoteMarks::Posix,
+        SshMarks::PowerShell => RemoteMarks::PowerShell,
+    };
+    RemoteLaunch::new(
+        &w.alias,
+        env,
+        marks,
+        w.target.as_deref(),
+        w.jump.as_deref(),
+        w.group.as_deref(),
+        &w.source,
+    )
 }
 
 /// Longest `--profile` value, in bytes (the IPC cap).
@@ -5103,5 +5167,64 @@ mod session_tests {
         };
         assert_eq!(o.session.unwrap().note.as_deref(), Some("]0;xhello"));
         assert!(parse_args(words(&["--session-note"])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod remote_wire_tests {
+    use super::*;
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+
+    /// Broken, this shows a connection's facts changed on their way to the
+    /// session daemon (another alias, distribution or marks), or the
+    /// daemon taking an alias that ssh would read as an option, a
+    /// distribution name with a separator, or uncleaned texts.
+    #[test]
+    fn a_connection_reaches_the_daemon_whole_and_is_checked_there() {
+        for (env, marks) in [
+            (RemoteEnv::Native, RemoteMarks::Plain),
+            (
+                RemoteEnv::Wsl {
+                    distro: "Ubuntu-24.04".into(),
+                },
+                RemoteMarks::Posix,
+            ),
+            (RemoteEnv::Native, RemoteMarks::PowerShell),
+        ] {
+            let l = RemoteLaunch::new(
+                "me@web",
+                env,
+                marks,
+                Some("me@web.example:22"),
+                Some("hop"),
+                Some("Clients"),
+                "dev.example.ssh",
+            )
+            .unwrap();
+            assert_eq!(remote_from_wire(&remote_to_wire(&l)), Ok(l));
+        }
+        let ok = remote_to_wire(
+            &RemoteLaunch::new(
+                "web",
+                RemoteEnv::Native,
+                RemoteMarks::Posix,
+                None,
+                None,
+                None,
+                "dev.example.ssh",
+            )
+            .unwrap(),
+        );
+        let mut bad = ok.clone();
+        bad.alias = "-oProxyCommand=sh".into();
+        assert!(remote_from_wire(&bad).is_err());
+        let mut bad = ok.clone();
+        bad.wsl_distro = Some("a b".into());
+        assert!(remote_from_wire(&bad).is_err());
+        let mut dirty = ok.clone();
+        dirty.group = Some("Clients\u{1b}[2J\n".into());
+        let got = remote_from_wire(&dirty).unwrap().group.unwrap();
+        assert!(got.starts_with("Clients"), "{got:?}");
+        assert!(!got.chars().any(char::is_control), "{got:?}");
     }
 }

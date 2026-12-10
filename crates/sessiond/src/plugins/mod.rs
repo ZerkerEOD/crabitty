@@ -106,6 +106,17 @@ pub trait DaemonClients {
         argv: Option<Vec<String>>,
         cwd: Option<String>,
     ) -> Result<u64, String>;
+    /// Opens a tab in a session whose program is the connection `launch`
+    /// (`terminal3.open-ssh` naming a session): the daemon builds the
+    /// program and keeps the facts with the pane. Default: the plain
+    /// program as an ordinary open.
+    fn open_ssh(
+        &self,
+        session: Option<u64>,
+        launch: crabitty_core::remote_launch::RemoteLaunch,
+    ) -> Result<u64, String> {
+        self.open_pane(session, None, Some(launch.plain_argv()), None)
+    }
     /// Types or pastes into a pane (`pty.write`, already checked by the
     /// host). The outcome goes back with [`DaemonPlugins::text_sent`].
     fn send_text(&self, w: PluginSend);
@@ -417,6 +428,24 @@ impl DaemonPlugins {
         Arc::clone(&self.options.commands)
     }
 
+    /// What the daemon knows of the connection of a pane it started with
+    /// ssh (plugin API 1.6, `on-pane-via`): when the pane opens and when
+    /// its marks mode changes. Only forwarded when the host runs.
+    pub fn pane_via(&self, via: crabitty_core::plugins::PaneVia) {
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            h.pane_via(via);
+        }
+    }
+
+    /// A pane started with command marks for `plugin` ended within
+    /// seconds with an error and no mark (`on-ssh-marks-failed`). Only
+    /// forwarded when the host runs.
+    pub fn ssh_marks_failed(&self, plugin: &str, pane: crabitty_core::layout::PaneId, alias: &str) {
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            h.ssh_marks_failed(plugin, pane, alias);
+        }
+    }
+
     /// A command started in a daemon pane (OSC 133 C): `command-started`.
     /// Only forwarded when the host runs (it never starts for this).
     pub fn command_started(&self, start: CommandStart) {
@@ -594,7 +623,8 @@ impl DaemonPlugins {
                         .map(crabitty_core::layout::PaneId);
                     opened.push((plugin, token, r));
                 }
-                // r9: b fills this
+                // The daemon builds the connection's program and keeps
+                // its facts with the pane.
                 PluginRequest::OpenSsh {
                     plugin,
                     token,
@@ -603,7 +633,7 @@ impl DaemonPlugins {
                     ..
                 } => {
                     let r = clients
-                        .open_pane(window.map(|w| w.0), None, Some(launch.plain_argv()), None)
+                        .open_ssh(window.map(|w| w.0), launch)
                         .map(crabitty_core::layout::PaneId);
                     opened.push((plugin, token, r));
                 }

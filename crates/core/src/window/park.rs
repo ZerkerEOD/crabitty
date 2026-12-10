@@ -415,6 +415,7 @@ impl TerminalWindow {
             },
             notes: Vec::new(),
             restored_text: Vec::new(),
+            remote: None,
         };
         let pane = match self.spawn(&req) {
             Ok(p) => p,

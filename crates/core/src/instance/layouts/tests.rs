@@ -1338,3 +1338,74 @@ fn nothing_of_an_answer_is_printed_raw() {
         "\"a\\u001b[2Jb\\u000ac\\u202ed\\\"e\\\\f\""
     );
 }
+
+/// Broken, this shows a layout file written from a pane connected with
+/// command marks holding the marks word, or a "was running" comment made
+/// from its marked command (a later edit could make that comment a
+/// program again). Its plain program, or its profile, is what is written.
+#[test]
+fn a_connection_with_command_marks_is_written_without_them() {
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+    let r = RemoteLaunch::new(
+        "web",
+        RemoteEnv::Native,
+        RemoteMarks::Posix,
+        None,
+        None,
+        None,
+        "dev.example.ssh",
+    )
+    .unwrap();
+    let marked = crate::env::remote_argv(&r, RemoteMarks::Posix);
+    assert!(crate::env::holds_marks(&marked));
+    assert!(crate::env::holds_marks(&crate::env::remote_argv(
+        &r,
+        RemoteMarks::PowerShell
+    )));
+    assert!(!crate::env::holds_marks(&r.plain_argv()));
+    let windows = vec![open(
+        "main",
+        None,
+        doc(
+            vec![tab(
+                1,
+                None,
+                split(Axis::Horizontal, 0.5, leaf(1), leaf(2)),
+                1,
+            )],
+            1,
+        ),
+        vec![
+            // Opened by the plugin: started with its plain program.
+            OpenPane {
+                started_with: Some(r.plain_argv().into_iter().map(Into::into).collect()),
+                ..pane(1)
+            },
+            // Opened from a profile the plugin contributed: what runs is
+            // the marked command.
+            OpenPane {
+                profile: Some("dev.example.ssh/web".into()),
+                running: Some(marked),
+                ..pane(2)
+            },
+        ],
+    )];
+    let request = SaveLayout {
+        window: None,
+        with_commands: true,
+    };
+    let saved = text_of(saved(&windows, &request));
+    assert!(!saved.text.contains("was running"), "{}", saved.text);
+    assert!(!saved.text.contains("\"-t\""), "{}", saved.text);
+    let word = crate::remote_marks::posix_command();
+    assert!(
+        !saved.text.contains(word.get(..64).unwrap_or(word)),
+        "{}",
+        saved.text
+    );
+    let tree = read_back(&saved.text);
+    let panes = &tree.windows[0].tabs[0].panes;
+    assert_eq!(panes[0].run.as_deref(), Some(r.plain_argv().as_slice()));
+    assert_eq!(panes[1].run, None);
+    assert_eq!(panes[1].profile.as_deref(), Some("dev.example.ssh/web"));
+}

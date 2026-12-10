@@ -5,6 +5,14 @@
 //! Everything here is what a pane's output claimed. A program that prints
 //! the same marks as a shell gets the same records. Nothing in this file
 //! decides a right, runs a record's text or opens a record's folder.
+//!
+//! The one exception is the fact of a pane the daemon connected with ssh
+//! (`IntentSsh`, a daemon plugin's ssh open): it comes from the pane's
+//! launch ([`crabitty_core::PaneLaunch::remote`]), never from output, and
+//! labels its commands (`CommandFacts::via`). Such a pane's commands are
+//! never looked at for elevated rights (the local program is ssh), a flood
+//! of its marks is not followed, and a launch with marks that the host
+//! refused at once holds with the offer to connect without them.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
@@ -43,6 +51,8 @@ pub(super) struct PaneRecords {
     pub(super) typed_by: Arc<TypedBy>,
     /// Who had written when the running command started.
     typed_at_start: Vec<String>,
+    /// The connection the daemon started in the pane, when it is one.
+    pub(super) via: Option<Box<crabitty_core::instance::ViaPane>>,
 }
 
 /// What the start of a command found: its line, its folder, the host the
@@ -172,6 +182,32 @@ impl Actor {
         let Some(st) = self.panes.get_mut(&p) else {
             return;
         };
+        // A connection: a mark came, and the rule against a flood of them.
+        // Marks that are not followed change no record; a command running
+        // when a flood starts ends there.
+        if let Some(v) = st.records.via.as_mut() {
+            v.mark_seen = true;
+            let followed = if kind == PromptKind::OutputStart {
+                v.flood.start(now)
+            } else {
+                !v.flood.flooding(now)
+            };
+            if !followed {
+                if kind == PromptKind::OutputStart
+                    && let Some(r) = st.records.running.take()
+                    && let Some(host) = &self.ports.host
+                {
+                    let typed = st
+                        .records
+                        .typed_by
+                        .with(std::mem::take(&mut st.records.typed_at_start));
+                    let record = r.close(EndState::Superseded, None, now, typed);
+                    host.capture(CaptureEvent::End(Box::new(record)));
+                }
+                self.via_tell(p, now);
+                return;
+            }
+        }
         let rec = &mut st.records;
         // The times the command log wants, as a window keeps them.
         let mut times = (None, None);
@@ -232,6 +268,7 @@ impl Actor {
         if let Some((cwd, command)) = finished.filter(|_| !logged) {
             self.record_logged(sid, p, times, now, exit_code, cwd, command);
         }
+        self.via_tell(p, now);
     }
 
     /// The running command of pane `p` for plugins (plugins spec 24): a
@@ -252,6 +289,7 @@ impl Actor {
         let Some(host) = self.ports.host.clone() else {
             return false;
         };
+        let unmarked = self.capture_unmarked(p);
         let Some(st) = self.panes.get_mut(&p) else {
             return false;
         };
@@ -301,6 +339,8 @@ impl Actor {
                 user: crabitty_core::elevation::local_account(),
                 cols: size.cols,
                 rows: size.rows,
+                // Known from the launch, never from output.
+                via: rec.via.as_ref().map(|v| v.via(unmarked)),
             };
             // The output captured from this mark is this command's
             // (plugins spec 26.4).
@@ -316,8 +356,16 @@ impl Actor {
                 started_at: SystemTime::now(),
                 facts,
             };
-            let (elevation, requested) =
-                crabitty_core::elevation::Sampler::new(now, start.command_line.as_deref());
+            // A connection's foreground program is ssh: never looked at,
+            // only the line's own `requested` mark.
+            let (elevation, requested) = if rec.via.is_some() {
+                crabitty_core::elevation::Sampler::requested_only(
+                    now,
+                    start.command_line.as_deref(),
+                )
+            } else {
+                crabitty_core::elevation::Sampler::new(now, start.command_line.as_deref())
+            };
             events.push(CaptureEvent::Begin(Box::new(start.clone())));
             if let Some(m) = requested {
                 events.push(CaptureEvent::Elevated(CommandElevated {
@@ -529,6 +577,8 @@ impl Actor {
         if let (Some(record), Some(host)) = (ended, &self.ports.host) {
             host.capture(CaptureEvent::End(Box::new(record)));
         }
+        // A flood that was going on is told now.
+        self.via_tell(p, Instant::now());
     }
 
     /// Pane `p` reported a folder: notes whether the report named another
@@ -574,6 +624,236 @@ impl Actor {
         {
             seed_jobs(j, seed);
         }
+    }
+
+    // ------------------------------------------- panes connected with ssh
+
+    /// `IntentSsh` from a window of this computer: the facts are checked
+    /// again here (the alias and the distribution by their rules, the
+    /// texts cleaned and bounded; a refusal is the intent's `Failed`), then
+    /// the intent goes as an `Intent` would, and the pane it starts makes
+    /// the connection ([`Self::remote_for_spawn`]).
+    pub(super) fn ssh_intent(
+        &mut self,
+        conn: ConnId,
+        id: crabitty_session_proto::ids::IntentId,
+        rev: u64,
+        intent: &crabitty_session_proto::intent::Intent,
+        remote: &crabitty_session_proto::remote::RemoteSpawn,
+    ) {
+        use crabitty_session_proto::intent::{Intent, IntentOutcome};
+        // Only a connection that negotiated the bit: never a peer from
+        // another account, which is not granted it. (A connection's
+        // decoder refuses the kind before it gets here.)
+        let negotiated = self
+            .h
+            .port(conn)
+            .is_some_and(|i| i.features & features::REMOTE_MARKS != 0);
+        if !negotiated {
+            self.send(
+                conn,
+                ControlMsg::IntentResult {
+                    id,
+                    outcome: IntentOutcome::Forbidden,
+                },
+            );
+            return;
+        }
+        let launch = match crabitty_core::launch::remote_from_wire(remote) {
+            Ok(l) => l,
+            Err(m) => {
+                self.send(
+                    conn,
+                    ControlMsg::IntentResult {
+                        id,
+                        outcome: IntentOutcome::Failed(text::sanitize(&m, text::MESSAGE_MAX)),
+                    },
+                );
+                return;
+            }
+        };
+        // The codec lets only these two through; said again here.
+        if !matches!(intent, Intent::NewTab(_) | Intent::Split { .. }) {
+            self.send(
+                conn,
+                ControlMsg::IntentResult {
+                    id,
+                    outcome: IntentOutcome::Failed("an ssh intent opens a pane".into()),
+                },
+            );
+            return;
+        }
+        self.spawn_remote = Some(Box::new(launch));
+        self.asked_by(conn, false, |a| a.intent(conn, id, rev, intent));
+        self.spawn_remote = None;
+    }
+
+    /// `LayoutRemotes`: kept for the session layout this connection sends
+    /// next, from a connection that negotiated the bit and may write;
+    /// refused (`Forbidden`) otherwise.
+    pub(super) fn keep_layout_remotes(
+        &mut self,
+        conn: ConnId,
+        remotes: Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
+    ) {
+        let negotiated = self
+            .h
+            .port(conn)
+            .is_some_and(|i| i.features & features::REMOTE_MARKS != 0);
+        if !negotiated || !self.may_write(conn) {
+            self.forbidden(conn);
+            return;
+        }
+        self.layout_remotes = Some((conn, remotes));
+    }
+
+    /// The `LayoutRemotes` `conn` sent for the session layout it sends
+    /// now, taken (whether the layout is then built or refused).
+    pub(super) fn pending_layout_remotes(
+        &mut self,
+        conn: ConnId,
+    ) -> Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)> {
+        self.layout_remotes
+            .take()
+            .filter(|(k, _)| *k == conn)
+            .map(|(_, r)| r)
+            .unwrap_or_default()
+    }
+
+    /// The connections of the panes `panes` of a session layout
+    /// (`launches[i]` for `panes[i]`), from its `LayoutRemotes`: each
+    /// checked again as a window's is (`IntentSsh`), always without
+    /// command marks (a pane started from saved state never sends them),
+    /// kept until its spawn takes it. An entry refused or past the panes
+    /// leaves its pane to its launch.
+    pub(super) fn set_pane_remotes(
+        &mut self,
+        remotes: Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
+        panes: &[PaneId],
+    ) {
+        self.pane_remotes.clear();
+        for (i, spawn) in remotes {
+            let Some(&p) = panes.get(i as usize) else {
+                continue;
+            };
+            if let Ok(mut l) = crabitty_core::launch::remote_from_wire(&spawn) {
+                l.marks = crabitty_core::remote_launch::RemoteMarks::Plain;
+                self.pane_remotes.insert(p, Box::new(l));
+            }
+        }
+    }
+
+    /// The connection the pane `p` starts now makes (`spawn_with`): a
+    /// respawn of a pane that had one makes it again with its facts and
+    /// without command marks (those are sent only by a launch the plugin
+    /// asks for at that moment); else the one the request being carried
+    /// out asked for, taken once.
+    pub(super) fn remote_for_spawn(
+        &mut self,
+        p: PaneId,
+        replace: bool,
+    ) -> Option<Box<crabitty_core::remote_launch::RemoteLaunch>> {
+        if replace && let Some(v) = self.panes.get(&p).and_then(|st| st.records.via.as_ref()) {
+            return Some(Box::new(v.plain()));
+        }
+        if let Some(r) = self.pane_remotes.remove(&p) {
+            return Some(r);
+        }
+        self.spawn_remote.take()
+    }
+
+    /// Pane `p` started, or was taken over with its program (a live
+    /// upgrade, a window that became a session): the connection its
+    /// launch names, if any, is kept as its fact and told to the plugin
+    /// host. A connection taken over keeps its marks mode.
+    pub(super) fn via_opened(&mut self, p: PaneId) {
+        let remote = self
+            .h
+            .panes()
+            .get(p)
+            .and_then(|h| h.pane().launch().remote.clone());
+        let handed = self.factory.handed_via(p);
+        let Some(st) = self.panes.get_mut(&p) else {
+            return;
+        };
+        let now = Instant::now();
+        st.records.via = remote.map(|r| {
+            Box::new(match handed {
+                Some(marked) => crabitty_core::instance::ViaPane::handed(r, marked, now),
+                None => crabitty_core::instance::ViaPane::new(r, now),
+            })
+        });
+        self.via_tell(p, Instant::now());
+    }
+
+    /// Whether pane `p`'s capture keeps panes without marks (the default
+    /// while capture is off).
+    fn capture_unmarked(&self, p: PaneId) -> bool {
+        self.h
+            .panes()
+            .get(p)
+            .and_then(|h| h.pane().capture_unmarked())
+            .unwrap_or(crabitty_core::capture::CaptureOptions::default().unmarked)
+    }
+
+    /// Tells the plugin host what the daemon knows of pane `p`'s
+    /// connection when its marks mode is not the one told last, and counts
+    /// the command starts a flood that ended did not follow. Nothing for
+    /// other panes.
+    pub(super) fn via_tell(&mut self, p: PaneId, now: Instant) {
+        let Some(host) = self.ports.host.clone() else {
+            return;
+        };
+        if self.panes.get(&p).is_none_or(|st| st.records.via.is_none()) {
+            return;
+        }
+        let unmarked = self.capture_unmarked(p);
+        let Some(v) = self
+            .panes
+            .get_mut(&p)
+            .and_then(|st| st.records.via.as_mut())
+        else {
+            return;
+        };
+        if let Some(n) = v.flood.take_ended(now) {
+            host.command_log().note_flood(n);
+        }
+        if let Some(marks) = v.changed(unmarked) {
+            host.pane_via(crabitty_core::plugins::PaneVia {
+                pane: core_pane(p),
+                launch: v.launch.clone(),
+                marks,
+            });
+        }
+    }
+
+    /// Pane `p`'s program ended with `code` or `signal`: whether that is
+    /// the fast failure of a connection with command marks
+    /// ([`crabitty_core::instance::ViaPane::fast_failure`]). When it is,
+    /// the plugin that opened the pane is told, and a respawn connects
+    /// without marks.
+    pub(super) fn via_failed_fast(
+        &mut self,
+        p: PaneId,
+        code: Option<i32>,
+        signal: Option<i32>,
+    ) -> bool {
+        let now = Instant::now();
+        let Some(v) = self
+            .panes
+            .get_mut(&p)
+            .and_then(|st| st.records.via.as_mut())
+        else {
+            return false;
+        };
+        if !v.fast_failure(now, code, signal) {
+            return false;
+        }
+        v.failed = true;
+        if let Some(host) = &self.ports.host {
+            host.ssh_marks_failed(&v.launch.source, core_pane(p), &v.launch.alias);
+        }
+        true
     }
 
     /// Answers `CommandsRequest`: the records of a pane of the session the

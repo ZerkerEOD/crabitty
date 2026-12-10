@@ -256,6 +256,8 @@ impl Actor {
         let refuse = |a: &Self, code: ErrorCode, m: &str| {
             a.error(conn, code, m, ErrorAbout::Request);
         };
+        // The connections it sent for this layout (`LayoutRemotes`).
+        let remotes = self.pending_layout_remotes(conn);
         if !self.may_write(conn) {
             self.forbidden(conn);
             return;
@@ -329,6 +331,10 @@ impl Actor {
             .map(|t| TabId(ids.tab(t.id.0).0))
             .collect();
         let now = now_ms();
+        // The panes that are connections (`LayoutRemotes`), by their new
+        // ids.
+        let wire_ids: Vec<PaneId> = panes.iter().map(|p| wire_pane(*p)).collect();
+        self.set_pane_remotes(remotes, &wire_ids);
         let outer = self.win.asking.replace(conn);
         self.build_session(SessionBuild {
             id: sid,
@@ -353,6 +359,7 @@ impl Actor {
             on_exit: None,
         });
         self.win.asking = outer;
+        self.pane_remotes.clear();
         self.keep_env(conn, sid);
         self.persist_layout(sid);
         self.publish_view();

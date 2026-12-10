@@ -940,6 +940,20 @@ fn to_daemon() -> Vec<ours::Msg> {
             panes: 1,
             parked: 0,
         }),
+        ours::Msg::PaneRemote(ours::PaneRemoteMsg {
+            session: 9,
+            pane: 31,
+            remote: crabitty_session_proto::remote::RemoteSpawn {
+                alias: "web".into(),
+                wsl_distro: None,
+                marks: crabitty_session_proto::remote::SshMarks::Posix,
+                target: Some("me@web:22".into()),
+                jump: None,
+                group: Some("Clients".into()),
+                source: "dev.example.ssh".into(),
+            },
+            marked: true,
+        }),
     ]
 }
 
@@ -997,6 +1011,7 @@ fn window_sends(m: &theirs::Msg) -> bool {
         | theirs::Msg::Pane(_)
         | theirs::Msg::PaneAt(..)
         | theirs::Msg::PaneHosted(..)
+        | theirs::Msg::PaneRemote(_)
         | theirs::Msg::End
         | theirs::Msg::Query { .. }
         | theirs::Msg::Failed(_) => true,
@@ -1038,7 +1053,7 @@ fn the_daemon_reads_every_frame_the_window_writes() {
         assert_eq!(back[..], frame[..], "{m:?}");
         kinds.insert(std::mem::discriminant(&seen));
     }
-    assert_eq!(kinds.len(), 10, "one of every kind the window sends");
+    assert_eq!(kinds.len(), 11, "one of every kind the window sends");
 }
 
 #[test]

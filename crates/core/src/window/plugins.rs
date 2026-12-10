@@ -110,6 +110,10 @@ struct OpenAsked {
     cwd: Option<String>,
     /// 0 tab, 1 split right, 2 split down, 3 window.
     placement: u8,
+    /// A connection (`PluginRequest::OpenSsh`): the program is built from
+    /// it, and `argv` is its plain form (what a session on another
+    /// computer, or an older daemon, runs instead).
+    remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
 }
 
 /// A plugin's open a session window sent to its daemon, waiting for the
@@ -152,6 +156,24 @@ fn check_plugin_folder(cwd: Option<&str>, here: bool) -> Result<(), PaneOpenErro
         Ok(())
     } else {
         Err(PaneOpenError::folder(cwd))
+    }
+}
+
+/// `intent` (a new tab or a split) running the plain program of the
+/// connection `remote`: what a daemon that cannot build it runs.
+fn plain_intent(intent: Intent, remote: &crate::remote_launch::RemoteLaunch) -> Intent {
+    let plain = |mut l: Launch| {
+        l.argv = Some(remote.plain_argv());
+        l
+    };
+    match intent {
+        Intent::NewTab(l) => Intent::NewTab(plain(l)),
+        Intent::Split { pane, axis, launch } => Intent::Split {
+            pane,
+            axis,
+            launch: plain(launch),
+        },
+        other => other,
     }
 }
 
@@ -1041,6 +1063,7 @@ impl TerminalWindow {
                     argv,
                     cwd,
                     placement,
+                    remote: None,
                 };
                 // `None`: answered later, with the same token (a shell
                 // that opens the new window, or the session's daemon).
@@ -1053,9 +1076,31 @@ impl TerminalWindow {
                     None => false,
                 }
             }
-            // r9: b fills this
-            r @ PluginRequest::OpenSsh { .. } => {
-                self.plugin_request(host, r.ssh_as_plain_open(), now)
+            // A connection a plugin asked for: the same pane as an open,
+            // its program built here (never the plugin's), the pane keeping
+            // the connection's facts.
+            PluginRequest::OpenSsh {
+                plugin,
+                token,
+                launch,
+                placement,
+                ..
+            } => {
+                let asked = OpenAsked {
+                    profile: None,
+                    argv: Some(launch.plain_argv()),
+                    cwd: None,
+                    placement,
+                    remote: Some(Box::new(launch)),
+                };
+                match self.plugin_open_pane(host, &plugin, token, asked, now) {
+                    Some(result) => {
+                        self.process
+                            .with_plugin_bridge(|b| b.pane_opened(&plugin, token, result));
+                        true
+                    }
+                    None => false,
+                }
             }
             PluginRequest::Focus(pane) => {
                 if self.panes.contains_key(&pane) {
@@ -1258,9 +1303,12 @@ impl TerminalWindow {
             argv,
             cwd,
             placement,
+            remote,
         } = asked;
         let cwd = cwd.map(std::path::PathBuf::from);
-        if new_window {
+        // A connection's window is opened here, below: the shell's own
+        // open knows nothing of the connection's facts.
+        if new_window && remote.is_none() {
             // The shell that can tell which pane opened answers itself.
             let call = crate::plugins::windows::WindowCall::Open {
                 profile: profile.clone(),
@@ -1287,7 +1335,7 @@ impl TerminalWindow {
                 } else {
                     Axis::Vertical
                 };
-                match self.split_with(host, axis, profile, command, cwd) {
+                match self.split_with(host, axis, profile, command, cwd, remote) {
                     Ok(Some(p)) => Ok(p),
                     Ok(None) => Err(failed(self)),
                     Err(e) => Err(PaneOpenError::Other(e.to_string())),
@@ -1298,6 +1346,7 @@ impl TerminalWindow {
                     profile,
                     command,
                     working_directory: cwd,
+                    remote,
                     ..Default::default()
                 });
                 Err(PaneOpenError::Other(
@@ -1318,6 +1367,7 @@ impl TerminalWindow {
                     size: self.new_tab_size(),
                     notes: Vec::new(),
                     restored_text: Vec::new(),
+                    remote,
                 };
                 match self.open_tab(host, req) {
                     Err(e) => Err(PaneOpenError::Other(e.to_string())),
@@ -1363,6 +1413,7 @@ impl TerminalWindow {
             cwd: asked.cwd,
             argv: asked.argv.filter(|a| !a.is_empty()),
         };
+        let remote = asked.remote;
         let intent = match asked.placement {
             1 | 2 => Intent::Split {
                 pane: super::model::wp(self.focused_pane()),
@@ -1376,7 +1427,11 @@ impl TerminalWindow {
             _ => Intent::NewTab(launch),
         };
         let before = self.plugin_model_panes().into_iter().collect();
-        let Some(intent) = self.session_intent(intent, now) else {
+        let sent = match remote.as_deref() {
+            Some(r) => self.session_open_remote(intent, r, now),
+            None => self.session_intent(intent, now),
+        };
+        let Some(intent) = sent else {
             return Some(Err(PaneOpenError::Other(OPEN_NO_SESSION.into())));
         };
         let until = now + PLUGIN_OPEN_WAIT;
@@ -1390,6 +1445,96 @@ impl TerminalWindow {
         });
         host.schedule_wake(until);
         None
+    }
+
+    /// Sends `intent` (a new tab or a split of this session window) so
+    /// that the pane it opens is the connection `remote`: as `IntentSsh`
+    /// when the session is this computer's own daemon's and it has
+    /// `REMOTE_MARKS` (the daemon builds the program and keeps the facts),
+    /// else as the intent itself with the connection's plain program (an
+    /// older daemon, a session on another computer, another account's).
+    /// Returns the intent's id, `None` when nothing was sent.
+    pub(super) fn session_open_remote(
+        &mut self,
+        intent: Intent,
+        remote: &crate::remote_launch::RemoteLaunch,
+        now: Instant,
+    ) -> Option<IntentId> {
+        // Lowered by the person's own configuration only (the daemon
+        // lowers by its own as well).
+        let remote = &crate::env::effective_remote(&self.config, remote);
+        let marks = self.session_of_this_machine()
+            && self.session.as_ref().is_some_and(|s| {
+                s.end.is_none()
+                    && s.link.features() & crabitty_session_proto::features::REMOTE_MARKS != 0
+            });
+        if marks
+            && let Some(s) = self.session.as_ref()
+            && let Some(id) = s
+                .link
+                // The plain program goes with it: what the daemon records
+                // and saves as the pane's program (a resurrected pane's
+                // "was running" line), never the marks.
+                .send_intent_ssh(
+                    plain_intent(intent.clone(), remote),
+                    crate::launch::remote_to_wire(remote),
+                )
+        {
+            return Some(id);
+        }
+        self.session_intent(plain_intent(intent, remote), now)
+    }
+
+    /// The connection a contributed profile carries (plugin API 1.6,
+    /// `profiles2`), for a request that names that profile and no program
+    /// of its own: the new-tab menu, the palette and a restored layout open
+    /// such a tab as the same kind of pane as the plugin's own open.
+    pub(super) fn contributed_remote(
+        &self,
+        req: &crate::instance::PaneRequest,
+    ) -> Option<Box<crate::remote_launch::RemoteLaunch>> {
+        if req.remote.is_some() || !req.command.is_empty() {
+            return None;
+        }
+        let id = req.profile.as_deref()?;
+        self.plugin
+            .contributions
+            .profiles
+            .iter()
+            .find(|p| p.id == id)?
+            .ssh
+            .clone()
+            .map(Box::new)
+    }
+
+    /// The connection a pane started again from saved state makes (a
+    /// window record or a layout file): the facts of the connection a
+    /// plugin contributed as the profile it names or, for a program of its
+    /// own, as that exact plain program, as the plugin gives them now.
+    /// Always without command marks: those are sent only when the plugin
+    /// asks at that moment. `None` for any other pane.
+    pub(super) fn restored_remote(
+        &self,
+        profile: Option<&str>,
+        command: &[std::ffi::OsString],
+    ) -> Option<Box<crate::remote_launch::RemoteLaunch>> {
+        let profiles = &self.plugin.contributions.profiles;
+        let found = if command.is_empty() {
+            let id = profile?;
+            profiles.iter().find(|p| p.id == id)?.ssh.as_ref()?
+        } else {
+            profiles.iter().filter_map(|p| p.ssh.as_ref()).find(|r| {
+                let plain = r.plain_argv();
+                plain.len() == command.len()
+                    && plain
+                        .iter()
+                        .zip(command)
+                        .all(|(a, b)| b.as_os_str() == std::ffi::OsStr::new(a))
+            })?
+        };
+        let mut r = found.clone();
+        r.marks = crate::remote_launch::RemoteMarks::Plain;
+        Some(Box::new(r))
     }
 
     /// The panes of the window's tabs, in tab order.

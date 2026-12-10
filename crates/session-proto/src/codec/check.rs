@@ -1015,6 +1015,36 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         // CONFIG_STATE).
         C::ConfigWatch => Ok(()),
         C::ConfigState { problem } => opt("config problem", problem.as_ref(), MESSAGE_MAX),
+        // Panes connected with ssh (feature REMOTE_MARKS): an intent that
+        // opens a pane, and the connection's facts within their caps.
+        C::IntentSsh {
+            intent: i, remote, ..
+        } => {
+            if !matches!(i, Intent::NewTab(_) | Intent::Split { .. }) {
+                return Err(ProtoError::Malformed("an ssh intent opens a pane"));
+            }
+            intent(i, l)?;
+            match remote.bounds_error() {
+                Some(what) => Err(ProtoError::Malformed(what)),
+                None => Ok(()),
+            }
+        }
+        // The connections of the panes of a session layout: at most one
+        // per launch, each within its caps.
+        C::LayoutRemotes { remotes } => {
+            if remotes.len() > crate::remote::LAYOUT_REMOTES_MAX {
+                return Err(ProtoError::Malformed("too many layout connections"));
+            }
+            for (i, remote) in remotes {
+                if *i as usize >= crate::remote::LAYOUT_REMOTES_MAX {
+                    return Err(ProtoError::Malformed("a layout connection's launch"));
+                }
+                if let Some(what) = remote.bounds_error() {
+                    return Err(ProtoError::Malformed(what));
+                }
+            }
+            Ok(())
+        }
     }
 }
 
