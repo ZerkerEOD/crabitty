@@ -25,10 +25,26 @@ const RUN: &str = "00000000000000aa";
 struct Host13 {
     inner: FakeHost,
     api_1_3: bool,
+    /// Panes of a window that is a session (their commands are the
+    /// session daemon's to log).
+    session_panes: Vec<u64>,
 }
 
 impl Host for Host13 {
     fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+        if name == crabitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2 {
+            let (p,) = <(u64,)>::from_bytes(args).map_err(|e| e.to_string())?;
+            if self.session_panes.contains(&p) {
+                return Ok(Ok::<_, WitError>(crabitty_plugin_rpc::remote::PaneDetails {
+                    session: Some(5),
+                    ..Default::default()
+                })
+                .to_bytes());
+            }
+            return Ok(
+                Err::<crabitty_plugin_rpc::remote::PaneDetails, _>(WitError::Gone).to_bytes(),
+            );
+        }
         if name == names::RUN_INFO {
             if !self.api_1_3 {
                 return Err(format!("unknown function {name}"));
@@ -53,6 +69,7 @@ fn host(api_1_3: bool) -> Host13 {
     Host13 {
         inner: FakeHost::default(),
         api_1_3,
+        session_panes: Vec::new(),
     }
 }
 
@@ -343,5 +360,116 @@ fn an_older_host_still_logs_commands() {
     assert_eq!(c[0].str("host"), Some("web1"));
     assert_eq!(c[0].str("state"), Some("finished"));
     assert!(c[0].list("typed_by").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ssh(pane: u64, marks: &str) -> crabitty_plugin_rpc::hosts::PaneVia {
+    crabitty_plugin_rpc::hosts::PaneVia {
+        run: RUN.into(),
+        pane,
+        alias: "web1".into(),
+        env: None,
+        target: Some("alice@web1.example:22".into()),
+        jump: None,
+        group: None,
+        marks: marks.into(),
+        source: describe::SSH_MANAGER.into(),
+    }
+}
+
+fn pane_via(svc: &mut Service, h: &mut Host13, args: &[u8]) {
+    let r = svc.handle(h, crabitty_plugin_rpc::hosts::names::ON_PANE_VIA, args);
+    // Never a failure: the host would take it as "this plugin does not
+    // take the event" and send no more.
+    assert!(
+        matches!(r, crabitty_plugin_rpc::call::Response::Returned(ref b) if b.is_empty()),
+        "{r:?}"
+    );
+}
+
+// Broken, this would show the window's instance not taking the facts of
+// an ssh pane it logs (no `remote` record after the `begin`), keeping the
+// facts of a session window's pane (the daemon's to log), answering a
+// malformed event with a failure (the host would then send no more), a
+// host without capture keeping facts it never writes, or Details of such
+// a command without what this terminal knows apart from what the host
+// said.
+#[test]
+fn the_window_instance_writes_what_the_terminal_knows_of_an_ssh_pane() {
+    let dir = temp_dir("ssh-window");
+    let mut h = host(true);
+    h.session_panes.push(8);
+    let mut svc = Service::new(&dir);
+    let _ = svc.handle(&mut h, "guest.activate", &activation());
+    pane_via(&mut svc, &mut h, &[0xff, 0x01]);
+    assert!(h.inner.called_with("log.write", "pane facts dropped"));
+    pane_via(
+        &mut svc,
+        &mut h,
+        &(vec![ssh(3, "injected"), ssh(8, "injected")],).to_bytes(),
+    );
+    assert_eq!(
+        svc.recorder().unwrap().via_count(),
+        1,
+        "pane 8 is the daemon's"
+    );
+    send(
+        &mut svc,
+        &mut h,
+        vec![
+            begin(11, 3, "uname -a"),
+            end(11, 3, EndState::Finished, Some(0)),
+        ],
+    );
+    let id = svc.last_row_id().expect("a record was written");
+    let text = svc.details_text(&id);
+    for want in [
+        "Known to this terminal: Connected with ssh to web1 (alice@web1.example:22) from the SSH Manager. Command marks: sent to the host.",
+        "Reported by the host (it can forge these): Host, folder, command, exit status and output.",
+        "Host: web1",
+    ] {
+        assert!(text.contains(want), "{want:?} in\n{text}");
+    }
+    // A command of a pane without facts: nothing of the kind.
+    send(
+        &mut svc,
+        &mut h,
+        vec![begin(12, 4, "ls"), end(12, 4, EndState::Finished, Some(0))],
+    );
+    let id = svc.last_row_id().unwrap();
+    assert!(!svc.details_text(&id).contains("Known to this terminal"));
+    events(&mut svc, &mut h, &[Event::PaneClosed(3)]);
+    assert_eq!(svc.recorder().unwrap().via_count(), 0);
+    svc.quit(&mut h);
+
+    let recs = chain_records(&dir.join("log2"));
+    let trail: Vec<(&str, u64)> = recs
+        .iter()
+        .filter(|r| matches!(r.kind.as_str(), "begin" | "remote" | "command"))
+        .map(|r| (r.kind.as_str(), r.u64("pane").unwrap_or(0)))
+        .collect();
+    assert_eq!(
+        trail,
+        [
+            ("begin", 3),
+            ("remote", 3),
+            ("command", 3),
+            ("begin", 4),
+            ("command", 4)
+        ]
+    );
+    let rep = verify::verify_path(&dir, &Options::default()).unwrap();
+    assert!(rep.ok(), "{rep}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A host that does not say who and where it is writes no `begin`:
+    // facts are not kept there.
+    let dir = temp_dir("ssh-older");
+    let mut h = host(false);
+    let mut svc = Service::new(&dir);
+    let _ = svc.handle(&mut h, "guest.activate", &activation());
+    pane_via(&mut svc, &mut h, &(vec![ssh(3, "plain")],).to_bytes());
+    assert_eq!(svc.recorder().unwrap().via_count(), 0);
+    svc.quit(&mut h);
     let _ = std::fs::remove_dir_all(&dir);
 }

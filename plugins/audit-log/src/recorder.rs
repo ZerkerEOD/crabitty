@@ -40,6 +40,10 @@ pub const MAX_TYPED_BY: usize = 8;
 /// Slices (panes without shell integration) open at once, at most.
 pub const MAX_SLICES: usize = 1024;
 
+/// Panes opened with ssh whose facts are kept at once, at most (as many
+/// as the pane table).
+pub const MAX_VIAS: usize = MAX_PANES;
+
 /// A command between its `begin` and `end` capture events.
 #[derive(Debug)]
 struct Running {
@@ -405,6 +409,11 @@ pub struct Recorder {
     released: std::collections::BTreeSet<u64>,
     /// Stored output, when attached.
     output: Option<Output>,
+    /// What this terminal knows about panes it opened with ssh (API 1.6
+    /// `pane-via`), by run and pane: the latest facts, written beside each
+    /// `begin` and each slice of the pane as a `remote` record. Bounded by
+    /// [`MAX_VIAS`]; forgotten when the pane closes.
+    vias: BTreeMap<(String, u64), body2::Via>,
     /// Counters.
     pub stats: Stats,
 }
@@ -467,6 +476,7 @@ impl Recorder {
             held: Vec::new(),
             released: std::collections::BTreeSet::new(),
             output: None,
+            vias: BTreeMap::new(),
             stats: Stats::default(),
         };
         let days = r.settings.retention_days;
@@ -564,6 +574,11 @@ impl Recorder {
     /// Writes a record; a failure is counted and reported as a
     /// `write-failed` gap once writing works again.
     pub fn put(&mut self, b: &Body) {
+        self.append(b);
+    }
+
+    /// [`Recorder::put`], saying whether `b` itself was written.
+    fn append(&mut self, b: &Body) -> bool {
         if self.unwritten > 0 {
             let n = self.unwritten;
             if self
@@ -581,7 +596,7 @@ impl Recorder {
             } else {
                 self.unwritten += 1;
                 self.stats.failed += 1;
-                return;
+                return false;
             }
         }
         match self.log.append(b) {
@@ -589,11 +604,59 @@ impl Recorder {
                 if b.kind == "gap" {
                     self.stats.gaps += 1;
                 }
+                true
             }
             Err(_) => {
                 self.unwritten += 1;
                 self.stats.failed += 1;
+                false
             }
+        }
+    }
+
+    /// The facts of panes opened with ssh (API 1.6 `pane-via`): each
+    /// entry cleaned and bounded ([`crate::wit::pane_via`]; a malformed
+    /// one is dropped) and kept as its pane's latest facts. Nothing is
+    /// rewritten: the pane's next `begin` and next slice carry them.
+    /// Returns how many entries were kept.
+    pub fn on_pane_via(&mut self, batch: &[crabitty_plugin_rpc::hosts::PaneVia]) -> usize {
+        let mut kept = 0;
+        for v in batch.iter().take(crabitty_plugin_rpc::hosts::MAX_VIA_BATCH) {
+            let Some((run, pane, via)) = crate::wit::pane_via(v) else {
+                continue;
+            };
+            let key = (run, pane);
+            if !self.vias.contains_key(&key) && self.vias.len() >= MAX_VIAS {
+                // Forget the oldest (the lowest pane of the run: pane
+                // ids are never reused).
+                self.vias.pop_first();
+            }
+            self.vias.insert(key, via);
+            kept += 1;
+        }
+        kept
+    }
+
+    /// The facts kept for `pane` of `run`, when it was opened with ssh.
+    pub fn via_of(&self, run: &str, pane: u64) -> Option<&body2::Via> {
+        self.vias.get(&(run.to_owned(), pane))
+    }
+
+    /// Panes whose facts are kept (bounded by [`MAX_VIAS`]).
+    pub fn via_count(&self) -> usize {
+        self.vias.len()
+    }
+
+    /// The `remote` record of a command right after its `begin` was
+    /// written, when its pane has facts.
+    fn remote_after_begin(&mut self, b: &body2::Begin) {
+        if b.cmd == 0 {
+            // A `remote` record names its command by count; a host that
+            // gave none cannot be labelled.
+            return;
+        }
+        if let Some(v) = self.vias.get(&(b.run.clone(), b.pane)).cloned() {
+            self.put(&body2::remote(&body2::Remote::after_begin(b, &v, None)));
         }
     }
 
@@ -971,8 +1034,10 @@ impl Recorder {
                         user: b.user.as_deref().and_then(|x| text(x, 64)),
                         started: b.started,
                     };
-                    if self.v2() {
-                        self.put(&body2::begin(&begin));
+                    if self.v2() && self.append(&body2::begin(&begin)) {
+                        // What this terminal knows, right after what the
+                        // host said.
+                        self.remote_after_begin(&begin);
                     }
                     if self.running.len() >= MAX_RUNNING
                         && let Some((_, old)) = self.running.pop_first()
@@ -1201,7 +1266,14 @@ impl Recorder {
         let to = finished.unwrap_or_else(|| self.clock.now_ms());
         let (o, written) = self.close_output(Some(sl.cap), total, None, true, None);
         let b = body2::output(&sl.run, sl.pane, sl.from, to.max(sl.from), &o);
-        self.put_naming(&b, written);
+        if self.put_naming(&b, written)
+            && let Some(v) = self.vias.get(&(sl.run.clone(), sl.pane)).cloned()
+        {
+            // Right after the slice's `output`, with its own start: the
+            // index labels the slice by it.
+            let r = body2::Remote::after_slice(&sl.run, sl.pane, sl.from, &v);
+            self.put(&body2::remote(&r));
+        }
     }
 
     /// Whether output is stored now.
@@ -1393,10 +1465,10 @@ impl Recorder {
 
     /// Writes a record that names a frame; when the record cannot be
     /// written the frame is cut back off its file (nothing names it).
-    fn put_naming(&mut self, b: &Body, written: Option<outstore::Written>) {
-        let before = self.unwritten;
-        self.put(b);
-        if self.unwritten > before
+    /// Says whether the record was written.
+    fn put_naming(&mut self, b: &Body, written: Option<outstore::Written>) -> bool {
+        let ok = self.append(b);
+        if !ok
             && let (Some(w), Some(o)) = (written, &mut self.output)
             && o.store
                 .current()
@@ -1404,6 +1476,7 @@ impl Recorder {
         {
             let _ = o.store.cut_back(&w.file, w.offset);
         }
+        ok
     }
 
     /// The host answered `set-capture`: output is stored from now on, or
@@ -1858,6 +1931,9 @@ impl Recorder {
                     self.on.remove(id);
                     let m = self.panes.remove(id);
                     self.cmds.remove(id);
+                    // Its slices were written with them above; the pane
+                    // is gone.
+                    self.vias.retain(|(_, p), _| p != id);
                     let b = self.pane_body(
                         "closed",
                         *id,

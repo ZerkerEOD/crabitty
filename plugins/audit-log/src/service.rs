@@ -443,6 +443,47 @@ struct Located<'a> {
     /// says, in words (in place of "Signed"); `file` and `folder` then name
     /// where it is in that log.
     checked: Option<&'a str>,
+    /// What this terminal knows about the connection of a command or slice
+    /// of a pane it opened with ssh (its `remote` record).
+    via: Option<&'a record::body2::Via>,
+}
+
+/// Lines looked back from a `command` record for the `remote` record
+/// after its `begin` (in the same segment).
+pub const DETAILS_BEGIN_SCAN: usize = 65_536;
+/// Lines looked on from a `begin` or an `output` record for its `remote`
+/// record (it is written right after).
+pub const DETAILS_REMOTE_SCAN: usize = 64;
+
+/// The `remote` record beside the record at `lines[i]` of one segment:
+/// for a `command`, the one after its `begin` (looked for at most
+/// [`DETAILS_BEGIN_SCAN`] lines back); for a `begin` or a slice's
+/// `output`, the one right after it (at most [`DETAILS_REMOTE_SCAN`]
+/// lines on). Read strictly; `None` when there is none.
+fn remote_near(r: &Record, lines: &[&[u8]], i: usize) -> Option<record::body2::Remote> {
+    const NEEDLE: &[u8] = b"\"kind\":\"remote\"";
+    let run = r.str("run")?;
+    let pane = r.u64("pane")?;
+    let (cmd, from) = match r.kind.as_str() {
+        "command" | "begin" => (r.u64("cmd").filter(|c| *c > 0)?, None),
+        "output" => (0, Some(r.u64("from")?)),
+        _ => return None,
+    };
+    let fits = |l: &&&[u8]| {
+        l.windows(NEEDLE.len()).any(|w| w == NEEDLE)
+            && record::body2::Remote::from_line(l)
+                .is_ok_and(|x| x.run == run && x.pane == pane && x.cmd == cmd && x.from == from)
+    };
+    let found = if r.kind == "command" {
+        lines[..i].iter().rev().take(DETAILS_BEGIN_SCAN).find(fits)
+    } else {
+        lines
+            .get(i + 1..)?
+            .iter()
+            .take(DETAILS_REMOTE_SCAN)
+            .find(fits)
+    };
+    record::body2::Remote::from_line(found?).ok()
 }
 
 /// The details view: a labelled list in words, then the raw record.
@@ -502,6 +543,12 @@ fn details(x: &Located<'_>) -> String {
         }
         if let Some(t) = describe::end_state(r.str("state")) {
             item("End", t.to_owned());
+        }
+    }
+    if let Some(v) = x.via {
+        // What this terminal knows, apart from what the host said.
+        for (label, words) in describe::remote_blocks(v) {
+            item(&label, words);
         }
     }
     if matches!(r.kind.as_str(), "command" | "output")
@@ -618,6 +665,8 @@ pub fn service_details_text(
         local,
         now,
         checked: Some(checked),
+        // r9: al2 fills this (the `remote` line of the daemon's answer)
+        via: None,
     });
     crate::query::clean_lines(&text, 256 << 10)
 }
@@ -2266,6 +2315,7 @@ impl Service {
                 })
         };
         let file = folder.join(s.file());
+        let remote = remote_near(&r, &lines[..lines.len() - 1], i);
         let mut text = details(&Located {
             r: &r,
             line: l,
@@ -2277,6 +2327,7 @@ impl Service {
             local: &local,
             now,
             checked: None,
+            via: remote.as_ref().map(|x| &x.via),
         });
         if foreign && let Some(end) = text.find('\n') {
             text.insert_str(end + 1, &format!("{}.\n", pager::FOREIGN));
@@ -3234,6 +3285,35 @@ impl Service {
         self.history_grew(host, &grew);
     }
 
+    /// What the terminal knows about panes it opened with ssh (API 1.6
+    /// `capture2-guest.on-pane-via`): kept by the recorder for the pane's
+    /// next `begin` and slices. In the window process a session pane's
+    /// facts are left to the session daemon's instance, which logs that
+    /// pane; on a host that did not answer `run-info` nothing is kept (it
+    /// writes no `begin`).
+    fn on_pane_via<H: Host>(
+        &mut self,
+        host: &mut H,
+        batch: Vec<crabitty_plugin_rpc::hosts::PaneVia>,
+    ) {
+        if !self.capture || self.rec.is_none() {
+            return;
+        }
+        let mut keep =
+            Vec::with_capacity(batch.len().min(crabitty_plugin_rpc::hosts::MAX_VIA_BATCH));
+        for v in batch
+            .into_iter()
+            .take(crabitty_plugin_rpc::hosts::MAX_VIA_BATCH)
+        {
+            if !self.session_pane(host, v.pane) {
+                keep.push(v);
+            }
+        }
+        if let Some(rec) = &mut self.rec {
+            rec.on_pane_via(&keep);
+        }
+    }
+
     fn on_terminal_events<H: Host>(
         &mut self,
         host: &mut H,
@@ -3377,6 +3457,15 @@ impl Service {
                     }
                     Err(e) => Response::Failed(e.to_string()),
                 }
+            }
+            crabitty_plugin_rpc::hosts::names::ON_PANE_VIA => {
+                match crabitty_plugin_rpc::hosts::OnPaneViaArgs::from_bytes(args) {
+                    Ok((batch,)) => self.on_pane_via(host, batch),
+                    // Answered all the same: a failure would tell the host
+                    // this plugin does not take the event at all.
+                    Err(e) => Self::log_line(host, 3, &format!("pane facts dropped: {e}")),
+                }
+                nothing()
             }
             "guest.on-timer" if self.audit.as_ref().is_some_and(|a| a.is_fast_timer(args)) => {
                 self.audit_tick(host);
