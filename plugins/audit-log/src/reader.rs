@@ -2,7 +2,8 @@
 //! log are answered here, off the service's main loop, so a long search
 //! never delays the intake of events. The thread reads the log with
 //! read-only handles (complete lines only) and keeps the index; the writer
-//! stays on the main loop.
+//! stays on the main loop. [`Reader::spawn_read_only`] is the same thread
+//! for a process that reads another's log: it writes nothing.
 //!
 //! At most [`MAX_QUEUE`] asks wait; one more drops the oldest waiting
 //! search (answered [`QueryError::Cancelled`]), or is refused
@@ -199,8 +200,19 @@ pub(crate) fn run(e: &mut Engine, a: Ask) -> Answer {
 }
 
 impl Reader {
-    /// Starts the thread over the data folder `data`.
+    /// Starts the thread over the data folder `data` (the instance that
+    /// holds the data folder's lock: it keeps the index files).
     pub fn spawn(data: PathBuf, out: Arc<dyn OutputSource>) -> std::io::Result<Self> {
+        Self::start(data, out, false)
+    }
+
+    /// Starts the thread over the data folder `data` for a reader in
+    /// another process ([`Engine::read_only`]): it writes nothing there.
+    pub fn spawn_read_only(data: PathBuf, out: Arc<dyn OutputSource>) -> std::io::Result<Self> {
+        Self::start(data, out, true)
+    }
+
+    fn start(data: PathBuf, out: Arc<dyn OutputSource>, read_only: bool) -> std::io::Result<Self> {
         let inner = Arc::new(Inner {
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
@@ -209,7 +221,11 @@ impl Reader {
         let thread = std::thread::Builder::new()
             .name("audit-reader".into())
             .spawn(move || {
-                let mut engine = Engine::new(data, out);
+                let mut engine = if read_only {
+                    Engine::read_only(data, out)
+                } else {
+                    Engine::new(data, out)
+                };
                 loop {
                     let job = {
                         let mut st = lock(&i2.state);

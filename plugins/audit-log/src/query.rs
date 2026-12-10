@@ -144,7 +144,8 @@ pub struct Filter {
     pub window: Option<String>,
     /// The tab title has this.
     pub tab: Option<String>,
-    /// The host has this.
+    /// The host the shell reported has this, or the connection this
+    /// terminal opened with ssh does (its alias, target or group).
     pub host: Option<String>,
     /// The account has this.
     pub user: Option<String>,
@@ -154,6 +155,92 @@ pub struct Filter {
     pub elevated: bool,
     /// Only commands still running.
     pub running: bool,
+    /// Only commands whose reported host is one of these names, or that ran
+    /// over a connection this terminal opened with ssh to one of these
+    /// aliases (whole names, without regard to case; at most
+    /// [`MAX_HOSTS`]). Empty: any.
+    pub hosts: Vec<String>,
+    /// Only commands that ran over a connection this terminal opened with
+    /// ssh to this alias (without regard to case).
+    pub via: Option<String>,
+    /// Only commands that ran over such a connection to a host of this
+    /// SSH Manager group (without regard to case).
+    pub group: Option<String>,
+}
+
+/// Most names of [`Filter::hosts`].
+pub const MAX_HOSTS: usize = 64;
+/// Longest name of [`Filter::hosts`] (bytes).
+pub const MAX_HOST_NAME: usize = 255;
+
+/// What a row says about the connection this terminal opened with ssh for
+/// it (from the index's `via` field: what this terminal knew, never what
+/// the host sent).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowVia {
+    /// The ssh alias.
+    pub alias: String,
+    /// `user@hostname:port` as `ssh -G` gave it.
+    pub target: Option<String>,
+    /// The SSH Manager group.
+    pub group: Option<String>,
+}
+
+impl RowVia {
+    /// From the facts of a `remote` record.
+    pub fn of(v: &record::body2::Via) -> Self {
+        Self {
+            alias: v.alias.clone(),
+            target: v.target.clone(),
+            group: v.group.clone(),
+        }
+    }
+
+    /// The index's `via` field of these facts.
+    pub fn text(&self) -> Vec<u8> {
+        let c = |s: Option<&str>| clean(s.unwrap_or(""), index::MAX_FIELD);
+        let mut out = c(Some(&self.alias)).into_bytes();
+        out.push(index::VIA_SEP);
+        out.extend_from_slice(c(self.target.as_deref()).as_bytes());
+        out.push(index::VIA_SEP);
+        out.extend_from_slice(c(self.group.as_deref()).as_bytes());
+        out
+    }
+
+    /// From the index's `via` field.
+    pub fn parse(field: &[u8]) -> Option<Self> {
+        let (alias, target, group) = index::parse_via(field)?;
+        Some(Self {
+            alias,
+            target,
+            group,
+        })
+    }
+}
+
+/// A `remote` record found beside a command or a slice: its line (what the
+/// `audit` channel carries) and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteFact {
+    /// The record's line.
+    pub line: String,
+    /// Its facts.
+    pub remote: record::body2::Remote,
+}
+
+impl RemoteFact {
+    /// From a record's line (strictly; `None` when it is not a valid
+    /// `remote` record).
+    pub fn from_line(line: &str) -> Option<Self> {
+        if line.len() > record::MAX_LINE {
+            return None;
+        }
+        let remote = record::body2::Remote::from_line(line.as_bytes()).ok()?;
+        Some(Self {
+            line: line.to_owned(),
+            remote,
+        })
+    }
 }
 
 /// Drops control and bidirectional characters, keeps at most `max` bytes.
@@ -205,7 +292,93 @@ impl Filter {
         if let Some((run, _)) = &mut self.pane {
             *run = clean(run, 16);
         }
+        self.hosts = self
+            .hosts
+            .iter()
+            .map(|h| clean(h, MAX_HOST_NAME))
+            .filter(|h| !h.trim().is_empty())
+            .take(MAX_HOSTS)
+            .collect();
+        self.via = self
+            .via
+            .take()
+            .map(|s| clean(&s, crate::remote::MAX_ALIAS))
+            .filter(|s| !s.is_empty());
+        self.group = self
+            .group
+            .take()
+            .map(|s| clean(&s, record::body2::MAX_GROUP))
+            .filter(|s| !s.is_empty());
         self
+    }
+
+    /// Whether a row passes this filter, from the row alone: the slow path
+    /// over records, for rows that did not come through this log's index
+    /// (an older log's answers filtered on this side). It agrees with
+    /// [`Engine::search`] for rows with a start, except for words in stored
+    /// output, which it does not read (a filter with [`Filter::output`]
+    /// matches only by the row's own text here).
+    pub fn matches_row(&self, r: &Row) -> bool {
+        let m = Matcher::new(self);
+        let f = &m.f;
+        let running = r.kind == RowKind::Running;
+        if !matches!(r.kind, RowKind::Command | RowKind::Running) {
+            return false;
+        }
+        if f.running && !running {
+            return false;
+        }
+        if f.elevated && r.elevated.is_none() {
+            return false;
+        }
+        if f.from.is_some_and(|t| r.at < t) || f.to.is_some_and(|t| r.at >= t) {
+            return false;
+        }
+        let ok = match f.exit {
+            ExitFilter::Any => true,
+            ExitFilter::Ok => r.exit == Some(0),
+            ExitFilter::Failed => r.exit.is_some_and(|e| e != 0),
+            ExitFilter::Code(c) => r.exit == Some(c),
+        };
+        if !ok {
+            return false;
+        }
+        if let (Some((_, pane)), Some(run)) = (&f.pane, m.pane_run)
+            && (index::run_number(&r.run) != run || r.pane != *pane)
+        {
+            return false;
+        }
+        if (f.via.is_some() || f.group.is_some()) && r.via.is_none() {
+            return false;
+        }
+        if !m.needs_text() {
+            return true;
+        }
+        // The text the index holds for the row (`index::text_of`).
+        let fields: [(usize, &Option<String>); 7] = [
+            (index::MAX_COMMAND, &r.command),
+            (index::MAX_FIELD, &r.cwd),
+            (index::MAX_FIELD, &r.host),
+            (index::MAX_FIELD, &r.user),
+            (index::MAX_FIELD, &r.session_name),
+            (index::MAX_FIELD, &r.window_title),
+            (index::MAX_FIELD, &r.tab_title),
+        ];
+        let mut text = Vec::new();
+        for (i, (max, v)) in fields.iter().enumerate() {
+            if i > 0 {
+                text.push(0);
+            }
+            if let Some(s) = v {
+                text.extend_from_slice(record::clip(s, *max).replace('\0', " ").as_bytes());
+            }
+        }
+        if let Some(via) = &r.via {
+            text.push(0);
+            text.extend_from_slice(&via.text());
+        }
+        let (found, fields_ok) = m.text_passes(&text);
+        fields_ok && found == m.all()
     }
 }
 
@@ -213,6 +386,12 @@ impl Filter {
 struct Matcher {
     words: Vec<Regex>,
     fields: Vec<(usize, Regex)>,
+    /// [`Filter::host`]: the reported host or the `via` field.
+    host: Option<Regex>,
+    /// [`Filter::hosts`], [`Filter::via`], [`Filter::group`] in lower case.
+    hosts: Vec<String>,
+    via: Option<String>,
+    group: Option<String>,
     f: Filter,
     pane_run: Option<Option<u64>>,
 }
@@ -230,17 +409,13 @@ impl Matcher {
         let f = f.clone().bounded();
         let words = f.words.iter().filter_map(|w| word_re(w)).collect();
         let mut fields = Vec::new();
-        for (i, v) in [
-            (4, &f.session),
-            (5, &f.window),
-            (6, &f.tab),
-            (2, &f.host),
-            (3, &f.user),
-        ] {
+        for (i, v) in [(4, &f.session), (5, &f.window), (6, &f.tab), (3, &f.user)] {
             if let Some(re) = v.as_deref().and_then(word_re) {
                 fields.push((i, re));
             }
         }
+        let host = f.host.as_deref().and_then(word_re);
+        let lower = |s: &String| s.to_lowercase();
         let pane_run = f.pane.as_ref().map(|(r, _)| {
             if r.is_empty() {
                 None
@@ -251,19 +426,31 @@ impl Matcher {
         Self {
             words,
             fields,
+            host,
+            hosts: f.hosts.iter().map(lower).collect(),
+            via: f.via.as_ref().map(lower),
+            group: f.group.as_ref().map(lower),
             f,
             pane_run,
         }
     }
 
     fn needs_text(&self) -> bool {
-        !self.words.is_empty() || !self.fields.is_empty()
+        !self.words.is_empty()
+            || !self.fields.is_empty()
+            || self.host.is_some()
+            || !self.hosts.is_empty()
+            || self.via.is_some()
+            || self.group.is_some()
     }
 
     /// Whether the row's own facts pass (no text).
     fn row_passes(&self, r: &IRow, running: bool) -> bool {
         let f = &self.f;
         if f.running && !running {
+            return false;
+        }
+        if (self.via.is_some() || self.group.is_some()) && !r.has(flag::VIA) {
             return false;
         }
         if f.elevated && !r.has(flag::ELEVATED) {
@@ -296,6 +483,42 @@ impl Matcher {
     fn text_passes(&self, text: &[u8]) -> (u64, bool) {
         for (i, re) in &self.fields {
             if !re.is_match(index::text_field(text, *i)) {
+                return (0, false);
+            }
+        }
+        let via = index::text_field(text, index::VIA_FIELD);
+        if let Some(re) = &self.host
+            && !re.is_match(index::text_field(text, 2))
+            && !re.is_match(via)
+        {
+            return (0, false);
+        }
+        if !self.hosts.is_empty() || self.via.is_some() || self.group.is_some() {
+            let parsed = RowVia::parse(via);
+            let alias = parsed.as_ref().map(|v| v.alias.to_lowercase());
+            if !self.hosts.is_empty() {
+                let host = String::from_utf8_lossy(index::text_field(text, 2)).to_lowercase();
+                let hit = self
+                    .hosts
+                    .iter()
+                    .any(|h| *h == host || alias.as_ref() == Some(h));
+                if !hit {
+                    return (0, false);
+                }
+            }
+            if let Some(w) = &self.via
+                && alias.as_ref() != Some(w)
+            {
+                return (0, false);
+            }
+            if let Some(g) = &self.group
+                && parsed
+                    .as_ref()
+                    .and_then(|v| v.group.as_ref())
+                    .map(|x| x.to_lowercase())
+                    .as_ref()
+                    != Some(g)
+            {
                 return (0, false);
             }
         }
@@ -394,6 +617,10 @@ pub struct Row {
     pub text: Option<String>,
     /// The output line that matched a search.
     pub excerpt: Option<String>,
+    /// The connection this terminal opened with ssh for the command, when
+    /// it did (what this terminal knew; the other fields are what the host
+    /// reported).
+    pub via: Option<RowVia>,
 }
 
 fn opt(r: &Record, name: &str, max: usize) -> Option<String> {
@@ -462,6 +689,7 @@ impl Row {
             out,
             text,
             excerpt: None,
+            via: None,
         }
     }
 
@@ -552,6 +780,9 @@ pub struct Details {
     pub seq: u64,
     /// The proof; its first line is the record.
     pub proof: Proof,
+    /// The `remote` record beside the command or slice, when this terminal
+    /// opened its connection with ssh.
+    pub remote: Option<RemoteFact>,
 }
 
 /// One pane of one run.
@@ -939,7 +1170,19 @@ pub struct Engine {
     out: Arc<dyn OutputSource>,
     /// Pages of the record list for readers over the channel.
     lister: crate::records::Lister,
+    /// A reader that may not write ([`Engine::read_only`]).
+    read_only: bool,
 }
+
+/// The note of a page that reached the start of what a reader that may
+/// not write could index of a large log.
+pub const NOTE_NOT_SEARCHED: &str =
+    "Older entries were not searched: this log is too large to read here without its index.";
+
+/// Lines read after a record for the `remote` record beside it.
+pub const MAX_REMOTE_SCAN: usize = 64;
+/// Rows read back from a command for its `begin`.
+pub const MAX_BEGIN_SCAN: u64 = 1 << 16;
 
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -957,7 +1200,26 @@ impl Engine {
             chains: BTreeMap::new(),
             out,
             lister: crate::records::Lister::default(),
+            read_only: false,
         }
+    }
+
+    /// Over the data folder `data` for a reader in another process than
+    /// the one that writes it: it never takes the data folder's lock,
+    /// never creates `index/` and never writes an index file
+    /// ([`ChainIndex::open_read_only`]); every other question only reads.
+    /// Stored output comes from `out`, which is the caller's: give one that
+    /// only reads (`crate::outread::OutReader` does).
+    pub fn read_only(data: impl Into<PathBuf>, out: Arc<dyn OutputSource>) -> Self {
+        Self {
+            read_only: true,
+            ..Self::new(data, out)
+        }
+    }
+
+    /// Whether this engine is a reader that may not write.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Writes the record list's times in `local` (tests).
@@ -1015,7 +1277,11 @@ impl Engine {
             match self.chains.get_mut(&n) {
                 Some(ix) => ix.refresh()?,
                 None => {
-                    let mut ix = ChainIndex::open(&self.data, &n)?;
+                    let mut ix = if self.read_only {
+                        ChainIndex::open_read_only(&self.data, &n)?
+                    } else {
+                        ChainIndex::open(&self.data, &n)?
+                    };
                     ix.refresh()?;
                     self.chains.insert(n, ix);
                 }
@@ -1216,7 +1482,7 @@ impl Engine {
             let ix = &self.chains[&s.name];
             let running = Self::running(ix, &r);
             let candidate = match r.kind() {
-                kind::COMMAND => true,
+                kind::COMMAND => !r.has(flag::SLICE),
                 kind::BEGIN => running || r.has(flag::LOST),
                 _ => false,
             };
@@ -1263,6 +1529,16 @@ impl Engine {
             if take && let Some((rec, _)) = self.record(&s.name, &r)? {
                 let mut row = Row::from_record(Self::row_id(&s.name, &r), &rec, running);
                 row.excerpt = excerpt;
+                if r.has(flag::VIA) {
+                    row.via = match &text {
+                        Some(t) => RowVia::parse(index::text_field(t, index::VIA_FIELD)),
+                        None => ix.via(&r)?.map(|(alias, target, group)| RowVia {
+                            alias,
+                            target,
+                            group,
+                        }),
+                    };
+                }
                 let cost = if budget == usize::MAX {
                     0
                 } else {
@@ -1285,6 +1561,9 @@ impl Engine {
             }
         }
         let done = paused.is_none() && scans.iter().all(|s| s.buf.is_empty() && s.next == 0);
+        if done && note.is_none() && self.chains.values().any(ChainIndex::cut) {
+            note = Some(NOTE_NOT_SEARCHED.to_owned());
+        }
         let next = (!done).then(|| {
             let mut c = Cursor {
                 t: last_t,
@@ -1478,11 +1757,88 @@ impl Engine {
                 state = ProofState::NotSignedYet;
             }
         }
+        let remote = if r.has(flag::VIA) {
+            self.remote_of(&chain, &r, &rec)?
+        } else {
+            None
+        };
+        let mut row = Row::from_record(id.to_owned(), &rec, running);
+        row.via = remote.as_ref().map(|x| RowVia::of(&x.remote.via));
         Ok(Details {
-            row: Row::from_record(id.to_owned(), &rec, running),
+            row,
             seq: rec.seq,
             proof: Proof { lines, state },
+            remote,
         })
+    }
+
+    /// The `remote` record beside the record of row `r`: after its `begin`
+    /// (a command: the `begin` row is found back in the index), or after
+    /// the slice's `output` record; read at most [`MAX_REMOTE_SCAN`] lines
+    /// on.
+    fn remote_of(&self, chain: &str, r: &IRow, rec: &Record) -> Result<Option<RemoteFact>, Fail> {
+        let ix = &self.chains[chain];
+        let run = rec.str("run").unwrap_or("").to_owned();
+        let pane = rec.u64("pane").unwrap_or(0);
+        let (start, cmd, from) = match rec.kind.as_str() {
+            "begin" => (*r, rec.u64("cmd").unwrap_or(0), None),
+            "output" => (*r, 0, rec.u64("from")),
+            "command" => {
+                let cmd = rec.u64("cmd").unwrap_or(0);
+                if cmd == 0 {
+                    return Ok(None);
+                }
+                // Its `begin` row, back in the index.
+                let at = ix.find_pos(u64::from(r.seg), u64::from(r.line))?;
+                let lo = at.saturating_sub(MAX_BEGIN_SCAN);
+                let mut found = None;
+                let mut hi = at;
+                let mut block = Vec::new();
+                while hi > lo && found.is_none() {
+                    let a = hi.saturating_sub(index::BLOCK_ROWS as u64 / 4).max(lo);
+                    block.clear();
+                    ix.rows_range(a, hi, &mut block)?;
+                    found = block
+                        .iter()
+                        .rev()
+                        .find(|b| {
+                            b.kind() == kind::BEGIN
+                                && b.has(flag::RUN)
+                                && b.run == r.run
+                                && b.pane == r.pane
+                                && b.cmd == cmd
+                        })
+                        .copied();
+                    hi = a;
+                }
+                let Some(b) = found else {
+                    return Ok(None);
+                };
+                (b, cmd, None)
+            }
+            _ => return Ok(None),
+        };
+        let mut out = None;
+        let mut seen = 0usize;
+        ix.lines_after(&start, |l| {
+            seen += 1;
+            if let Ok(p) = record::parse_line(l)
+                && p.kind == "remote"
+                && let Ok(x) = record::body2::Remote::decode(&p)
+                && x.run == run
+                && x.pane == pane
+                && x.cmd == cmd
+                && x.from == from
+            {
+                out = Some(RemoteFact {
+                    line: String::from_utf8_lossy(l).into_owned(),
+                    remote: x,
+                });
+                return false;
+            }
+            seen < MAX_REMOTE_SCAN
+        })?;
+        Ok(out)
     }
 
     /// Stored output of a command, from `from` (0 at the start), at most
@@ -1625,6 +1981,7 @@ impl Engine {
                 }
                 let idx = i + k as u64;
                 match r.kind() {
+                    kind::COMMAND if r.has(flag::SLICE) => {}
                     kind::COMMAND if same_run(r) && r.pane == pane => cmds.push((idx, *r)),
                     kind::BEGIN if same_run(r) && r.pane == pane => {
                         if Self::running(ix, r) || r.has(flag::LOST) {
@@ -1677,11 +2034,13 @@ impl Engine {
             let Some((rec, _)) = self.record(chain, r)? else {
                 continue;
             };
-            rows.push(Row::from_record(
-                Self::row_id(chain, r),
-                &rec,
-                Self::running(ix, r),
-            ));
+            let mut row = Row::from_record(Self::row_id(chain, r), &rec, Self::running(ix, r));
+            row.via = ix.via(r)?.map(|(alias, target, group)| RowVia {
+                alias,
+                target,
+                group,
+            });
+            rows.push(row);
         }
         Ok(Timeline {
             rows,
@@ -1706,7 +2065,7 @@ impl Engine {
                 block.clear();
                 ix.rows_range(a, i, &mut block)?;
                 for r in block.iter().rev() {
-                    let cmd_like = r.kind() == kind::COMMAND
+                    let cmd_like = (r.kind() == kind::COMMAND && !r.has(flag::SLICE))
                         || (r.kind() == kind::BEGIN && Self::running(ix, r));
                     if !cmd_like
                         || !ix.present(r)
@@ -1966,11 +2325,26 @@ pub fn body(events: &[OutEvent]) -> crabitty_plugin_rpc::views::Body {
 
 /// Views: the labelled fields of a record (at most 32).
 pub fn fields(r: &Record) -> Vec<(String, crabitty_plugin_rpc::views::FieldValue)> {
+    fields_with(r, None)
+}
+
+/// [`fields`] of a command or slice with the `remote` record beside it:
+/// after the command line, what this terminal knows about the connection
+/// and what the host reported ([`crate::describe::remote_blocks`]).
+pub fn fields_with(
+    r: &Record,
+    remote: Option<&record::body2::Remote>,
+) -> Vec<(String, crabitty_plugin_rpc::views::FieldValue)> {
     use crabitty_plugin_rpc::views::FieldValue as F;
     let mut v: Vec<(String, F)> = Vec::new();
     let text = |s: &str| F::Text(clean_chars(s, 1024));
     if let Some(c) = r.str("command") {
         v.push(("Command".into(), text(c)));
+    }
+    if let Some(x) = remote {
+        for (label, words) in crate::describe::remote_blocks(&x.via) {
+            v.push((label, text(&words)));
+        }
     }
     if let Some(t) = r.u64("started").filter(|&t| t > 0) {
         v.push(("Started".into(), F::Time(t)));
