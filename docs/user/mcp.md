@@ -2,8 +2,8 @@
 
 `crabitty mcp` is a server of the Model Context Protocol (MCP) on standard input and output. An
 AI tool that speaks MCP (an "MCP host") starts it as a child process and can then list your
-sessions, read a pane, wait for something in it, list the commands its shell ran, and type into
-it or run a command line in it.
+sessions, read a pane, wait for something in it, list the commands its shell ran, search the
+audit log's history, and type into a pane or run a command line in it.
 
 **This server is a preview.** It has not yet been tried with every AI tool.
 
@@ -47,6 +47,8 @@ host's own documentation for where it goes:
 | `-H HOST` | Every tool works on your sessions on `HOST`, over SSH (as `crabitty attach -H`; `ssh` runs in batch mode, so it needs a key or an agent and a known host key). |
 | `--of ACCOUNT` | Every tool works on the sessions the account `ACCOUNT` of this machine shares with yours, with the role its allow list gives you: with the read-only role the reading tools work and `pane_send` and `pane_run` are refused. No token. Linux and macOS. |
 | `-D NAME` | Every tool works on your sessions on the paired device `NAME` (`--via direct` or `--via hosted` as for `crabitty attach -D`). |
+| `--history-output` | The history tools may give what commands printed, as stored in the audit log. |
+| `--history-remote` | The history tools may read the computers marked in the SSH Manager. Each such search connects to them and leaves an access record there. |
 
 One of `-H`, `--of` and `-D` at a time; without them the server works on this machine's sessions.
 
@@ -65,10 +67,39 @@ by a host. It ends when the host closes its standard input; calls still running,
 | `pane_commands` | The commands the pane's shell reported, with exit codes. |
 | `pane_send` | Types text at once, as keys or as a paste. |
 | `pane_run` | Types one command line at the shell prompt at once, waits for it and returns its exit code and output. |
+| `history_search` | Searches the audit log for commands, newest first (see below). |
+| `history_show` | One command from the audit log: where and when it ran, and whether the signed log vouches for it. |
+| `history_pane` | The commands of the pane that ran one command, in order, around it. |
 
 A target names a pane as on the command line: `SESSION`, `SESSION:TAB.PANE`, `%ID` (see
 [Sessions from a terminal](sessions-terminal.md)). Without a target, the active pane of the
 session above. A write tool never types into the pane the server itself runs in.
+
+## The history tools
+
+`history_search`, `history_show` and `history_pane` search the audit log as the window's History
+tab does ([Searching what ran](history.md)). The server reads the logs itself; it adds nothing to
+the session daemon and changes no log.
+
+They are offered only for your own sessions: on this computer, or with `-H HOST` on that host,
+where they read only that host's sessions. They are not offered with `--of` or `-D`, nor when the
+rights asked for (`--rights`) leave out `read_history`. With `--token-name`, the token must hold
+`read_history` and must not be one limited to a single session. When the tools are not offered,
+the server says why on its standard error when it starts, and goes on with the other tools.
+
+What they give depends on two options of the server's command line:
+
+| Started with | The tools give |
+|---|---|
+| neither | The commands of this computer's windows and session daemon: command lines, folders, hosts, times, exit statuses. No stored output. `on:group:`, `on:tag:` and `on:env:` in the query only narrow this computer's commands; `on:remote` and `on:` a host are refused, as are a host's rows. |
+| `--history-output` | The same, and what the commands printed: `output_text` searches it, `out:` words work, and `history_show` and `history_pane` take `output`. Output comes back as text only, never the stored bytes; `history_show` gives at most 128 KiB of it (the end), `history_pane` at most 16 KiB a command and 256 KiB in all. |
+| `--history-remote` | The same as neither, and `history_search` takes `on` to read marked computers (one group, one tag or a list of hosts at a time); each computer is given 8 seconds, four at a time, and keeps an access record. |
+| both | Both of the above. |
+
+A refusal says which option is missing, for example "Stored output is only given when the MCP
+server was started with --history-output." `history_search` returns at most 500 rows (50 unless
+`limit` says otherwise). Everything a log holds that a shell or a host reported, and every
+sentence about the logs, is under `terminal`, as below.
 
 ## What comes back
 

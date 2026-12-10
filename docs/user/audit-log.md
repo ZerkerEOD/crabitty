@@ -4,7 +4,9 @@ The audit log (a plugin that comes with Crabitty) keeps a signed record of every
 run, with what each command printed. Its **History** tab lets you find a command across every
 pane, see one pane's commands in order with their output, and read one command's details. It
 reads the same way the log of your session daemon, and the log of another computer
-you reach over ssh.
+you reach over ssh. [Searching what ran](history.md) explains which computers a search reads,
+how to search the computers of one client, and the same search from a terminal, the terminal
+client and an AI tool.
 
 ## Opening it
 
@@ -12,12 +14,13 @@ you reach over ssh.
   History tab of the window. **History** in the palette does the same.
 - **Audit Log: Open the Record List** opens the list of every record, with its **Filter…**,
   **Verify**, **Export…** and **Export with output…** buttons, as before.
-- On Windows, where a window cannot show this kind of tab yet, the status item and **Audit Log**
-  open the record list.
+- A window that cannot show this kind of tab opens the record list instead.
 
 ## Finding a command
 
-The tab opens on an empty search: one line per pane that ran commands, the most recent first,
+The first line of the tab says what a search reads, for example "A search reads this
+computer."; Enter on it lets you change that (see [Searching what ran](history.md#the-history-tab)).
+Below it, the tab opens on an empty search: one line per pane that ran commands, the most recent first,
 with how many commands it ran and when the last one started. A pane is named by its session, or
 by its window and tab title, then its number. A pane running a command now is marked
 **running**. After the panes come the other computers you added, then **Read another computer's
@@ -30,13 +33,15 @@ anywhere in the line:
 | Word | Finds |
 |---|---|
 | `exit:ok`, `exit:fail`, `exit:2` | commands that succeeded, failed, or ended with that status |
-| `host:web1` | commands whose host name contains `web1` |
+| `host:web1` | commands whose host name contains `web1`, or that ran over a connection the terminal opened to `web1` |
 | `user:alice` | commands run by an account whose name contains `alice` |
 | `session:work`, `window:main`, `tab:build` | commands in that session, window or tab |
 | `elevated` | commands that ran as root or another account, or asked to (sudo and the like) |
 | `running` | commands still running |
 | `out:error` | commands whose stored output contains `error` (slower: the line at the bottom says "Still searching…" while it reads) |
-| `on:here`, `on:service`, `on:proxmox` | only this window's log, the daemon's, or that computer's |
+| `on:here`, `on:service`, `on:proxmox` | only this computer's windows' log, the daemon's, or that computer's |
+| `on:group:acme`, `on:tag:dns`, `on:env:prod`, `on:remote`, `skip:web3` | the hosts of a group, tag or environment of the SSH Manager, every marked computer, or all but one (see [The words of a search](history.md#the-words-of-a-search)) |
+| `via:web1`, `group:acme` | commands run over a connection the terminal opened to `web1`, or to a host of group `acme` |
 | `since:30m`, `since:2h`, `since:3d`, `since:2026-11-28` | commands started after that (minutes, hours or days ago, or the start of that day, local time) |
 | `before:…` | the same, before that time |
 
@@ -121,24 +126,78 @@ cannot be switched from a window that shows a session of another computer or of 
 from a window attached read-only, or for a pane that mirrors a tmux session; the message says
 which.
 
-To read the audit log of another computer you reach over ssh, run **Audit Log: Read Another
-Computer's Log…** from the palette, or open **Read another computer's audit log…** in the tab
-and press Enter, then 1. Type the computer's SSH alias, as your ssh configuration names it. Its
-panes and commands are then listed with yours, marked with its name. This works when Crabitty is
-installed on that computer: what you read is the log of its session daemon, so it holds only
-what ran in sessions of the daemon there, not what ran in its other terminals. Reading
-may start that session daemon, which stops again by itself when idle, and leaves a record of
-your reading in that computer's log.
+To read the audit log of computers you connect to with ssh every time you search, mark them in the
+SSH Manager and switch on **Search remote systems**: [Searching what ran](history.md) explains
+how. To read one computer for one search, type `on:` and its SSH alias in the search line, run
+**Audit Log: Read Another Computer's Log…** from the palette, or open **Read another computer's
+audit log…** in the tab and press Enter, then 1. Type the computer's SSH alias, as your ssh
+configuration names it. The tab then searches `on:` that alias, and its panes and commands are
+listed with yours, marked with its name. This works when Crabitty is installed on that computer:
+what you read is the log of its session daemon, so it holds only what ran in sessions of the
+daemon there, not what ran in its other terminals. Reading may start that session daemon, which
+stops again by itself when idle, and leaves a record of your reading in that computer's log.
 
 The first time you read a computer's log, its audit key is remembered. If that key changes later,
 the computer's line says "The audit key of proxmox has changed." and its commands no longer read
 as verified; the action **Accept the new audit key** remembers the new one. Only that key is kept
-on disk: what you read from another computer stays in memory while the tab is open. The list of
-computers you added is not kept either: add them again after a restart.
+on disk, with the machine name the computer gave: what you read from another computer stays in
+memory while the tab is open. The list of computers you added this way is not kept either: add
+them again after a restart, or mark them in the SSH Manager.
 
 When a computer cannot be read, its line says why, for example "proxmox has no Crabitty session
 daemon, so it keeps no audit log." or "Only an administrator connection can read the audit log
 of proxmox." Its details offer **Stop reading this computer**.
+
+## Commands over ssh
+
+### Connections the SSH Manager opens
+
+When the SSH Manager connects you to a host, the terminal starts the `ssh` itself, so it knows
+which host you asked for. Every command recorded in that pane carries that fact, and its rows show
+a badge such as **web1 via ssh**, in the record list and in the History tab. The command's details
+keep what the terminal knows apart from what the host says:
+
+- **Known to this terminal**: for example "Connected with ssh to web1 (deploy@10.0.0.5:22,
+  through bastion) from the SSH Manager. Command marks: sent to the host." The part in brackets is
+  where ssh's own settings said it would connect, and the jump host when there is one; a host from
+  a WSL distribution reads "Connected with ssh in WSL (Ubuntu) to web1". The last sentence is one
+  of "Command marks: sent to the host.", "Command marks: not sent; entries are cut at each
+  Enter." and "Command marks: not sent."
+- **Reported by the host (it can forge these)**: "Host, folder, command, exit status and output."
+  These come from the computer at the other end. A host that wants to can send a false command
+  line or exit status inside a correctly labelled entry.
+
+With command marks (see [The SSH Manager](ssh-manager.md#command-marks)), each command you type on
+the host is its own entry, with its exit status and output. Without them, a new entry starts each
+time you press Enter (while **Store output of panes without shell integration** is on, as it is
+unless you switched it off). Either way, what the host prints between commands is kept too, so a host
+cannot hide output by sending false marks; when more than 20 commands start in one second, they
+are not followed as commands and their output is kept as it comes, with a note in the log that
+commands were lost. The account a command ran as on the host is not recorded, and `elevated`
+finds such a command only when its own line asks for it (`sudo …`).
+
+`via:web1` and `group:acme` in the History tab find the commands of these connections; `host:web1`
+finds them too.
+
+### An `ssh` you type yourself
+
+An `ssh` typed at a prompt sends no command marks. What you do on the other computer is the
+output of that one `ssh` command, unless the shell there marks its commands by itself (fish 4
+does, and so does a shell whose startup files load shell integration of this kind). Then each of its commands is
+listed after the `ssh` command, with a badge such as **inside ssh web1** (the first nine
+characters of the command it ran inside) and a **Ran inside** field in its details, and the `ssh`
+command keeps its own end and exit status.
+
+This needs shell integration in your local shell: bash, zsh and fish with `jobs.enabled` on (the
+default), or PowerShell. A PowerShell pane taken over by a live upgrade of the session daemon, or
+by a window that became a session, loses this until it is started again. Without it, the other
+computer's commands are recorded as the pane's own, and the `ssh` command's entry ends at the
+first of them.
+
+### Still one entry
+
+Inside a connection, these stay one entry each, with everything that happened in them as their
+output: an `ssh` from that host to a further one, `sudo -i`, `su`, and tmux on the host.
 
 ## What redaction hides, and what it cannot
 
