@@ -59,7 +59,11 @@ can change. Press Enter on a line for its details, then the number in front of a
 
 - **Search this computer: On** (or Off). **Turn off** leaves this computer's logs out, so only
   marked computers are read.
-- **Search remote systems: Off** (or On). **Turn on** adds marked computers to the search.
+- **Search remote systems: Off** (or On). **Turn on** adds marked computers to the search. When
+  none are chosen yet, the page comes back with the line **Marked computers to search** selected,
+  so that you choose a group, a tag or a computer from the lines below it; no computer is
+  contacted before you have chosen. (Going back from there without choosing leaves you at an
+  empty search.)
 - **Marked computers to search:** the group, the tag or the computers chosen, or "none chosen".
 - One line for each group and each tag that has marked computers, such as "acme: 5 marked
   computers". **Search these computers** chooses that group or tag and turns **Search remote
@@ -72,7 +76,8 @@ The actions on a computer's line are **Leave out of this search** (or **Include 
 search**), **Search only this computer** (it reads that computer alone and turns **Search this
 computer** off), **Try again** when it could not be read, **Sign in to
 NAME…** when it needs sign-in, and **Accept the new audit key** when its audit key changed. Each
-action takes you back to your search, run again.
+action takes you back to your search, run again, except **Turn on** while nothing is chosen, as
+said above.
 
 The two switches start from the audit log's settings **Search this computer by default** (on)
 and **Search remote systems by default** (off), on the Plugins page. What you change on this page
