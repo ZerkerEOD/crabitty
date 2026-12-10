@@ -2194,11 +2194,24 @@ impl History {
                 action::OFF => false,
                 _ => return Err(unknown()),
             };
-            let sw = &mut self.tab_mut(host).switches;
+            let tab = self.tab_mut(host);
             if block == line::LOCAL {
-                sw.local = on;
-            } else {
-                sw.remote = on;
+                tab.switches.local = on;
+                return Ok(again);
+            }
+            tab.switches.remote = on;
+            // Turned on with nothing chosen: no computer is read until the
+            // person says which, so the page opens again at the line of
+            // the choice, with the groups, tags and computers below it.
+            let asks = on && tab.choice == Choice::Nothing;
+            if asks {
+                api.refresh_directory(host);
+                if api.directory().marked().next().is_some() {
+                    return Ok(Act::Open(ViewStart::Timeline(
+                        SCOPE.to_owned(),
+                        Some(line::CHOICE.to_owned()),
+                    )));
+                }
             }
             return Ok(again);
         }

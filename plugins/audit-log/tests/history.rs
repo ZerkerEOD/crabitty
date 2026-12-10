@@ -1288,6 +1288,21 @@ fn host_line_of(svc: &mut Service, h: &mut Win, alias: &str) -> String {
         .unwrap_or_else(|| panic!("no line of {alias}"))
 }
 
+/// "Search remote systems" turned on while nothing is chosen and marked
+/// computers exist: the page opens again at the line of the choice.
+fn remote_on_asks_which(svc: &mut Service, h: &mut Win) {
+    act(svc, h, history::SCOPE, line::REMOTE, history::action::ON)
+        .unwrap_or_else(|e| panic!("remote on: {e}"));
+    assert_eq!(
+        opened(h).last(),
+        Some(&ViewStart::Timeline(
+            history::SCOPE.to_owned(),
+            Some(line::CHOICE.to_owned())
+        )),
+        "turning it on asks which computers"
+    );
+}
+
 /// An action of a line of that page; the tab opens again at `query`.
 fn scope_act(svc: &mut Service, h: &mut Win, block: &str, a: &str, query: &str) {
     act(svc, h, history::SCOPE, block, a).unwrap_or_else(|e| panic!("{block} {a}: {e}"));
@@ -1500,6 +1515,18 @@ fn the_first_hit_says_what_is_searched_for_each_switch_and_choice() {
 }
 
 #[test]
+fn the_remote_switch_with_no_marked_computer_goes_back_to_the_search() {
+    // Broken, turning the switch on where no computer is marked opens a
+    // page with nothing to choose from, instead of the search again.
+    let dir = temp_dir("hist-scope-no-marked");
+    let mut h = win();
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 1, "make", b"ok\n", T);
+    let _ = search_all(&mut svc, &mut h, "make");
+    scope_act(&mut svc, &mut h, line::REMOTE, history::action::ON, "make");
+}
+
+#[test]
 fn nothing_chosen_contacts_no_computer_and_a_group_only_its_marked_ones() {
     // Broken, the remote switch with nothing chosen contacts a computer,
     // a group's choice reaches a computer of another group or one not
@@ -1513,8 +1540,8 @@ fn nothing_chosen_contacts_no_computer_and_a_group_only_its_marked_ones() {
     let all = search_all(&mut svc, &mut h, "make");
     assert_eq!(all.hits[0].title, "Searching this computer.");
     assert_eq!(all.hits[1].title, "make");
-    // Remote systems on, nothing chosen yet.
-    scope_act(&mut svc, &mut h, line::REMOTE, history::action::ON, "make");
+    // Remote systems on, nothing chosen yet: the person is asked which.
+    remote_on_asks_which(&mut svc, &mut h);
     let all = search_all(&mut svc, &mut h, "make");
     assert_eq!(
         all.hits[0].title,
@@ -2470,7 +2497,7 @@ fn the_empty_query_starts_with_what_a_search_will_read_and_contacts_nothing() {
         scope_lines(&mut svc, &mut h)[1],
         "Search remote systems: Off"
     );
-    scope_act(&mut svc, &mut h, line::REMOTE, history::action::ON, "");
+    remote_on_asks_which(&mut svc, &mut h);
     assert_eq!(
         search_all(&mut svc, &mut h, "").hits[0].title,
         format!("A search reads this computer. {}", history::NO_CHOICE_YET)
