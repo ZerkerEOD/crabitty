@@ -749,6 +749,16 @@ pub(crate) struct Actor {
     /// request that asked for it (`IntentSsh`, a daemon plugin's ssh
     /// open; `commands`). Cleared when that request is done.
     spawn_remote: Option<Box<crabitty_core::remote_launch::RemoteLaunch>>,
+    /// The connections of the panes of the session layout a connection
+    /// sends next (`LayoutRemotes`), until that request or another one of
+    /// the same connection.
+    layout_remotes: Option<(
+        ConnId,
+        Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
+    )>,
+    /// The connections of the panes of the session layout being built, by
+    /// pane, each without command marks; taken by their spawns.
+    pane_remotes: BTreeMap<PaneId, Box<crabitty_core::remote_launch::RemoteLaunch>>,
 }
 
 /// See `Actor::adopt_hold`.
@@ -859,6 +869,8 @@ impl Actor {
             dormant_days,
             last_expiry: Instant::now(),
             spawn_remote: None,
+            layout_remotes: None,
+            pane_remotes: BTreeMap::new(),
         }
     }
 
@@ -1565,6 +1577,21 @@ impl Actor {
         let Some(c) = self.tokens_park(conn, c) else {
             return;
         };
+        // The connections of a session layout go only with the layout that
+        // follows them: any other request of the same connection drops
+        // them.
+        if !matches!(
+            c,
+            ControlMsg::LayoutRemotes { .. }
+                | ControlMsg::NewSessionLayout { .. }
+                | ControlMsg::NewSessionLayout2 { .. }
+        ) && self
+            .layout_remotes
+            .as_ref()
+            .is_some_and(|(k, _)| *k == conn)
+        {
+            self.layout_remotes = None;
+        }
         match c {
             ControlMsg::Ping { nonce } => {
                 self.send(conn, ControlMsg::Pong { nonce });
@@ -1732,6 +1759,7 @@ impl Actor {
                 intent,
                 remote,
             } => self.ssh_intent(conn, id, rev, &intent, &remote),
+            ControlMsg::LayoutRemotes { remotes } => self.keep_layout_remotes(conn, remotes),
             ControlMsg::ClientArea {
                 cols,
                 rows,

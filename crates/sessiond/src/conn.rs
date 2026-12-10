@@ -567,8 +567,10 @@ pub fn client_may_send(m: &Message) -> bool {
             // refuses a peer from another account and a control
             // connection).
             | ControlMsg::ConfigWatch
-            // A pane that is a connection: an intent, with the same rules.
-            | ControlMsg::IntentSsh { .. } => true,
+            // A pane that is a connection: an intent, with the same rules;
+            // the connections of a session layout's panes, as the layout.
+            | ControlMsg::IntentSsh { .. }
+            | ControlMsg::LayoutRemotes { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -874,7 +876,8 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ConfigWatch
         // A connection the owner's daemon makes for the owner's windows
         // (a guest is never offered the bit).
-        | ControlMsg::IntentSsh { .. } => false,
+        | ControlMsg::IntentSsh { .. }
+        | ControlMsg::LayoutRemotes { .. } => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -1112,6 +1115,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         // A window's pane that is a connection, never a control
         // attachment's.
         | ControlMsg::IntentSsh { .. }
+        | ControlMsg::LayoutRemotes { .. }
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
         | ControlMsg::TokenList
@@ -1537,8 +1541,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             // Whether the owner's config file could be read.
             | ControlMsg::ConfigWatch
             | ControlMsg::ConfigState { .. }
-            // Only a client sends it.
-            | ControlMsg::IntentSsh { .. } => false,
+            // Only a client sends them.
+            | ControlMsg::IntentSsh { .. }
+            | ControlMsg::LayoutRemotes { .. } => false,
         },
         // The daemon sends no input.
         Message::Input(InputMsg::Input { .. }) => false,

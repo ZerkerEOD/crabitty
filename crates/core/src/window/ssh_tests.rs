@@ -781,3 +781,153 @@ fn a_restored_connection_starts_plain_with_its_fact() {
         t.text
     );
 }
+
+/// The contributions with one profile of the plugin's whose facts ask for
+/// `marks`, known to the window's profiles too.
+fn contribute(w: &mut TerminalWindow, marks: RemoteMarks) -> String {
+    let id = format!("{SOURCE}/web");
+    let mut c = Contributions::default();
+    c.profiles.push(ProfileContribution {
+        id: id.clone(),
+        title: "SSH: web".into(),
+        argv: vec!["ssh".into(), "--".into(), "web".into()],
+        cwd: None,
+        env: Vec::new(),
+        theme: None,
+        keywords: String::new(),
+        ssh: Some(connection(marks)),
+    });
+    let profiles = c
+        .profiles
+        .iter()
+        .filter_map(crate::profile::from_plugin)
+        .collect();
+    w.process.set_plugin_profiles(profiles);
+    w.plugin.contributions = Arc::new(c);
+    id
+}
+
+/// Broken, this shows a tab opened from a profile the plugin contributed
+/// with marks losing them because that profile's own configuration has
+/// integration off for its local program (opening the host from the
+/// new-tab menu must behave as the plugin's Connect), or keeping them
+/// although the person switched shell integration off.
+#[test]
+fn a_contributed_profile_sends_marks_unless_the_person_switched_them_off() {
+    for person_on in [true, false] {
+        let mut r = rig(None);
+        r.w.config.shell_integration.enabled = person_on;
+        let id = contribute(&mut r.w, RemoteMarks::Posix);
+        let (profile, config) = r.w.profile_config(Some(&id)).expect("the profile");
+        assert!(!config.shell_integration.enabled, "the profile's own");
+        let req = crate::instance::PaneRequest {
+            profile,
+            config,
+            command: Vec::new(),
+            working_directory: None,
+            size: crabitty_pty::WinSize::default(),
+            notes: Vec::new(),
+            restored_text: Vec::new(),
+            remote: None,
+        };
+        r.w.spawn(&req).expect("started");
+        let asked = r.asked.lock().unwrap().last().cloned().expect("asked for");
+        let remote = asked.remote.clone().expect("the connection");
+        let want = if person_on {
+            RemoteMarks::Posix
+        } else {
+            RemoteMarks::Plain
+        };
+        assert_eq!(remote.marks, want, "{person_on}");
+        // What runs, built with the profile's configuration.
+        let pc = crate::env::pane_command(
+            &asked.config,
+            &crate::LaunchOptions {
+                remote: asked.remote.clone(),
+                ..crate::LaunchOptions::default()
+            },
+            &[],
+        );
+        let mut argv = vec![pc.command.program.to_string_lossy().into_owned()];
+        argv.extend(
+            pc.command
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned()),
+        );
+        assert_eq!(crate::env::holds_marks(&argv), person_on, "{argv:?}");
+    }
+}
+
+/// Broken, this shows a session window sending a tab of a contributed
+/// profile without the marks its facts ask for, or with them although the
+/// person switched shell integration off: the same as an ordinary window.
+#[test]
+fn a_session_windows_contributed_profile_sends_marks_as_an_ordinary_one() {
+    use crabitty_session_proto::features::OFFERED;
+    use crabitty_session_proto::remote::SshMarks;
+    for person_on in [true, false] {
+        let link = session_link(None, OFFERED);
+        let mut config = Config::default();
+        config.shell_integration.enabled = person_on;
+        let (mut w, mut host) = window_with(config, &link);
+        let (l, _, _) = split_layout();
+        link.push(layout_update(l, 1));
+        w.on_wake(&mut host, Instant::now());
+        let id = contribute(&mut w, RemoteMarks::Posix);
+        let (profile, config) = w.profile_config(Some(&id)).expect("the profile");
+        let req = crate::instance::PaneRequest {
+            profile,
+            config,
+            command: Vec::new(),
+            working_directory: None,
+            size: crabitty_pty::WinSize::default(),
+            notes: Vec::new(),
+            restored_text: Vec::new(),
+            remote: None,
+        };
+        let _ = w.open_tab(&mut host, req);
+        let sent = link.with(|s| s.ssh.clone());
+        assert_eq!(sent.len(), 1, "{person_on}");
+        let want = if person_on {
+            SshMarks::Posix
+        } else {
+            SshMarks::Plain
+        };
+        assert_eq!(sent[0].2.marks, want, "{person_on}");
+    }
+}
+
+/// Broken, this shows a session layout's pane that is a contributed
+/// connection (by its profile or its exact plain program) not named to
+/// the daemon, named with command marks, or another pane named.
+#[test]
+fn a_session_layouts_connections_are_named_without_marks() {
+    use crabitty_session_proto::intent::Launch;
+    use crabitty_session_proto::remote::SshMarks;
+    let mut r = rig(None);
+    let id = contribute(&mut r.w, RemoteMarks::Posix);
+    let launches = vec![
+        Launch {
+            profile: Some(id),
+            ..Launch::default()
+        },
+        Launch::default(),
+        Launch {
+            argv: Some(vec!["ssh".into(), "--".into(), "web".into()]),
+            ..Launch::default()
+        },
+        Launch {
+            argv: Some(vec!["ssh".into(), "--".into(), "db".into()]),
+            ..Launch::default()
+        },
+    ];
+    let got = r.w.layout_remotes(&launches);
+    let indices: Vec<u32> = got.iter().map(|(i, _)| *i).collect();
+    assert_eq!(indices, [0, 2]);
+    for (_, s) in &got {
+        assert_eq!(s.alias, "web");
+        assert_eq!(s.marks, SshMarks::Plain);
+        assert_eq!(s.group.as_deref(), Some("Clients"));
+    }
+}

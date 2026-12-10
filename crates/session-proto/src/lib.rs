@@ -348,9 +348,11 @@ pub mod features {
     /// `IntentSsh`, a new tab or a split whose program the daemon builds
     /// from the facts of a connection (the alias and the command marks
     /// asked for), and keeps with the pane as a window would. Answered
-    /// `IntentResult`. A window without the bit, or a daemon without it,
-    /// opens such a pane with plain ssh. Never offered to a peer from
-    /// another account.
+    /// `IntentResult`. And `LayoutRemotes`, the connections of the panes
+    /// of the session layout sent next on the same connection, started
+    /// without command marks. A window without the bit, or a daemon
+    /// without it, opens such a pane with plain ssh. Never offered to a
+    /// peer from another account.
     pub const REMOTE_MARKS: u64 = 1 << 33;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,

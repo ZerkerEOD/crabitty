@@ -907,6 +907,14 @@ impl Connector {
         } else {
             Prelude::None
         };
+        // The panes that are connections go right before the layout, to a
+        // service that offers the bit (`send_call` sends nothing to one
+        // without it, which runs the launches as they are).
+        if !l.remotes.is_empty() {
+            let _ = conn.send_call(crabitty_session_proto::msg::ControlMsg::LayoutRemotes {
+                remotes: l.remotes.clone(),
+            });
+        }
         let built = conn
             .new_session_layout_with(
                 l.layout.clone(),

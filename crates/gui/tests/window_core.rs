@@ -193,6 +193,7 @@ fn two_tabs() -> LayoutSession {
         free_name: true,
         preludes: Vec::new(),
         kept_text: false,
+        remotes: Vec::new(),
     }
 }
 

@@ -791,24 +791,40 @@ pub fn host_stats() -> Vec<ControlMsg> {
 /// kind, every fact set.
 pub fn remote_marks() -> Vec<ControlMsg> {
     use crabitty_session_proto::remote::{RemoteSpawn, SshMarks};
-    vec![ControlMsg::IntentSsh {
-        id: 7,
-        rev: 3,
-        intent: Intent::NewTab(Launch {
-            profile: Some("p".into()),
-            cwd: None,
-            argv: None,
-        }),
-        remote: RemoteSpawn {
-            alias: "web".into(),
-            wsl_distro: Some("Ubuntu".into()),
-            marks: SshMarks::Posix,
-            target: Some("me@web:22".into()),
-            jump: Some("hop".into()),
-            group: Some("Clients".into()),
-            source: "dev.example.ssh".into(),
+    vec![
+        ControlMsg::IntentSsh {
+            id: 7,
+            rev: 3,
+            intent: Intent::NewTab(Launch {
+                profile: Some("p".into()),
+                cwd: None,
+                argv: None,
+            }),
+            remote: RemoteSpawn {
+                alias: "web".into(),
+                wsl_distro: Some("Ubuntu".into()),
+                marks: SshMarks::Posix,
+                target: Some("me@web:22".into()),
+                jump: Some("hop".into()),
+                group: Some("Clients".into()),
+                source: "dev.example.ssh".into(),
+            },
         },
-    }]
+        ControlMsg::LayoutRemotes {
+            remotes: vec![(
+                1,
+                RemoteSpawn {
+                    alias: "web".into(),
+                    wsl_distro: Some("Ubuntu".into()),
+                    marks: SshMarks::Plain,
+                    target: Some("me@web:22".into()),
+                    jump: Some("hop".into()),
+                    group: Some("Clients".into()),
+                    source: "dev.example.ssh".into(),
+                },
+            )],
+        },
+    ]
 }
 
 /// Whether the daemon could read its config file (feature

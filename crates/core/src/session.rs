@@ -1111,6 +1111,11 @@ pub struct LayoutSession {
     /// A prelude holds kept text, which must not be lost: a service that
     /// cannot show it is not asked, and the window stays an ordinary one.
     pub kept_text: bool,
+    /// The panes that are connections a plugin contributes: `(i, facts)`
+    /// for `launches[i]`, always without command marks (`LayoutRemotes`,
+    /// feature `REMOTE_MARKS`; a service without the bit is not sent them
+    /// and runs the launches as they are).
+    pub remotes: Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
 }
 
 /// One tab of one pane at `cols` × `rows`, as a layout document for a new

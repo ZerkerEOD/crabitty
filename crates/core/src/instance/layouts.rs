@@ -400,6 +400,8 @@ impl WindowPlan {
             free_name,
             preludes: Vec::new(),
             kept_text: false,
+            // The window that opens it names its connections.
+            remotes: Vec::new(),
         })
     }
 

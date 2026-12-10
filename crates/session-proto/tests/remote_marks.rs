@@ -94,23 +94,55 @@ fn with(remote: RemoteSpawn) -> ControlMsg {
     }
 }
 
-/// Broken, this shows the kind under another number or name than
+/// Broken, this shows a kind under another number or name than
 /// `WIRE.md` gives it, behind another bit, the bit not offered by this
-/// build on some system, or the kind given the 1 MiB cap.
+/// build on some system, the intent given the 1 MiB cap, or the layout's
+/// connections (one per pane of a whole window) not given it.
 #[test]
-fn the_kind_has_its_number_and_bit() {
+fn the_kinds_have_their_numbers_and_bit() {
     assert_eq!(features::REMOTE_MARKS, 1 << 33);
     assert_ne!(features::OFFERED & features::REMOTE_MARKS, 0);
     let all = samples::remote_marks();
-    assert_eq!(all.len(), 1);
+    assert_eq!(all.len(), 2);
     let l = Limits::default();
-    for c in &all {
+    let want = [
+        ((Lane::Control, 0xCC, "IntentSsh"), l.control_bytes),
+        (
+            (Lane::Control, 0xCD, "LayoutRemotes"),
+            l.large_control_bytes,
+        ),
+    ];
+    for (c, (kind, cap)) in all.iter().zip(want) {
         let m = Message::Control(c.clone());
-        assert_eq!(kind_of(&m), (Lane::Control, 0xCC, "IntentSsh"));
+        assert_eq!(kind_of(&m), kind);
         assert_eq!(m.required_feature(), features::REMOTE_MARKS);
-        assert_eq!(m.size_cap(&l), l.control_bytes);
+        assert_eq!(m.size_cap(&l), cap);
         assert!(passes(c));
     }
+}
+
+/// Broken, this shows a layout's connections taken with more entries
+/// than a layout has launches, a launch index past them, or a connection
+/// over its caps.
+#[test]
+fn the_layouts_connections_are_capped() {
+    use crabitty_session_proto::remote::LAYOUT_REMOTES_MAX;
+    let list = |remotes: Vec<(u32, RemoteSpawn)>| ControlMsg::LayoutRemotes { remotes };
+    let last = u32::try_from(LAYOUT_REMOTES_MAX - 1).unwrap();
+    assert!(passes(&list(vec![(0, spawn()), (last, spawn())])));
+    let full: Vec<(u32, RemoteSpawn)> = (0..LAYOUT_REMOTES_MAX)
+        .map(|i| (u32::try_from(i).unwrap(), spawn()))
+        .collect();
+    assert!(passes(&list(full.clone())));
+    let mut more = full;
+    more.push((0, spawn()));
+    assert!(refused(&list(more)));
+    assert!(refused(&list(vec![(last + 1, spawn())])));
+    let bad = RemoteSpawn {
+        alias: String::new(),
+        ..spawn()
+    };
+    assert!(refused(&list(vec![(0, bad)])));
 }
 
 /// Broken, this shows a peer without the bit (an older daemon) taking the

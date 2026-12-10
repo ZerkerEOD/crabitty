@@ -1015,6 +1015,7 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         // Panes connected with ssh: the caps of its facts are checked in
         // `tests/remote_marks.rs`.
         "IntentSsh",
+        "LayoutRemotes",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -1220,9 +1221,9 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // paste, 0xB9 to a restored window's first lines, 0xBA to 0xBD and
     // 0xC2 to 0xC9 to bring here, who shows a session and the machine's
     // figures, 0xCA and 0xCB to whether the daemon could read its config
-    // file, 0xCC to panes connected with ssh).
+    // file, 0xCC and 0xCD to panes connected with ssh).
     for k in (0xBE..=0xBF)
-        .chain(0xCD..=0xCF)
+        .chain(0xCE..=0xCF)
         .chain(0xD8..=0xDF)
         .chain(0xFA..=0xFF)
     {
@@ -1312,7 +1313,7 @@ fn feature_of(name: &str) -> u64 {
     ];
     const HOST_STATS: &[&str] = &["StatsSubscribe", "StatsUnsubscribe", "HostStats"];
     const CONFIG_STATE: &[&str] = &["ConfigWatch", "ConfigState"];
-    const REMOTE_MARKS: &[&str] = &["IntentSsh"];
+    const REMOTE_MARKS: &[&str] = &["IntentSsh", "LayoutRemotes"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",

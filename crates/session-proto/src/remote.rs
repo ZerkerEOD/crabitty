@@ -24,6 +24,9 @@ pub const JUMP_MAX: usize = 300;
 pub const GROUP_MAX: usize = 64;
 /// Longest `source` (a plugin id), in bytes.
 pub const SOURCE_MAX: usize = 64;
+/// Entries of one `LayoutRemotes`: one per launch of the session layout
+/// it goes with, at most as many as `NewSessionLayout` has launches.
+pub const LAYOUT_REMOTES_MAX: usize = 1040;
 
 /// The command marks asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

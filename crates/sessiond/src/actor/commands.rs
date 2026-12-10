@@ -688,6 +688,61 @@ impl Actor {
         self.spawn_remote = None;
     }
 
+    /// `LayoutRemotes`: kept for the session layout this connection sends
+    /// next, from a connection that negotiated the bit and may write;
+    /// refused (`Forbidden`) otherwise.
+    pub(super) fn keep_layout_remotes(
+        &mut self,
+        conn: ConnId,
+        remotes: Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
+    ) {
+        let negotiated = self
+            .h
+            .port(conn)
+            .is_some_and(|i| i.features & features::REMOTE_MARKS != 0);
+        if !negotiated || !self.may_write(conn) {
+            self.forbidden(conn);
+            return;
+        }
+        self.layout_remotes = Some((conn, remotes));
+    }
+
+    /// The `LayoutRemotes` `conn` sent for the session layout it sends
+    /// now, taken (whether the layout is then built or refused).
+    pub(super) fn pending_layout_remotes(
+        &mut self,
+        conn: ConnId,
+    ) -> Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)> {
+        self.layout_remotes
+            .take()
+            .filter(|(k, _)| *k == conn)
+            .map(|(_, r)| r)
+            .unwrap_or_default()
+    }
+
+    /// The connections of the panes `panes` of a session layout
+    /// (`launches[i]` for `panes[i]`), from its `LayoutRemotes`: each
+    /// checked again as a window's is (`IntentSsh`), always without
+    /// command marks (a pane started from saved state never sends them),
+    /// kept until its spawn takes it. An entry refused or past the panes
+    /// leaves its pane to its launch.
+    pub(super) fn set_pane_remotes(
+        &mut self,
+        remotes: Vec<(u32, crabitty_session_proto::remote::RemoteSpawn)>,
+        panes: &[PaneId],
+    ) {
+        self.pane_remotes.clear();
+        for (i, spawn) in remotes {
+            let Some(&p) = panes.get(i as usize) else {
+                continue;
+            };
+            if let Ok(mut l) = crabitty_core::launch::remote_from_wire(&spawn) {
+                l.marks = crabitty_core::remote_launch::RemoteMarks::Plain;
+                self.pane_remotes.insert(p, Box::new(l));
+            }
+        }
+    }
+
     /// The connection the pane `p` starts now makes (`spawn_with`): a
     /// respawn of a pane that had one makes it again with its facts and
     /// without command marks (those are sent only by a launch the plugin
@@ -700,6 +755,9 @@ impl Actor {
     ) -> Option<Box<crabitty_core::remote_launch::RemoteLaunch>> {
         if replace && let Some(v) = self.panes.get(&p).and_then(|st| st.records.via.as_ref()) {
             return Some(Box::new(v.plain()));
+        }
+        if let Some(r) = self.pane_remotes.remove(&p) {
+            return Some(r);
         }
         self.spawn_remote.take()
     }
