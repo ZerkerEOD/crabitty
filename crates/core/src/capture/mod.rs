@@ -35,10 +35,23 @@
 //! second: the marks are not followed for the rest of that second and the
 //! bytes go to slices ([`MarkFlood`]). Panes without the fact take none
 //! of these paths: the reader thread's work for them is what it was.
+//!
+//! **Entries under a running command** ([`MarkNest`]): in a pane whose
+//! shell signs its marks, marks without the secret that come while a
+//! command the shell signed runs open and close entries under it. Each
+//! entry's output is a segment of its own, from its start mark, bound to
+//! the entry as a command's is; the running command's segment ends at the
+//! first entry, so no byte is kept twice; what lies between entries, and
+//! after the last until the command ends, is kept as slices, as in a pane
+//! with a connection's fact (a program that forges entry marks cannot hide
+//! bytes). A pane whose shell never signed takes none of these paths.
 
 pub(crate) mod cut;
+mod nest;
 #[cfg(test)]
 mod tests;
+
+pub use nest::{MarkNest, MarkRoute};
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -347,6 +360,13 @@ struct PaneState {
     via: bool,
     /// The flood rule (panes with the fact only).
     flood: MarkFlood,
+    /// Entries under a running command (panes without the fact).
+    nest: MarkNest,
+    /// An entry came under the running command: from then until that
+    /// command ends, what lies outside entries goes to slices.
+    nested: bool,
+    /// The open segment is an entry's.
+    entry: bool,
     size: (u16, u16),
     /// Capture ended for this pane (closed, or its engine replaced).
     ended: bool,
@@ -497,6 +517,9 @@ impl PaneCapture {
                 marked: false,
                 via: false,
                 flood: MarkFlood::default(),
+                nest: MarkNest::default(),
+                nested: false,
+                entry: false,
                 size: view.size,
                 ended: false,
                 overflows: 0,
@@ -848,11 +871,12 @@ impl PaneState {
             return;
         }
         // Slices: a pane without marks when asked for; a pane with a
-        // connection's fact also between commands once marks came.
+        // connection's fact also between commands once marks came; any
+        // pane between the entries under a running command.
         let slicing = if self.via {
             unmarked || self.marked
         } else {
-            unmarked && !self.marked
+            (unmarked && !self.marked) || self.nested
         };
         if slicing && self.cur.is_none() && self.at_ground {
             self.open(
@@ -880,6 +904,7 @@ impl PaneState {
             CaptureMark::Prompt {
                 kind,
                 row,
+                signed,
                 before,
                 after,
                 ..
@@ -889,6 +914,39 @@ impl PaneState {
                 // After the terminator the parser is in ground again.
                 self.last_ground = after;
                 self.at_ground = true;
+                // Entries under a running command (module comment); a pane
+                // with a connection's fact has no shell of its own.
+                if !self.via {
+                    match self.nest.route(kind, signed, now) {
+                        MarkRoute::Own => {
+                            // A mark of the shell ends what was kept between
+                            // the entries of the command that ran.
+                            if self.nested && kind != PromptKind::CommandStart {
+                                self.close_cur(hub, before, now);
+                                self.nested = false;
+                                self.entry = false;
+                            }
+                        }
+                        MarkRoute::Skip => return,
+                        MarkRoute::Inner => {
+                            self.entry_mark(hub, kind, row, (before, after), now);
+                            return;
+                        }
+                        MarkRoute::Flooded => {
+                            // Not followed: an entry open when the flood
+                            // began ends at its start, the bytes go on into
+                            // a slice.
+                            if kind == PromptKind::OutputStart {
+                                self.start_entries(hub, before, now);
+                                if self.entry {
+                                    self.close_cur(hub, before, now);
+                                    self.entry = false;
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
                 // A flood in a pane with a connection's fact: the marks
                 // are not followed, the bytes go on into the slice. A
                 // command open when it began ends at its start.
@@ -955,6 +1013,59 @@ impl PaneState {
                 if let Some((_, e)) = self.cur.as_mut() {
                     e.seg.ground(before, None);
                     e.seg.alt(alternate, before, after, now, hub);
+                }
+            }
+        }
+    }
+
+    /// The first mark of an entry under the running command: that
+    /// command's own segment ends at `before`, and from now on what lies
+    /// between entries goes to slices.
+    fn start_entries(&mut self, hub: &Hub, before: u64, now: Instant) {
+        if !self.nested {
+            self.close_cur(hub, before, now);
+            self.nested = true;
+            self.entry = false;
+        }
+    }
+
+    /// A mark of an entry under the running command ([`MarkRoute::Inner`]):
+    /// a start opens the entry's segment (bound by its row as a command's
+    /// is), a prompt start or an end closes it.
+    fn entry_mark(
+        &mut self,
+        hub: &Hub,
+        kind: PromptKind,
+        row: RowId,
+        (before, after): (u64, u64),
+        now: Instant,
+    ) {
+        self.start_entries(hub, before, now);
+        match kind {
+            PromptKind::OutputStart => {
+                self.close_cur(hub, before, now);
+                self.open(
+                    hub,
+                    Kind::Command {
+                        row: Some(row),
+                        capture: None,
+                        unpaired: false,
+                        bound_at: None,
+                    },
+                    after,
+                    now,
+                );
+                self.entry = true;
+            }
+            PromptKind::PromptStart | PromptKind::CommandEnd => {
+                if self.entry {
+                    self.close_cur(hub, before, now);
+                    self.entry = false;
+                }
+            }
+            PromptKind::CommandStart => {
+                if let Some((_, e)) = self.cur.as_mut() {
+                    e.seg.ground(before, None);
                 }
             }
         }
@@ -1280,6 +1391,7 @@ pub mod fuzz {
                         exit_code,
                         before,
                         after,
+                        ..
                     } => {
                         assert!(after <= c.len() && before.is_none_or(|b| b < after));
                         marks.push((kind, row, exit_code, base + after));
@@ -1425,6 +1537,7 @@ pub mod fuzz {
                     kind,
                     row,
                     exit_code,
+                    ..
                 } => Some((kind, row, exit_code)),
                 _ => None,
             })

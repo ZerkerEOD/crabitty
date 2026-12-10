@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
 use crabitty_core::LaunchOptions;
+use crabitty_core::capture::{MarkNest, MarkRoute};
 use crabitty_core::env::{SpawnEnv, pane_command_with};
 use crabitty_vt_core::grid::PromptKind;
 use crabitty_vt_core::{Event, Terminal};
@@ -81,7 +82,16 @@ struct Session {
     _control: crabitty_pty::PtyControl,
     rx: Receiver<Vec<u8>>,
     term: Terminal,
+    /// The pane's own marks, as the window follows them: once the shell
+    /// signed a mark, marks without the secret are entries under the
+    /// running command or not followed (`capture::MarkNest`).
     marks: Vec<(PromptKind, Option<i32>)>,
+    /// Every mark the engine reported, with whether it was signed and
+    /// where the rule sent it; never cleared.
+    all: Vec<(PromptKind, Option<i32>, bool, MarkRoute)>,
+    nest: MarkNest,
+    /// The secret the pane was given (bash, zsh and fish with jobs on).
+    secret: Option<String>,
     raw: Vec<u8>,
     /// The job reports as the window would track them
     /// (background-tasks spec 7), with this pane's token.
@@ -142,7 +152,16 @@ impl Session {
         assert!(pane.error.is_none(), "{:?}", pane.error);
         assert_eq!(pane.integrated, spec.integration);
         let jobs = crabitty_core::jobs::PaneJobs::with_token(pane.jobs_token.clone());
+        let secret = pane.jobs_token.as_ref().map(|t| t.as_str().to_owned());
         let mut command = pane.command;
+        // As a pane does at its spawn: the secret from the command's
+        // environment.
+        let key = crabitty_core::integration::mark_key(&command.env);
+        assert_eq!(
+            key.as_deref(),
+            secret.as_deref().map(str::as_bytes),
+            "the spawn finds the secret it gave"
+        );
         command.inherit_env = false;
         let mut env: Vec<(OsString, Option<OsString>)> = base
             .iter()
@@ -175,12 +194,17 @@ impl Session {
             size: crabitty_vt_core::Size::new(120, 30),
             ..Default::default()
         };
+        let mut term = Terminal::new(cfg);
+        term.set_mark_key(key.as_deref());
         Self {
             writer: pty.writer,
             _control: pty.control,
             rx,
-            term: Terminal::new(cfg),
+            term,
             marks: Vec::new(),
+            all: Vec::new(),
+            nest: MarkNest::default(),
+            secret,
             raw: Vec::new(),
             jobs,
             reports: 0,
@@ -203,7 +227,13 @@ impl Session {
                         kind,
                         exit_code,
                         row,
+                        signed,
                     } => {
+                        let route = self.nest.route(kind, signed, Instant::now());
+                        self.all.push((kind, exit_code, signed, route));
+                        if route != MarkRoute::Own {
+                            continue;
+                        }
                         self.marks.push((kind, exit_code));
                         // As the window does: a B mark's position.
                         let at = (kind == PromptKind::CommandStart)
@@ -474,6 +504,58 @@ fn find_count(s: &Session) -> PathBuf {
     PathBuf::from(s.cwd().expect("a reported directory")).join("count.txt")
 }
 
+/// Broken, this shows the shell's marks without the pane's secret (the
+/// terminal could not tell them from a program's, and a remote shell's own
+/// marks would end the local command again), or the secret reaching a
+/// program started from the shell, which could then forge them. With
+/// `export_prompt` the prompt is exported first: it must name the secret,
+/// never hold it.
+fn check_secret(s: &mut Session, export_prompt: bool) {
+    let secret = s.secret.clone().expect("a secret: jobs are on by default");
+    let start = s.all.len();
+    s.run("true");
+    let own: Vec<_> = s.all[start..]
+        .iter()
+        .filter(|m| m.3 == MarkRoute::Own)
+        .collect();
+    assert!(!own.is_empty());
+    assert!(
+        own.iter().all(|m| m.2),
+        "every mark of the shell is signed: {:?}",
+        &s.all[start..]
+    );
+    assert!(s.output_contains(&format!(";k={secret}")));
+    if export_prompt {
+        s.run("export PS1");
+    }
+    s.run(&format!("env | grep -c -e {secret} > count.txt; echo done"));
+    let count = std::fs::read_to_string(find_count(s)).unwrap_or_default();
+    assert_eq!(count.trim(), "0", "the secret reached a program");
+}
+
+/// Broken, this shows marks a program prints while a command of the shell
+/// runs ending that command (the fault: `ssh` to a host that marks by
+/// itself), or not being entries under it.
+fn check_entries(s: &mut Session) {
+    let (start, own) = (s.all.len(), s.marks.len());
+    s.run(r"printf '\033]133;A\007h$ \033]133;B\007\033]133;C\007x\033]133;D;5\007\n'");
+    assert_eq!(normalised(&s.marks[own..]), ["C", "D0", "A", "B"]);
+    let inner: Vec<(PromptKind, Option<i32>)> = s.all[start..]
+        .iter()
+        .filter(|m| !m.2)
+        .map(|m| {
+            assert_eq!(m.3, MarkRoute::Inner, "{:?}", s.all);
+            (m.0, m.1)
+        })
+        .collect();
+    assert_eq!(
+        normalised(&inner),
+        ["A", "B", "C", "D5"],
+        "{:?}",
+        &s.all[start..]
+    );
+}
+
 // ---------------------------------------------------------------- bash
 
 #[test]
@@ -498,6 +580,8 @@ fn bash_marks_status_cwd_and_rc_files() {
     s.marks.clear();
     check_marks_status_and_cwd(&mut s, &scratch);
     check_private_variables(&mut s);
+    check_secret(&mut s, true);
+    check_entries(&mut s);
 }
 
 #[test]
@@ -718,6 +802,8 @@ fn zsh_marks_status_cwd_and_rc_files() {
     s.marks.clear();
     check_marks_status_and_cwd(&mut s, &scratch);
     check_private_variables(&mut s);
+    check_secret(&mut s, false);
+    check_entries(&mut s);
 }
 
 #[test]
@@ -832,6 +918,9 @@ fn fish_marks_status_cwd_and_config() {
         s.marks.clear();
         check_marks_status_and_cwd(&mut s, &scratch);
         check_private_variables(&mut s);
+        // fish 4 writes marks of its own beside the signed ones: those
+        // are not followed, so the shell's own marks are as above.
+        check_secret(&mut s, false);
     }
 }
 

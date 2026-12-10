@@ -1323,7 +1323,9 @@ impl Pane {
         let mut engine = options.engine;
         engine.size = crabitty_vt_core::Size::new(options.size.cols, options.size.rows);
         engine.role = EngineRole::Owner;
-        let terminal = Terminal::new(engine);
+        let mut terminal = Terminal::new(engine);
+        // The secret the shell signs its marks with, before any output.
+        terminal.set_mark_key(crate::integration::mark_key(&options.command.env).as_deref());
         let spawn = crabitty_pty::SpawnOptions {
             command: options.command,
             size: options.size,
@@ -1812,6 +1814,11 @@ impl Pane {
         // The capture of a pane with a connection's fact keeps what lies
         // between commands (`crate::capture`).
         self.shared.tap.set_via(launch.remote.is_some());
+        // The shell signs its marks with the pane's secret (also a pane
+        // taken over with its program).
+        if let Some(t) = launch.jobs_token.as_ref().filter(|_| launch.remote.is_none()) {
+            self.lock().set_mark_key(Some(t.as_str().as_bytes()));
+        }
         self.launch = launch;
     }
 

@@ -175,11 +175,35 @@ pub fn private_variables() -> Vec<String> {
         .collect()
 }
 
-/// `<ENV_PREFIX>_JOBS_TOKEN`: the pane's job-report secret
-/// (background-tasks spec 7.2), moved into an unexported shell variable
-/// and removed from the environment by the bash, zsh and fish scripts.
+/// `<ENV_PREFIX>_JOBS_TOKEN`: the pane's secret, moved into an unexported
+/// shell variable and removed from the environment by the scripts before
+/// anything else runs (PowerShell: after the profiles, which run before
+/// the script), so no program started from the shell inherits it. bash,
+/// zsh and fish carry it in their job reports (background-tasks spec 7.2,
+/// given with `jobs.enabled`); every script, PowerShell included, signs its
+/// prompt marks with it ([`MARK_KEY_OPTION`]).
 pub fn jobs_token_variable() -> String {
     private_var("JOBS_TOKEN")
+}
+
+/// The option the scripts add to each OSC 133 mark they write, followed by
+/// the pane's secret: `OSC 133 ; C ; k=<secret>` (after a command end's
+/// status: `D ; <status> ; k=<secret>`). Programs that follow the public
+/// description of the marks ignore options they do not know; the engine
+/// reports a mark with the pane's own secret as signed
+/// (`Terminal::set_mark_key`), and the window, the session daemon and the
+/// capture tell the shell's marks from any other program's by it
+/// ([`crate::capture::MarkNest`]). The secret never leaves this computer.
+pub const MARK_KEY_OPTION: &str = "k=";
+
+/// The secret a pane's shell signs its marks with: the value of
+/// [`jobs_token_variable`] in the environment changes `env` of its
+/// command (the last one wins), when it has the shape of a secret.
+pub fn mark_key(env: &[(OsString, Option<OsString>)]) -> Option<Vec<u8>> {
+    let name = jobs_token_variable();
+    let (_, v) = env.iter().rev().find(|(k, _)| *k == *name)?;
+    let v = v.as_ref()?.to_str()?;
+    crate::jobs::is_token(v).then(|| v.as_bytes().to_vec())
 }
 
 // ---------------------------------------------------------------- arguments
@@ -518,7 +542,17 @@ pub fn prepare_with(
     } else {
         None
     };
-    Ok(plan(kind, args, ctx, dir.as_deref()))
+    let mut inj = plan(kind, args, ctx, dir.as_deref());
+    // PowerShell reports no jobs, so the spawner gives it no job secret:
+    // its own secret, to sign its marks with ([`MARK_KEY_OPTION`]).
+    if matches!(kind, ShellKind::Pwsh | ShellKind::WindowsPowerShell)
+        && !inj.is_none()
+        && let Some(t) = crate::jobs::JobsToken::generate()
+    {
+        inj.set_env
+            .push((jobs_token_variable().into(), t.as_str().into()));
+    }
+    Ok(inj)
 }
 
 /// The injection for a shell, given the hash directory the scripts are in
@@ -1054,6 +1088,64 @@ mod tests {
         let win = Path::new(r"C:\Users\u\AppData\Local\x\shell-integration\h");
         let inj = plan(ShellKind::Bash, &[], &ctx_env(&none, true), Some(win));
         assert!(!inj.prepend_args[1].to_string_lossy().contains('\\'));
+    }
+
+    #[test]
+    fn powershell_is_given_a_secret_of_its_own_and_cmd_none() {
+        // Broken, this shows PowerShell started without the secret it signs
+        // its marks with (its marks could not be told from a program's), a
+        // secret of the wrong shape, or one handed to cmd, which cannot
+        // keep it out of its children's environment.
+        let none = |_: &str| None;
+        let ctx = ctx_env(&none, true);
+        let name = jobs_token_variable();
+        let secret = |inj: &Injection| {
+            inj.set_env
+                .iter()
+                .find(|(k, _)| *k == *name)
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+        };
+        for kind in [ShellKind::Pwsh, ShellKind::WindowsPowerShell] {
+            let a = prepare_with(kind, &[], &ctx).unwrap();
+            let b = prepare_with(kind, &[], &ctx).unwrap();
+            let (a, b) = (secret(&a).expect("a secret"), secret(&b).expect("a secret"));
+            assert!(crate::jobs::is_token(&a), "{a}");
+            assert_ne!(a, b, "one per pane");
+            let off = prepare_with(kind, &s(&["-Command", "x"]), &ctx).unwrap();
+            assert!(off.is_none(), "nothing for a command");
+        }
+        let c = prepare_with(ShellKind::Cmd, &[], &ctx).unwrap();
+        assert_eq!(secret(&c), None);
+    }
+
+    #[test]
+    fn the_spawn_finds_the_secret_in_the_command_environment() {
+        // Broken, this shows a pane whose shell signs its marks with a
+        // secret the terminal does not know (every mark would read as a
+        // program's), or a malformed value taken as a secret.
+        let name = OsString::from(jobs_token_variable());
+        let t = "0123456789abcdef0123456789abcdef";
+        let u = "fedcba9876543210fedcba9876543210";
+        let env = |v: &[(&OsString, Option<&str>)]| -> Vec<(OsString, Option<OsString>)> {
+            v.iter()
+                .map(|(k, x)| ((*k).clone(), x.map(OsString::from)))
+                .collect()
+        };
+        let other = OsString::from("PATH");
+        assert_eq!(
+            mark_key(&env(&[(&other, Some(t)), (&name, Some(t))])),
+            Some(t.as_bytes().to_vec())
+        );
+        assert_eq!(
+            mark_key(&env(&[(&name, Some(u)), (&name, Some(t))])),
+            Some(t.as_bytes().to_vec()),
+            "the last change wins"
+        );
+        assert_eq!(mark_key(&env(&[(&name, Some(t)), (&name, None)])), None);
+        assert_eq!(mark_key(&env(&[(&name, Some("x\x07"))])), None);
+        let upper = t.to_uppercase();
+        assert_eq!(mark_key(&env(&[(&name, Some(upper.as_str()))])), None);
+        assert_eq!(mark_key(&env(&[(&other, Some(t))])), None);
     }
 
     #[test]

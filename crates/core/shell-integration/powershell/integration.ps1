@@ -12,12 +12,28 @@
 #   OSC 133 ; C            command output start (PSConsoleHostReadLine,
 #                          when PSReadLine is loaded)
 #
+# With the pane's secret (in @PREFIX@_JOBS_TOKEN, removed from the
+# environment here so programs started later do not inherit it; the
+# profiles have run already), every mark carries the option k=<secret>
+# after its letter (after D's status), so the terminal tells this shell's
+# marks from those of programs it runs. Programs that do not know the
+# option ignore it.
+#
 # Nothing here evaluates data, writes files or uses the network. It uses
 # no double quotes, so it survives Windows command-line quoting unchanged.
 if ($null -eq $global:__@NAME@_UserPrompt) {
     $global:__@NAME@_Esc = [string][char]27
     $global:__@NAME@_Bel = [string][char]7
     $global:__@NAME@_LastHistory = -1
+    $global:__@NAME@_Mk = ''
+    $__@NAME@_secret = [Environment]::GetEnvironmentVariable('@PREFIX@_JOBS_TOKEN')
+    if ($null -ne $__@NAME@_secret) {
+        [Environment]::SetEnvironmentVariable('@PREFIX@_JOBS_TOKEN', $null)
+        if ($__@NAME@_secret -cmatch '^[0-9a-f]{32}$') {
+            $global:__@NAME@_Mk = ';k=' + $__@NAME@_secret
+        }
+    }
+    Remove-Variable -Name __@NAME@_secret
 
     $global:__@NAME@_UserPrompt = $function:prompt
     if ($null -eq $global:__@NAME@_UserPrompt) {
@@ -40,7 +56,7 @@ if ($null -eq $global:__@NAME@_UserPrompt) {
                 $status = 1
                 if ($code -is [int] -and $code -ne 0) { $status = $code }
             }
-            $out += $e + ']133;D;' + $status + $b
+            $out += $e + ']133;D;' + $status + $global:__@NAME@_Mk + $b
         }
         $global:__@NAME@_LastHistory = $id
         if ($PWD.Provider.Name -eq 'FileSystem') {
@@ -51,14 +67,15 @@ if ($null -eq $global:__@NAME@_UserPrompt) {
         }
         $text = & $global:__@NAME@_UserPrompt
         $global:LASTEXITCODE = $code
-        $out + $e + ']133;A' + $b + ($text -join '') + $e + ']133;B' + $b
+        $mk = $global:__@NAME@_Mk
+        $out + $e + ']133;A' + $mk + $b + ($text -join '') + $e + ']133;B' + $mk + $b
     }
 
     $global:__@NAME@_UserReadLine = $function:PSConsoleHostReadLine
     if ($null -ne $global:__@NAME@_UserReadLine) {
         function global:PSConsoleHostReadLine {
             $line = & $global:__@NAME@_UserReadLine
-            [Console]::Write($global:__@NAME@_Esc + ']133;C' + $global:__@NAME@_Bel)
+            [Console]::Write($global:__@NAME@_Esc + ']133;C' + $global:__@NAME@_Mk + $global:__@NAME@_Bel)
             $line
         }
     }

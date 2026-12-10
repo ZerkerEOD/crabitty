@@ -869,3 +869,114 @@ fn the_flood_rule_counts_one_second() {
         assert!(f.start(t0 + ms(i * 50)), "{i}");
     }
 }
+
+// ------------------------------------------------------------- entries under a command
+
+/// The secret a pane's shell signs its marks with in these tests.
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+/// A mark signed with [`KEY`].
+fn signed(k: &str) -> Vec<u8> {
+    format!("\x1b]133;{k};k={KEY}\x07").into_bytes()
+}
+
+/// A typed `ssh host` in a shell that signs, a host that marks by itself:
+/// banner, one remote command, `exit`, then the local end.
+fn ssh_session() -> Vec<u8> {
+    let mut s = signed("A");
+    s.extend_from_slice(b"$ ");
+    s.extend_from_slice(&signed("B"));
+    s.extend_from_slice(b"ssh host\r\n");
+    s.extend_from_slice(&signed("C"));
+    s.extend_from_slice(b"banner\r\n");
+    s.extend_from_slice(&osc("A"));
+    s.extend_from_slice(b"host$ ");
+    s.extend_from_slice(&osc("B"));
+    s.extend_from_slice(b"ls\r\n");
+    s.extend_from_slice(&osc("C"));
+    s.extend_from_slice(b"remote out\r\n");
+    s.extend_from_slice(&osc("D;0"));
+    s.extend_from_slice(&osc("A"));
+    s.extend_from_slice(b"host$ exit\r\nclosed\r\n");
+    s.extend_from_slice(&signed("D;0"));
+    s
+}
+
+/// Broken, this shows the output of an entry under a running command kept
+/// twice (in the entry and in the command), the bytes between entries
+/// lost (a program could hide output behind marks of its own), or a pane
+/// whose shell does not sign changed by the rule.
+#[test]
+fn an_entry_keeps_its_own_output_and_the_command_leaves_it_out() {
+    let mut f = Feeder::new(small(64 * 1024, 4096));
+    f.t.set_mark_key(Some(KEY.as_bytes()));
+    f.feed_chunks(&ssh_session(), 7);
+    assert_eq!(f.bind_all(), vec![true, true], "the command and its entry");
+    f.pc.close();
+    let t = f.take_all();
+    assert_eq!(parts(&t.events, 1).0, b"banner\r\n", "the command's own");
+    assert_eq!(parts(&t.events, 2).0, b"remote out\r\n", "the entry's own");
+    assert!(!slices(&t.events).is_empty(), "{:?}", t.events);
+    let rest: Vec<u8> = data_of(&t.events)
+        .into_iter()
+        .filter(|(c, _)| *c > 2)
+        .flat_map(|(_, b)| b)
+        .collect();
+    for want in [&b"host$ "[..], b"ls\r\n", b"exit\r\n", b"closed\r\n"] {
+        assert!(contains(&rest, want), "{want:?} in {rest:?}");
+    }
+    assert!(!contains(&rest, b"remote out"), "an entry's output kept twice");
+    assert!(!contains(&rest, b"banner"), "the command's output kept twice");
+
+    // The same stream in a pane without the secret: every mark is
+    // followed as before (the host's prompt start ends the command), and
+    // nothing is kept between commands.
+    let mut f = Feeder::new(small(64 * 1024, 4096));
+    f.feed_chunks(&ssh_session(), 7);
+    assert_eq!(f.bind_all(), vec![true, true]);
+    f.pc.close();
+    let t = f.take_all();
+    assert_eq!(parts(&t.events, 1).0, b"banner\r\n");
+    assert_eq!(parts(&t.events, 2).0, b"remote out\r\n");
+    assert!(slices(&t.events).is_empty(), "{:?}", t.events);
+}
+
+/// Broken, this shows more than twenty entries a second under a running
+/// command each kept as an entry, or the output of those not followed
+/// lost instead of kept between entries.
+#[test]
+fn a_flood_of_entries_goes_to_slices() {
+    let mut f = Feeder::new(small(64 * 1024, 4096));
+    f.t.set_mark_key(Some(KEY.as_bytes()));
+    let n = MAX_MARKS_PER_SECOND as usize + 5;
+    let mut s = signed("C");
+    for i in 0..n {
+        s.extend_from_slice(&osc("A"));
+        s.extend_from_slice(&osc("C"));
+        s.extend_from_slice(format!("out {i}\r\n").as_bytes());
+        s.extend_from_slice(&osc("D;0"));
+    }
+    s.extend_from_slice(&signed("D;0"));
+    f.feed(&s);
+    let bound = f.bind_all();
+    assert_eq!(bound.len(), n + 1);
+    let followed = MAX_MARKS_PER_SECOND as usize;
+    assert!(bound[..=followed].iter().all(|b| *b), "{bound:?}");
+    assert!(bound[followed + 1..].iter().all(|b| !*b), "{bound:?}");
+    f.pc.close();
+    let t = f.take_all();
+    for i in 0..followed {
+        assert_eq!(
+            parts(&t.events, i as u64 + 2).0,
+            format!("out {i}\r\n").as_bytes()
+        );
+    }
+    let rest: Vec<u8> = data_of(&t.events)
+        .into_iter()
+        .filter(|(c, _)| *c > n as u64 + 1)
+        .flat_map(|(_, b)| b)
+        .collect();
+    for i in followed..n {
+        assert!(contains(&rest, format!("out {i}\r\n").as_bytes()), "{i}");
+    }
+}
