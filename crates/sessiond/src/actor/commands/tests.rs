@@ -1358,3 +1358,94 @@ fn a_resurrected_connection_is_a_shell_that_says_what_ran() {
     drop(td);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The secret the scripted pane's shell signs with (its jobs secret).
+fn pane_secret(td: &TestDaemon, p: PaneId) -> String {
+    let report = td.scripts().jobs_report(p).expect("a secret");
+    report.split(';').nth(2).expect("jobs;<secret>;").to_owned()
+}
+
+/// Broken, this shows the fault in the daemon: a remote shell's own marks
+/// ending the local `ssh` record as superseded (in the plugins' records or
+/// in the pane's record ring), its command not under `ssh`, or `ssh`
+/// losing its real end.
+#[test]
+fn a_remote_shells_marks_are_entries_under_the_ssh_command_in_the_daemon() {
+    use crabitty_core::events::EndState;
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    td.scripts().jobs_next_spawn();
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    let key = pane_secret(&td, p);
+    let sg = |k: &str| format!("\x1b]133;{k};k={key}\x07");
+    out(
+        &td,
+        p,
+        &format!("{}$ {}ssh host\r\n{}banner\r\n", sg("A"), sg("B"), sg("C")),
+    );
+    out(&td, p, &format!("{A}h$ {B}ls\r\n{C}a b\r\n{D0}{A}h$ "));
+    let got = capture_until(&log, 3);
+    let (b, e) = begins_ends(&got);
+    assert_eq!(b.len(), 2, "{got:?}");
+    assert_eq!(b[0].command_line.as_deref(), Some("ssh host"));
+    assert_eq!(b[0].facts.parent, None);
+    assert_eq!(b[1].command_line.as_deref(), Some("ls"));
+    assert_eq!(b[1].facts.parent, Some(b[0].facts.cmd), "under `ssh host`");
+    assert_eq!(e.len(), 1, "{got:?}");
+    assert_eq!(e[0].facts.capture, b[1].facts.capture);
+    assert_eq!(e[0].outcome.state, EndState::Finished);
+    assert_eq!(e[0].exit_code, Some(0));
+    out(&td, p, &format!("exit\r\nclosed\r\n{}{}$ ", sg("D;7"), sg("A")));
+    let got = capture_until(&log, 1);
+    let (b2, e2) = begins_ends(&got);
+    assert!(b2.is_empty(), "{got:?}");
+    assert_eq!(e2.len(), 1, "{got:?}");
+    assert_eq!(e2[0].facts.capture, b[0].facts.capture);
+    assert_eq!(e2[0].outcome.state, EndState::Finished);
+    assert_eq!(e2[0].exit_code, Some(7));
+    // The pane's own record ring: one command, `ssh host`, with its end.
+    let r = ask_until(&c, p, "the end of ssh", |r| {
+        r.records.first().is_some_and(|x| x.ended_ms.is_some())
+    });
+    assert_eq!(r.records.len(), 1, "{r:?}");
+    assert_eq!(r.records[0].command.as_deref(), Some("ssh host"));
+    assert_eq!(r.records[0].state, CommandState::Finished);
+    assert_eq!(r.records[0].exit_code, Some(7));
+}
+
+/// Broken, this shows a pane of the daemon whose shell does not sign
+/// changed by the rule: the host's prompt still ends `ssh host` as before.
+#[test]
+fn a_daemon_pane_without_the_secret_follows_every_mark_as_before() {
+    use crabitty_core::events::EndState;
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    assert!(td.scripts().jobs_report(p).is_none(), "no secret");
+    let key = "0123456789abcdef0123456789abcdef";
+    let sg = |k: &str| format!("\x1b]133;{k};k={key}\x07");
+    out(&td, p, &format!("{}$ {}ssh host\r\n{}", sg("A"), sg("B"), sg("C")));
+    out(&td, p, &format!("{A}h$ {B}ls\r\n{C}a b\r\n{D0}"));
+    let got = capture_until(&log, 4);
+    let (b, e) = begins_ends(&got);
+    assert_eq!(b.len(), 2, "{got:?}");
+    assert!(b.iter().all(|x| x.facts.parent.is_none()));
+    assert_eq!(e.len(), 2, "{got:?}");
+    assert_eq!(e[0].command.as_deref(), Some("ssh host"));
+    assert_eq!(e[0].outcome.state, EndState::Superseded);
+    assert_eq!(e[1].outcome.state, EndState::Finished);
+}
