@@ -32,10 +32,9 @@ use crabitty_plugin_host::service::{
 use crabitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
 use crabitty_plugin_rpc::api::{ActionContext, Activation, KeyValue, WitError};
 use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::hosts::{Profile2, SshMarks, SshOpen};
 use crabitty_plugin_rpc::value::{Reader, Value};
-use crabitty_plugin_ssh_manager::ui::{
-    Button, FormEvent, ListRow, Profile, Prompt, RowEvent, UiEvent,
-};
+use crabitty_plugin_ssh_manager::ui::{Button, FormEvent, ListRow, Prompt, RowEvent, UiEvent};
 
 const PLUGIN_ID: &str = "io.zerkersec.ssh-manager";
 
@@ -79,7 +78,7 @@ impl HostCalls for Recorder {
                 value: format!("\"{}\"", self.config_file),
             }])
             .to_bytes(),
-            "ui.open-prompt" | "terminal.open" => {
+            "ui.open-prompt" | "terminal.open" | "terminal3.open-ssh" => {
                 let mut n = self.next.lock().unwrap();
                 *n += 1;
                 Ok::<u64, WitError>(*n).to_bytes()
@@ -131,9 +130,9 @@ impl Recorder {
         Vec::<ListRow>::decode(&mut r).unwrap()
     }
 
-    fn profiles(&self) -> Vec<Profile> {
-        let a = self.last("profiles.set-profiles").expect("profiles");
-        <(Vec<Profile>,)>::from_bytes(&a).unwrap().0
+    fn profiles(&self) -> Vec<Profile2> {
+        let a = self.last("profiles2.set-profiles").expect("profiles");
+        <(Vec<Profile2>,)>::from_bytes(&a).unwrap().0
     }
 
     fn prompt_id(&self) -> u64 {
@@ -661,6 +660,165 @@ fn connect_and_a_changed_host_key_against_a_local_sshd() {
             .contains("[127.0.0.1]")
     );
 
+    let exit = h.shutdown().unwrap();
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+}
+
+/// The login shell `/etc/passwd` gives `user` (what sshd starts).
+fn login_shell(user: &str) -> Option<String> {
+    std::fs::read_to_string("/etc/passwd")
+        .ok()?
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() >= 7 && f[0] == user).then(|| f[6].to_owned())
+        })
+}
+
+/// Broken, this shows a host whose Command marks are On connected
+/// without them (no `ssh -G` asked, plain marks, or the target ssh named
+/// not passed to the host), the published host list not written by the
+/// plugin in its sandbox, or a marked login through a real sshd whose
+/// prompt carries no mark.
+///
+/// Skips, saying why, when an unprivileged sshd cannot run here (as the
+/// test above). Runs the connection but skips only the check of the
+/// marks, saying why, when this account's login shell is not bash, zsh or
+/// fish (any other shell gets a plain login by design) or when sshd could
+/// not give the session a terminal.
+#[test]
+fn connect_with_command_marks_against_a_local_sshd() {
+    let f = Fixture::new("marks");
+    let dir = f.path("sshd");
+    keygen(&dir, "host_a");
+    keygen(&dir, "user");
+    std::fs::copy(dir.join("user.pub"), dir.join("authorized_keys")).unwrap();
+    let sshd = match Sshd::start(&f, "host_a") {
+        Ok(s) => s,
+        Err(why) => {
+            println!("SKIPPED (not verified here): an unprivileged sshd could not run: {why}");
+            return;
+        }
+    };
+    let port = sshd.port;
+    let user = String::from_utf8(
+        std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let known = f.path("home/.ssh/known_hosts");
+    std::fs::write(
+        f.path("home/.ssh/config"),
+        format!(
+            "Host local\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+            dir.join("user").display(),
+            known.display()
+        ),
+    )
+    .unwrap();
+    let host_a_pub = std::fs::read_to_string(dir.join("host_a.pub")).unwrap();
+    let key_a: Vec<&str> = host_a_pub.split_whitespace().take(2).collect();
+    std::fs::write(
+        &known,
+        format!("[127.0.0.1]:{port} {} {}\n", key_a[0], key_a[1]),
+    )
+    .unwrap();
+    // The person set Command marks to On for the host (kept in the
+    // plugin's own data folder, its sandbox's working folder).
+    std::fs::write(
+        f.path("data/hosts.meta"),
+        "ssh-manager-meta 1\nlocal\tmarks\ton\n",
+    )
+    .unwrap();
+
+    let audit = Arc::new(MemoryAudit::default());
+    let (mut h, rec) = f.start(audit);
+
+    // The profile and Connect carry the marks and what ssh -G said.
+    let target = format!("{user}@127.0.0.1:{port}");
+    let profile = rec
+        .profiles()
+        .into_iter()
+        .find(|p| p.name == "local")
+        .unwrap();
+    let ssh = profile.ssh.expect("the facts of the connection");
+    assert_eq!(ssh.marks, SshMarks::Posix, "log: {}", h.log().tail(20));
+    assert_eq!(ssh.target.as_deref(), Some(target.as_str()));
+    assert_eq!(action(&h, "connect", Some("local")), Ok(()));
+    let open = <(SshOpen,)>::from_bytes(&rec.last("terminal3.open-ssh").expect("open-ssh"))
+        .unwrap()
+        .0;
+    assert_eq!(open.launch.alias, "local");
+    assert_eq!(open.launch.marks, SshMarks::Posix);
+    assert_eq!(open.launch.target.as_deref(), Some(target.as_str()));
+    assert_eq!(open.launch.wsl_distro, None);
+
+    // The host list of the history search, written in the sandbox.
+    let list = std::fs::read_to_string(f.path("data/shared/search-hosts")).unwrap();
+    assert!(
+        list.starts_with(&format!(
+            "{}-search-hosts 1\nlocal\t\t\t\t0\tlocal,127.0.0.1\t",
+            crabitty_brand::DIR_NAME
+        )),
+        "{list:?}"
+    );
+
+    // What the terminal runs for such a pane: `ssh -t -- <alias>
+    // <command>`. Here `-tt`, because this test's input is no terminal,
+    // and `-F` and the batch options keep it away from the real home.
+    let mut child = std::process::Command::new("/usr/bin/timeout")
+        .args(["30", "/usr/bin/ssh", "-F", &f.config_file()])
+        .args([
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "BatchMode=yes",
+            "-tt",
+            "--",
+        ])
+        .arg("local")
+        .arg(crabitty_core::remote_marks::posix_command())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"exit\n").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shell = login_shell(&user).unwrap_or_default();
+    let name = shell.rsplit('/').next().unwrap_or("").to_owned();
+    if text.contains("PTY allocation request failed") {
+        println!(
+            "SKIPPED (not verified here): sshd could not give the session a terminal: {text:?}"
+        );
+    } else if matches!(name.as_str(), "bash" | "zsh" | "fish") {
+        assert!(
+            text.contains("\x1b]133;A"),
+            "no prompt mark from {shell} (exit {:?}): {text:?}",
+            out.status.code()
+        );
+    } else {
+        println!(
+            "SKIPPED (not verified here): the login shell of {user} is {shell:?}, which gets a plain login without command marks"
+        );
+    }
+    drop(sshd);
     let exit = h.shutdown().unwrap();
     assert_eq!(exit.code, Some(0), "{exit:?}");
 }

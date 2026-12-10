@@ -63,6 +63,81 @@ pub fn parse(out: &[u8]) -> Effective {
     m
 }
 
+/// Longest `target` passed with a connection (`user@hostname:port`).
+pub const MAX_TARGET: usize = crabitty_plugin_rpc::hosts::MAX_TARGET;
+/// Longest `jump` passed with a connection.
+pub const MAX_JUMP: usize = crabitty_plugin_rpc::hosts::MAX_JUMP;
+
+/// The first value of `key`.
+fn first<'a>(e: &'a Effective, key: &str) -> Option<&'a str> {
+    e.get(key)
+        .and_then(|v| v.first())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+}
+
+/// `yes`, as ssh prints a flag that is on (`yes` or `true`).
+fn on(e: &Effective, key: &str) -> bool {
+    first(e, key).is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true"))
+}
+
+/// Why a connection must go without command marks, from the settings ssh
+/// uses for the host; `None` when they may be sent. A command on the ssh
+/// line is refused beside a `RemoteCommand` ("Cannot execute command-line
+/// and remote command."), needs a terminal (`RequestTTY no` forbids one),
+/// needs a shell session (`SessionType` other than `default`), and must
+/// not have its input taken away or be sent to the background
+/// (`StdinNull`, `ForkAfterAuthentication`).
+pub fn plain_reason(e: &Effective) -> Option<&'static str> {
+    if first(e, "remotecommand").is_some_and(|v| !v.eq_ignore_ascii_case("none")) {
+        return Some("remotecommand");
+    }
+    if first(e, "requesttty")
+        .is_some_and(|v| v.eq_ignore_ascii_case("no") || v.eq_ignore_ascii_case("false"))
+    {
+        return Some("requesttty");
+    }
+    if first(e, "sessiontype").is_some_and(|v| !v.eq_ignore_ascii_case("default")) {
+        return Some("sessiontype");
+    }
+    if on(e, "stdinnull") {
+        return Some("stdinnull");
+    }
+    if on(e, "forkafterauthentication") {
+        return Some("forkafterauthentication");
+    }
+    None
+}
+
+/// `s` when it is not empty, fits in `max` bytes whole and holds no
+/// control character (a fact cut short would be a wrong fact).
+fn bounded(s: String, max: usize) -> Option<String> {
+    (!s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)).then_some(s)
+}
+
+/// Where ssh connects for the host, as `user@hostname:port` (the parts
+/// ssh names; at most [`MAX_TARGET`] bytes).
+pub fn target(e: &Effective) -> Option<String> {
+    let host = first(e, "hostname")?;
+    let mut t = String::new();
+    if let Some(u) = first(e, "user") {
+        t.push_str(u);
+        t.push('@');
+    }
+    t.push_str(host);
+    if let Some(p) = first(e, "port") {
+        t.push(':');
+        t.push_str(p);
+    }
+    bounded(t, MAX_TARGET)
+}
+
+/// The jump hosts ssh uses for the host (`ProxyJump`), when set.
+pub fn jump(e: &Effective) -> Option<String> {
+    let j = first(e, "proxyjump").filter(|v| !v.eq_ignore_ascii_case("none"))?;
+    bounded(j.to_owned(), MAX_JUMP)
+}
+
 /// One keyword whose effective value changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -133,5 +208,50 @@ mod tests {
         let c = command("web", Some("~/.ssh/config")).unwrap();
         assert_eq!(c.args, ["-G", "-F", "~/.ssh/config", "--", "web"]);
         assert!(command("-oProxyCommand=x", None).is_err());
+    }
+
+    /// Broken, this shows command marks sent to a host whose ssh settings
+    /// refuse or break a command on the ssh line, or a host connected
+    /// plainly for no reason, or the wrong target and jump passed on.
+    #[test]
+    fn plain_reasons_target_and_jump() {
+        let base = "host web\nhostname 10.0.0.1\nuser deploy\nport 2222\nrequesttty auto\nsessiontype default\nstdinnull no\nforkafterauthentication no\nproxyjump none\n";
+        let e = parse(base.as_bytes());
+        assert_eq!(plain_reason(&e), None);
+        assert_eq!(target(&e).as_deref(), Some("deploy@10.0.0.1:2222"));
+        assert_eq!(jump(&e), None);
+        for (extra, why) in [
+            ("remotecommand tmux new -A\n", "remotecommand"),
+            ("requesttty no\n", "requesttty"),
+            ("requesttty false\n", "requesttty"),
+            ("sessiontype none\n", "sessiontype"),
+            ("sessiontype subsystem\n", "sessiontype"),
+            ("stdinnull yes\n", "stdinnull"),
+            ("forkafterauthentication yes\n", "forkafterauthentication"),
+        ] {
+            // The value printed first is the one ssh uses.
+            let e = parse(format!("{extra}{base}").as_bytes());
+            assert_eq!(plain_reason(&e), Some(why), "{extra}");
+        }
+        for fine in [
+            "remotecommand none\n",
+            "requesttty force\n",
+            "requesttty yes\n",
+        ] {
+            let e = parse(format!("{fine}{base}").as_bytes());
+            assert_eq!(plain_reason(&e), None, "{fine}");
+        }
+        let e = parse(b"hostname h\nproxyjump a@j1:22,j2\n");
+        assert_eq!(target(&e).as_deref(), Some("h"));
+        assert_eq!(jump(&e).as_deref(), Some("a@j1:22,j2"));
+        let long = format!(
+            "hostname {}\nproxyjump {}\n",
+            "h".repeat(400),
+            "j".repeat(400)
+        );
+        let e = parse(long.as_bytes());
+        assert_eq!(target(&e), None);
+        assert_eq!(jump(&e), None);
+        assert_eq!(target(&parse(b"user u\n")), None);
     }
 }

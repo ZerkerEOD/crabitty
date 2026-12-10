@@ -9,8 +9,9 @@
 //!   granted globs (depth limit, cycles, globs, relative paths).
 //! - [`hosts`]: the host inventory (aliases, jump hosts, identity file
 //!   paths, forwards as data); [`effective`]: what `ssh -G` says.
-//! - [`meta`]: groups, tags, environment, notes, last connection, kept in
-//!   the plugin's own storage.
+//! - [`meta`]: groups, tags, environment, notes, last connection and the
+//!   marks (history search, command marks), kept in the plugin's own
+//!   storage; [`publish`]: the host list published for the history search.
 //! - [`classify`]: the table-driven stderr classifier (ADR 0105);
 //!   [`known_hosts`]: recorded host-key fingerprints.
 //! - [`keys`]: `ssh-keygen` and `ssh-add` commands and output.
@@ -43,6 +44,7 @@ pub mod keys;
 pub mod known_hosts;
 pub mod meta;
 pub mod platform;
+pub mod publish;
 pub mod service;
 pub mod sessions;
 pub mod ui;

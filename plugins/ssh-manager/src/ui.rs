@@ -699,6 +699,45 @@ pub fn settings<H: HostApi + ?Sized>(h: &mut H) -> Result<Vec<KeyValue>, HostErr
     call_result(h, "settings.get-all", Vec::new())
 }
 
+impl Placement {
+    /// The same placement in `terminal3.open-ssh`.
+    pub fn wire(self) -> crabitty_plugin_rpc::hosts::Placement {
+        use crabitty_plugin_rpc::hosts::Placement as P;
+        match self {
+            Self::NewTab => P::NewTab,
+            Self::SplitRight => P::SplitRight,
+            Self::SplitDown => P::SplitDown,
+            Self::NewWindow => P::NewWindow,
+        }
+    }
+}
+
+/// `terminal3.open-ssh`: a pane connected to an alias, its argv built by
+/// the host; returns the pane id.
+pub fn open_ssh<H: HostApi + ?Sized>(
+    h: &mut H,
+    req: crabitty_plugin_rpc::hosts::SshOpen,
+) -> Result<u64, HostError> {
+    call_result(
+        h,
+        crabitty_plugin_rpc::hosts::names::OPEN_SSH,
+        (req,).to_bytes(),
+    )
+}
+
+/// `profiles2.set-profiles`: profiles whose `ssh` facts the host turns
+/// into the argv.
+pub fn set_profiles2<H: HostApi + ?Sized>(
+    h: &mut H,
+    p: Vec<crabitty_plugin_rpc::hosts::Profile2>,
+) -> Result<(), HostError> {
+    call_result(
+        h,
+        crabitty_plugin_rpc::hosts::names::SET_PROFILES2,
+        (p,).to_bytes(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,6 +773,15 @@ mod tests {
         // tone `warning` is case 2; placement split-right case 1.
         assert_eq!(Tone::Warning.to_bytes(), [2]);
         assert_eq!(Placement::SplitRight.to_bytes(), [1]);
+        // The same case numbers in `terminal3.open-ssh`.
+        for p in [
+            Placement::NewTab,
+            Placement::SplitRight,
+            Placement::SplitDown,
+            Placement::NewWindow,
+        ] {
+            assert_eq!(p.wire().to_bytes(), p.to_bytes());
+        }
         assert!(Tone::from_bytes(&[4]).is_err());
         let p = Prompt::Pick(vec![PickItem {
             id: "a".into(),

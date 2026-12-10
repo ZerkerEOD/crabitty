@@ -212,7 +212,7 @@ impl HostApi for FakeHost {
             return Err(HostError::Failed(format!("unknown function {name}")));
         }
         Ok(match name {
-            "ui.open-prompt" | "terminal.open" | "ui.choose-file" => {
+            "ui.open-prompt" | "terminal.open" | "terminal3.open-ssh" | "ui.choose-file" => {
                 let id = self.next_id;
                 self.next_id += 1;
                 Ok::<u64, WitError>(id).to_bytes()

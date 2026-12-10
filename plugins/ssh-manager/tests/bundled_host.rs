@@ -512,13 +512,21 @@ fn bundled_ssh_manager_connects_and_handles_a_changed_host_key() {
     .unwrap();
     let mut kit = f.start();
 
-    // Connect: the plugin asks the host for a pane running its argv
-    // (`terminal.open`); the core would spawn exactly that program. The
-    // fixture's isolation options are added and a command replaces the
-    // interactive shell.
+    // Connect: the plugin asks the host for an ssh pane
+    // (`terminal3.open-ssh`) and the host builds its argv; without
+    // command marks (none are switched on) the core spawns exactly that
+    // program. The fixture's isolation options are added and a command
+    // replaces the interactive shell.
     kit.take_requests();
     kit.run_action("connect", Some("local"));
     let argv = kit.wait_request("an open-pane request", |r| match r {
+        PluginRequest::OpenSsh { launch, .. } => {
+            assert_eq!(
+                launch.marks,
+                crabitty_core::remote_launch::RemoteMarks::Plain
+            );
+            Some(launch.plain_argv())
+        }
         PluginRequest::OpenPane { argv: Some(a), .. } => Some(a.clone()),
         PluginRequest::OpenPane {
             profile: Some(p), ..
