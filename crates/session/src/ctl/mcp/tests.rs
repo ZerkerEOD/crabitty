@@ -9,6 +9,10 @@
 //!   writes typed at once with nobody asked, cancels, the end of standard
 //!   input, the older handshake, tokens through a keychain in memory, a
 //!   marker printed in a pane that must never appear outside `terminal`.
+//! - The history tools: listed only where the server offers them, with a
+//!   table that stays the same for each pair of flags, their arguments
+//!   refused without the flags and taken with them, over the server
+//!   (`history_tests.rs` holds their pure parts).
 //!
 //! Nothing here reaches the user's keyring, session bus or runtime
 //! folder: the daemon's root is private and the keychain is the command
@@ -465,8 +469,10 @@ fn holds(schema: &Value, v: &Value) {
     assert!(errors.is_empty(), "{errors:?}\n{v}");
 }
 
+/// A tool's entry; the history tools' as a server with both flags lists
+/// them (their result schemas do not depend on the flags).
 fn tool_schema(name: &str) -> Value {
-    tools::list()
+    tools::list(Some(&history::tests::access(true, true)))
         .into_iter()
         .find(|t| t["name"] == name)
         .unwrap_or_else(|| panic!("no tool {name}"))
@@ -474,10 +480,10 @@ fn tool_schema(name: &str) -> Value {
 
 #[test]
 fn the_tool_table_is_fixed_and_its_schemas_are_json_schemas() {
-    let list = tools::list();
+    let list = tools::list(None);
     let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, tools::NAMES);
-    assert_eq!(list, tools::list(), "the same every time");
+    assert_eq!(list, tools::list(None), "the same every time");
     for t in &list {
         let name = t["name"].as_str().unwrap();
         let o = t.as_object().unwrap();
@@ -1011,6 +1017,7 @@ fn setup_at(socket: &std::path::Path) -> Setup {
         rights: Rights::NONE,
         token: None,
         own: None,
+        history: None,
     }
 }
 
@@ -1700,7 +1707,7 @@ fn the_older_handshake_end_to_end() {
         let l = m.request("tools/list", json!({}));
         let res = l["result"].as_object().unwrap();
         assert_eq!(res.keys().collect::<Vec<_>>(), ["tools"]);
-        assert_eq!(l["result"]["tools"], json!(tools::list()));
+        assert_eq!(l["result"]["tools"], json!(tools::list(None)));
         let id = m.ask(
             "tools/call",
             json!({ "name": "session_list", "arguments": {} }),
@@ -2319,4 +2326,317 @@ fn a_read_only_account_reads_and_its_writes_are_refused() {
     }
     std::thread::sleep(Duration::from_millis(200));
     assert!(td.scripts().written(p).is_empty());
+}
+
+// ============================================================ history
+
+/// One line per tool of a list: name, title, hints, the input's
+/// properties (sorted) and the required ones.
+fn fingerprint(list: &[Value]) -> String {
+    let mut out = Vec::new();
+    for t in list {
+        let keys = |v: &Value| {
+            let mut k: Vec<String> = v
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            k.sort();
+            k.join(",")
+        };
+        let mut req: Vec<String> = t["inputSchema"]["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect();
+        req.sort();
+        out.push(format!(
+            "{} | {} | ro={} open={} | in={} | req={}",
+            t["name"].as_str().unwrap(),
+            t["title"].as_str().unwrap(),
+            t["annotations"]["readOnlyHint"],
+            t["annotations"]["openWorldHint"],
+            keys(&t["inputSchema"]["properties"]),
+            req.join(",")
+        ));
+    }
+    out.join("\n")
+}
+
+const SEVEN: &str = "\
+session_list | List sessions | ro=true open=false | in= | req=
+pane_capture | Read a pane | ro=true open=true | in=max_bytes,record,rows,target,what | req=
+pane_read | Read new rows | ro=true open=true | in=cursor,from,max_rows,target,wait_ms | req=
+pane_wait | Wait for a pane | ro=true open=true | in=target,timeout_ms,until | req=until
+pane_commands | List commands | ro=true open=true | in=after,max,target | req=
+pane_send | Type into a pane | ro=false open=true | in=enter,paste,target,text | req=text
+pane_run | Run a command | ro=false open=true | in=command,max_output,target,timeout_ms | req=command";
+
+#[test]
+fn the_history_tools_are_listed_only_where_offered_and_each_table_is_fixed() {
+    // Broken, the history tools would be listed by a server that does not
+    // offer them, an argument a flag opens would be in the schema without
+    // its flag, a hint would claim the wrong reach, or the list would
+    // change between two calls.
+    let none = tools::list(None);
+    assert_eq!(fingerprint(&none), SEVEN);
+    let commands = |l: &[Value]| l[4]["description"].as_str().unwrap().to_owned();
+    assert!(!commands(&none).contains("history_search"));
+    let golden = [
+        (
+            (false, false),
+            "history_search | Search command history | ro=true open=false | in=before,limit,query,since | req=
+history_show | Show a recorded command | ro=true open=false | in=id | req=id
+history_pane | Commands around a recorded one | ro=true open=false | in=after,before,id | req=id",
+        ),
+        (
+            (true, false),
+            "history_search | Search command history | ro=true open=false | in=before,limit,output_text,query,since | req=
+history_show | Show a recorded command | ro=true open=false | in=id,output | req=id
+history_pane | Commands around a recorded one | ro=true open=false | in=after,before,id,output | req=id",
+        ),
+        (
+            (false, true),
+            "history_search | Search command history | ro=true open=true | in=before,limit,on,query,since | req=
+history_show | Show a recorded command | ro=true open=true | in=id | req=id
+history_pane | Commands around a recorded one | ro=true open=true | in=after,before,id | req=id",
+        ),
+        (
+            (true, true),
+            "history_search | Search command history | ro=true open=true | in=before,limit,on,output_text,query,since | req=
+history_show | Show a recorded command | ro=true open=true | in=id,output | req=id
+history_pane | Commands around a recorded one | ro=true open=true | in=after,before,id,output | req=id",
+        ),
+    ];
+    for ((output, remote), want) in golden {
+        let a = history::tests::access(output, remote);
+        let list = tools::list(Some(&a));
+        assert_eq!(list, tools::list(Some(&a)), "the same every time");
+        assert_eq!(
+            fingerprint(&list),
+            format!("{SEVEN}\n{want}"),
+            "{output} {remote}"
+        );
+        // The seven are as without the history tools, but pane_commands
+        // points to the search.
+        for (i, (x, y)) in none.iter().zip(&list).enumerate() {
+            if i == 4 {
+                assert!(commands(&list).ends_with(history::OLDER));
+                assert_eq!(x["inputSchema"], y["inputSchema"]);
+            } else {
+                assert_eq!(x, y);
+            }
+        }
+        for t in &list[7..] {
+            let name = t["name"].as_str().unwrap();
+            assert_eq!(t.as_object().unwrap().len(), 6, "{name}");
+            assert_eq!(t["inputSchema"]["additionalProperties"], false);
+            schema_ok(&t["inputSchema"], name);
+            schema_ok(&t["outputSchema"], name);
+            assert!(t["annotations"].get("destructiveHint").is_none());
+            holds(
+                &t["outputSchema"]["oneOf"][1],
+                &tools::error("invalid", "no"),
+            );
+            let d = t["description"].as_str().unwrap();
+            assert!(d.contains("terminal"), "{name}: {d}");
+            if name != "history_search" {
+                assert_eq!(
+                    d.contains("marked computers are not read"),
+                    !remote,
+                    "{name}: {d}"
+                );
+            }
+        }
+        let search = list[7]["description"].as_str().unwrap();
+        assert_eq!(search.contains("output_text"), output, "{search}");
+        assert_eq!(search.contains("access record"), remote, "{search}");
+    }
+    // The command's help names both flags and what each opens.
+    let u = crabitty_core::launch::session_command_help(&[
+        std::ffi::OsString::from("mcp"),
+        std::ffi::OsString::from("--help"),
+    ])
+    .unwrap();
+    assert!(u.contains("[--history-output] [--history-remote]"), "{u}");
+    assert!(u.contains("read the output that commands printed"), "{u}");
+    assert!(u.contains("leaves an access record there"), "{u}");
+}
+
+/// A server's history access over `root`: no daemon there.
+fn history_at(root: &std::path::Path, output: bool, remote: bool) -> history::Access {
+    history::Access {
+        output,
+        remote,
+        host: None,
+        data_root: Some(root.join("data")),
+        state_dir: Some(root.join("state")),
+        endpoint: Some(root.join("none.sock")),
+        wait: Duration::from_secs(3),
+    }
+}
+
+#[test]
+fn the_history_tools_over_the_server_with_and_without_their_flags() {
+    // Broken, a server that does not offer the tools would answer them, a
+    // server without --history-output or --history-remote would read
+    // stored output or marked computers, or a server with them would
+    // still refuse.
+    let root = crabitty_sessiond::testing::private_root().unwrap();
+    let sock = root.join("none.sock");
+    let names = |l: &Value| -> Vec<String> {
+        l["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Not offered.
+    let mut m = Mcp::start(setup_at(&sock));
+    let l = m.request("tools/list", json!({ "_meta": meta("t") }));
+    assert_eq!(names(&l), tools::NAMES);
+    for t in history::NAMES {
+        let e = m.request(
+            "tools/call",
+            json!({ "name": t, "arguments": {}, "_meta": meta("t") }),
+        );
+        assert_eq!(e["error"]["code"], wire::INVALID_PARAMS, "{t}");
+        assert_eq!(e["error"]["message"], format!("Unknown tool: {t}"));
+    }
+    drop(m.end());
+    // Offered, without the flags.
+    let plain = history_at(&root, false, false);
+    let mut m = Mcp::start(Setup {
+        history: Some(plain.clone()),
+        ..setup_at(&sock)
+    });
+    let l = m.request("tools/list", json!({ "_meta": meta("t") }));
+    assert_eq!(l["result"]["tools"], json!(tools::list(Some(&plain))));
+    assert_eq!(names(&l).len(), 10);
+    let v = ok_of(m.call("history_search", json!({ "query": "ls" })));
+    assert_eq!(v["count"], 0);
+    assert_eq!(v["terminal"]["note"], tools::NOTE);
+    let sessions = v["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "service")
+        .cloned()
+        .unwrap_or_else(|| panic!("no sessions source: {v}"));
+    assert!(
+        sessions["state"] == "not-running" || sessions["state"] == "failed",
+        "{v}"
+    );
+    for (tool, args, why) in [
+        (
+            "history_search",
+            json!({ "output_text": true }),
+            history::NEEDS_OUTPUT,
+        ),
+        (
+            "history_search",
+            json!({ "query": "out:secret" }),
+            history::NEEDS_OUTPUT,
+        ),
+        (
+            "history_search",
+            json!({ "on": ["group:acme"] }),
+            history::NEEDS_REMOTE,
+        ),
+        (
+            "history_search",
+            json!({ "query": "on:remote ls" }),
+            history::NEEDS_REMOTE,
+        ),
+        (
+            "history_show",
+            json!({ "id": "prox1/0.5" }),
+            history::NEEDS_REMOTE,
+        ),
+        (
+            "history_show",
+            json!({ "id": "s0.1", "output": true }),
+            history::NEEDS_OUTPUT,
+        ),
+        (
+            "history_pane",
+            json!({ "id": "s0.1", "output": true }),
+            history::NEEDS_OUTPUT,
+        ),
+    ] {
+        let v = m.call(tool, args.clone());
+        assert_eq!(err_of(&v), "invalid", "{tool} {args}: {v}");
+        assert_eq!(v["error"]["message"], why, "{tool} {args}");
+    }
+    let (code, _, err) = m.end();
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("history_search: ok"), "{err}");
+    // With both flags the same arguments are taken.
+    let both = history_at(&root, true, true);
+    let mut m = Mcp::start(Setup {
+        history: Some(both.clone()),
+        ..setup_at(&sock)
+    });
+    let l = m.request("tools/list", json!({ "_meta": meta("t") }));
+    assert_eq!(l["result"]["tools"], json!(tools::list(Some(&both))));
+    ok_of(m.call(
+        "history_search",
+        json!({ "query": "ls", "output_text": true }),
+    ));
+    // A group the SSH Manager does not know contacts nobody.
+    ok_of(m.call("history_search", json!({ "on": ["group:nope"] })));
+    for (tool, args) in [
+        ("history_show", json!({ "id": "s0.1", "output": true })),
+        ("history_pane", json!({ "id": "s0.1", "output": true })),
+    ] {
+        let v = m.call(tool, args.clone());
+        // Nothing to read there, but not refused for a flag.
+        assert_eq!(v["ok"], false, "{tool}: {v}");
+        assert_ne!(err_of(&v), "invalid", "{tool}: {v}");
+    }
+    drop(m.end());
+}
+
+#[test]
+fn a_tokens_rights_decide_whether_the_history_tools_are_offered() {
+    // Broken, a token without read_history, or one bound to one session,
+    // would still open the whole audit log to the tools, or one with the
+    // right would be taken for one without.
+    use crabitty_core::launch::control::Reach;
+    let td = ct::daemon("");
+    let owner = td.connect();
+    let _p = ct::session(&owner, "work");
+    let keys = Keys::default();
+    for (name, rights, session) in [
+        ("seeing", "read_screen", None),
+        ("reading", "read", None),
+        ("one", "read", Some("work")),
+    ] {
+        let mut w = vec!["token", "mint", name, "--rights", rights, "--print"];
+        if let Some(s) = session {
+            w.extend(["--session", s]);
+        }
+        let r = ct::ctl_at(&td.socket, &w, b"", &keys);
+        assert_eq!(r.code, 0, "{r}");
+    }
+    let live = Live::at(&td.socket);
+    let all = Rights::ALL;
+    assert_eq!(
+        history::token_holds(&live, "seeing"),
+        history::TokenHolds::Holds {
+            rights: Rights(Rights::READ_SCREEN),
+            one_session: false,
+        }
+    );
+    assert!(history::why_not(&Reach::Own, all, &history::token_holds(&live, "seeing")).is_some());
+    assert_eq!(
+        history::why_not(&Reach::Own, all, &history::token_holds(&live, "reading")),
+        None
+    );
+    assert!(history::why_not(&Reach::Own, all, &history::token_holds(&live, "one")).is_some());
+    assert_eq!(
+        history::token_holds(&live, "missing"),
+        history::TokenHolds::Unknown
+    );
 }

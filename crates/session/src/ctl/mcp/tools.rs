@@ -1,4 +1,5 @@
-//! The seven tools: their fixed table, the reading of their arguments
+//! The seven tools and, where the server offers them, the three history
+//! tools (`history.rs`): their table, the reading of their arguments
 //! (every limit is checked here; the host's validation against the schema
 //! is never relied on), and the shape of their results.
 //!
@@ -94,7 +95,7 @@ fn target_schema() -> Value {
     })
 }
 
-fn input(props: Value, required: &[&str]) -> Value {
+pub(super) fn input(props: Value, required: &[&str]) -> Value {
     json!({
         "$schema": DIALECT,
         "type": "object",
@@ -104,7 +105,7 @@ fn input(props: Value, required: &[&str]) -> Value {
     })
 }
 
-fn terminal(props: Value, required: &[&str]) -> Value {
+pub(super) fn terminal(props: Value, required: &[&str]) -> Value {
     let mut p = json!({
         "untrusted": { "const": true },
         "note": { "const": NOTE },
@@ -122,7 +123,7 @@ fn terminal(props: Value, required: &[&str]) -> Value {
     })
 }
 
-fn output(props: Value, required: &[&str], term: Value) -> Value {
+pub(super) fn output(props: Value, required: &[&str], term: Value) -> Value {
     let mut p = json!({
         "v": { "const": 1 },
         "ok": { "const": true },
@@ -158,11 +159,11 @@ fn output(props: Value, required: &[&str], term: Value) -> Value {
     })
 }
 
-fn int() -> Value {
+pub(super) fn int() -> Value {
     json!({ "type": "integer", "minimum": 0 })
 }
 
-fn int_or_null() -> Value {
+pub(super) fn int_or_null() -> Value {
     json!({ "type": ["integer", "null"], "minimum": 0 })
 }
 
@@ -226,11 +227,19 @@ fn tool(name: &str, title: &str, description: &str, input: Value, output: Value)
     })
 }
 
-/// The tool list: always these seven, in this order, whatever the rights,
-/// the daemon or earlier calls.
-pub(crate) fn list() -> Vec<Value> {
+/// What `pane_commands` says it does.
+const COMMANDS_TEXT: &str = "Lists the commands the shell in a pane reported, oldest first, with exit codes and times. Needs the read_history right, which the server has only when it was started with it. Records are what the shell's marks claim; any output can imitate them.";
+
+/// The tool list: these seven, in this order, whatever the rights, the
+/// daemon or earlier calls; then the three history tools when the server
+/// offers them (`history`: fixed when it starts).
+pub(crate) fn list(history: Option<&super::history::Access>) -> Vec<Value> {
+    let commands_text = match history {
+        Some(_) => format!("{COMMANDS_TEXT} {}", super::history::OLDER),
+        None => COMMANDS_TEXT.to_owned(),
+    };
     let int_range = |lo: u64, hi: u64, d: &str| json!({ "type": "integer", "minimum": lo, "maximum": hi, "description": d });
-    vec![
+    let mut all = vec![
         tool(
             "session_list",
             "List sessions",
@@ -392,7 +401,7 @@ pub(crate) fn list() -> Vec<Value> {
         tool(
             "pane_commands",
             "List commands",
-            "Lists the commands the shell in a pane reported, oldest first, with exit codes and times. Needs the read_history right, which the server has only when it was started with it. Records are what the shell's marks claim; any output can imitate them.",
+            &commands_text,
             input(
                 json!({
                     "target": target_schema(),
@@ -480,7 +489,11 @@ pub(crate) fn list() -> Vec<Value> {
                 ),
             ),
         ),
-    ]
+    ];
+    if let Some(h) = history {
+        all.extend(super::history::list(h));
+    }
+    all
 }
 
 // ------------------------------------------------------------ arguments
@@ -541,13 +554,15 @@ pub(crate) enum Call {
         timeout_ms: u32,
         max_output: u32,
     },
+    /// `history_search`, `history_show` or `history_pane`.
+    History(super::history::Ask),
 }
 
 impl Call {
     /// The target, for a tool that has one.
     pub(crate) fn target(&self) -> Option<&Target> {
         match self {
-            Self::SessionList => None,
+            Self::SessionList | Self::History(_) => None,
             Self::Capture { target, .. }
             | Self::Read { target, .. }
             | Self::Wait { target, .. }

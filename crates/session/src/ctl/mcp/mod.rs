@@ -22,11 +22,17 @@
 //! `_meta` of revision 2026-07-28 is served from it alone; the handshake
 //! of the older revisions is in `legacy.rs`.
 //!
+//! **History.** For the person's own daemon, with `read_history` asked
+//! for and held, three more tools read the audit log in this process
+//! (`history.rs`); `--history-output` and `--history-remote` open stored
+//! output and marked computers to them.
+//!
 //! **Targets.** As the command line's (session-control 9.2), except that
 //! the default session is the one given with `-t`, else the one used most
 //! recently, and never "the pane this process runs in": a write tool
 //! refuses the pane the server itself runs in.
 
+mod history;
 mod legacy;
 mod link;
 mod tools;
@@ -94,6 +100,8 @@ pub(crate) struct Setup {
     pub token: Option<TokenValue>,
     /// The pane the server runs in.
     pub own: Option<OwnPane>,
+    /// The history tools, when the server offers them.
+    pub history: Option<history::Access>,
 }
 
 impl Setup {
@@ -138,12 +146,34 @@ pub(crate) fn main(a: &McpArgs, keychain: &dyn crabitty_keychain::Keychain) -> E
             session: s.session,
             pane,
         });
+    let connector: Arc<dyn Connector + Send + Sync> =
+        Arc::new(super::port::Live::reaching(a.reach.clone()));
+    let asked = if a.rights.is_empty() {
+        Rights::ALL
+    } else {
+        a.rights
+    };
+    // What the token holds is learnt once, from the daemon's list of
+    // tokens; nothing is learnt without a daemon, and the tools are then
+    // not offered.
+    let holds = match a.token.as_deref() {
+        None => history::TokenHolds::NoToken,
+        Some(name) => history::token_holds(connector.as_ref(), name),
+    };
+    let history = match history::why_not(&a.reach, asked, &holds) {
+        None => Some(history::Access::of(a)),
+        Some(why) => {
+            eprintln!("{b} mcp: the history tools are not offered: {why}");
+            None
+        }
+    };
     let setup = Setup {
-        connector: Arc::new(super::port::Live::reaching(a.reach.clone())),
+        connector,
         session: a.session.clone(),
         rights: a.rights,
         token,
         own,
+        history,
     };
     let out = Arc::new(Out::new(Box::new(std::io::stdout())));
     let code = serve(
@@ -468,7 +498,7 @@ fn request(
                 id,
                 json!({
                     "resultType": "complete",
-                    "tools": tools::list(),
+                    "tools": tools::list(s.setup.history.as_ref()),
                     "ttlMs": TTL_MS,
                     "cacheScope": "private",
                     "_meta": server_meta(),
@@ -502,7 +532,7 @@ fn request(
             match method {
                 "tools/list" => s.out.line(&wire::result_response(
                     id,
-                    legacy::shape(json!({ "tools": tools::list() })),
+                    legacy::shape(json!({ "tools": tools::list(s.setup.history.as_ref()) })),
                 )),
                 "tools/call" => call(s, id, params, None, h.client, workers),
                 _ => error(s, id, wire::METHOD_NOT_FOUND, "Method not found"),
@@ -561,6 +591,41 @@ fn call(
     #[cfg(test)]
     if name == tests::PANIC_TOOL {
         return spawn(s, id, meta.is_some(), client, name, None, workers);
+    }
+    // The history tools exist only where the server offers them.
+    let offered = s
+        .setup
+        .history
+        .as_ref()
+        .zip(history::NAMES.iter().copied().find(|n| n == name));
+    if let Some((access, tool)) = offered {
+        let modern = meta.is_some();
+        let done = |result: Value| s.out.line(&tool_response(id, modern, result));
+        let ask = match history::read(tool, &args, access) {
+            Ok(a) => a,
+            Err(m) => {
+                log_call(s, client.as_deref(), tool, None, "invalid");
+                return done(tools::call_result(tools::error("invalid", &m)));
+            }
+        };
+        if locked(&s.flights).len() >= CALLS_MAX {
+            log_call(s, client.as_deref(), tool, None, "limit");
+            return done(tools::call_result(tools::error(
+                "limit",
+                &format!(
+                    "{CALLS_MAX} tool calls are in progress already; try again when one ended"
+                ),
+            )));
+        }
+        return spawn(
+            s,
+            id,
+            modern,
+            client,
+            tool,
+            Some(Call::History(ask)),
+            workers,
+        );
     }
     let Some(tool) = tools::NAMES.iter().copied().find(|n| n == name) else {
         return error(
@@ -882,6 +947,8 @@ fn execute(
     let mut pane = None;
     let r = match call {
         Call::SessionList => session_list(s, &label),
+        // Read in this process; no control attachment.
+        Call::History(ask) => return (history::run(s.setup.history.as_ref(), ask), None),
         _ => pane_tool(s, call, &label, cancel, &mut pane),
     };
     let v = match r {
@@ -1018,7 +1085,7 @@ fn run_on(
     };
     let unexpected = super::capture::unexpected;
     match call {
-        Call::SessionList => Err(unexpected()),
+        Call::SessionList | Call::History(_) => Err(unexpected()),
         Call::Capture {
             what, max_bytes, ..
         } => {
