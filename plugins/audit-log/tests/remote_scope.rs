@@ -362,9 +362,10 @@ fn each_kind_has_its_sentence_and_the_summary_counts_them() {
         ("b".to_owned(), r(ReachKind::NeedsSignIn)),
         ("c".to_owned(), Reach::Ready(3)),
     ];
+    // A computer that could not be read is not counted as searched.
     assert_eq!(
         remote::summary(&all),
-        "3 computers searched, 1 offline, 1 needs sign-in."
+        "1 of 3 computers searched, 1 offline, 1 needs sign-in."
     );
     let two = vec![
         ("a".to_owned(), r(ReachKind::NeedsSignIn)),
@@ -372,7 +373,22 @@ fn each_kind_has_its_sentence_and_the_summary_counts_them() {
     ];
     assert_eq!(
         remote::summary(&two),
-        "2 computers searched, 2 need sign-in."
+        "0 of 2 computers searched, 2 need sign-in."
+    );
+    let mixed = vec![
+        ("a".to_owned(), Reach::Ready(1)),
+        ("b".to_owned(), Reach::Connecting),
+        ("c".to_owned(), r(ReachKind::NoPlugin)),
+        ("d".to_owned(), r(ReachKind::TooOld)),
+        ("e".to_owned(), r(ReachKind::Offline)),
+    ];
+    assert_eq!(
+        remote::summary(&mixed),
+        "2 of 5 computers searched, 1 offline, 2 could not be read."
+    );
+    assert_eq!(
+        remote::summary(&[("a".to_owned(), r(ReachKind::Offline))]),
+        "0 of 1 computer searched, 1 offline."
     );
     assert_eq!(
         remote::summary(&[("a".to_owned(), Reach::Ready(0))]),

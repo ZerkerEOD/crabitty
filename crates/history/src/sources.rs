@@ -220,7 +220,7 @@ pub struct Found {
     pub local: Vec<(String, Option<String>)>,
     /// Each marked computer, in the scope's order.
     pub reach: Vec<(String, Reach)>,
-    /// "{n} computers searched, …" when computers were read.
+    /// How the marked computers answered, when any were asked.
     pub summary: Option<String>,
     /// Sentences about the search (the scope's, the pages', the
     /// keyring's).

@@ -41,7 +41,8 @@ The first line of the tab always says what a search reads. Before you type, it r
 example, "A search reads this computer." or "A search reads this computer and 5 marked computers
 in acme." Once you search, the same line says "Searching this computer and 5 marked computers in
 acme." and, after "Press Enter to change what is searched.", how the computers answered: "5
-computers searched, 1 offline, 1 needs sign-in."
+computers searched." when all of them answered, or "3 of 5 computers searched, 1 offline, 1 needs
+sign-in." when some could not be read.
 
 When "Search remote systems" is on but you have not chosen which computers yet, the line says
 "Searching this computer. Remote systems are on, but no computers are chosen yet." and no other

@@ -207,8 +207,8 @@ pub struct SearchPage {
     pub note: Option<String>,
     /// Per remote computer of the scope (alias), in the scope's order.
     pub reach: Vec<(String, Reach)>,
-    /// "{n} computers searched, {k} offline, {m} need sign-in." when the
-    /// scope reads remote computers.
+    /// How the remote computers answered ([`summary`]), when the scope
+    /// reads any.
     pub summary: Option<String>,
     /// Rows of this computer folded into hosts' rows (dropped from
     /// [`SearchPage::rows`]).
@@ -872,34 +872,39 @@ fn names_match(f: &Filter, r: &Row) -> bool {
     true
 }
 
-/// "{n} computers searched, {k} offline, {m} need sign-in."
+/// How the marked computers of a search answered: "{n} computers
+/// searched." when none failed, else "{a} of {n} computers searched, {k}
+/// offline, {m} need sign-in, {j} could not be read." with only the parts
+/// that are not zero. A computer that could not be read is never counted
+/// as searched; one that is still being asked is.
 pub fn summary(reach: &[(String, Reach)]) -> String {
     let n = reach.len();
-    let k = reach
-        .iter()
-        .filter(|(_, r)| matches!(r, Reach::Failed(ReachKind::Offline, _)))
-        .count();
-    let m = reach
-        .iter()
-        .filter(|(_, r)| {
-            matches!(
-                r,
-                Reach::Failed(ReachKind::NeedsSignIn | ReachKind::HostKeyUnknown, _)
-            )
-        })
-        .count();
-    let mut s = if n == 1 {
-        "1 computer searched".to_owned()
-    } else {
-        format!("{n} computers searched")
-    };
-    if k > 0 {
-        s.push_str(&format!(", {k} offline"));
+    let (mut offline, mut sign_in, mut other) = (0usize, 0usize, 0usize);
+    for (_, r) in reach {
+        match r {
+            Reach::Failed(ReachKind::Offline, _) => offline += 1,
+            Reach::Failed(ReachKind::NeedsSignIn | ReachKind::HostKeyUnknown, _) => sign_in += 1,
+            Reach::Failed(..) => other += 1,
+            Reach::Waiting | Reach::Connecting | Reach::Ready(_) | Reach::KeyChanged(..) => {}
+        }
     }
-    match m {
+    let read = n - offline - sign_in - other;
+    let noun = if n == 1 { "computer" } else { "computers" };
+    let mut s = if read == n {
+        format!("{n} {noun} searched")
+    } else {
+        format!("{read} of {n} {noun} searched")
+    };
+    if offline > 0 {
+        s.push_str(&format!(", {offline} offline"));
+    }
+    match sign_in {
         0 => {}
         1 => s.push_str(", 1 needs sign-in"),
         m => s.push_str(&format!(", {m} need sign-in")),
+    }
+    if other > 0 {
+        s.push_str(&format!(", {other} could not be read"));
     }
     s.push('.');
     s
