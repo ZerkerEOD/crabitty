@@ -12,19 +12,28 @@
 //! - Every call returns at once: what is not there yet is `pending` (or a
 //!   "Loading output…" body), and the service invalidates the view when
 //!   answers arrive ([`History::continue_fetches`]).
+//! - Which computers a search reads ([`crate::scope`]): the tab keeps two
+//!   switches (their defaults from the settings), the chosen marked
+//!   computers and the ones left out ([`Tab`]); the first hit of a search
+//!   says what is searched, and Enter on it opens a page of its own
+//!   ([`SCOPE`]) whose lines change it.
 //!
 //! Nothing here undoes redaction: command lines and output are shown as
 //! stored; other logs' text was cleaned by [`QueryApi`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crabitty_plugin_rpc::hosts::ReachKind;
 use crabitty_plugin_rpc::views::{
-    BlockDetails, Body, Direction, FieldValue, Hit, Hits, Output, OutputTail, Page, Tone, ViewStart,
+    Block, BlockDetails, Body, Direction, FieldValue, Hit, Hits, Output, OutputTail, Page, Tone,
+    ViewStart,
 };
 
 use crate::clock::{self, LocalTime};
+use crate::directory::{DirHost, Directory};
 use crate::query::{self, ExitFilter, Filter, OutEvent, Row, RowKind};
-use crate::remote::{self, Got, PartState, QueryApi, SourceInfo, SourceState};
+use crate::remote::{self, Got, PartState, QueryApi, Reach, SourceInfo, SourceState};
+use crate::scope::{self, Choice, LocalSource, Scope, Selector, SourceWord, Switches, Words};
 use crate::service::Host;
 
 /// The view's id.
@@ -52,8 +61,34 @@ pub const KEPT_BODIES: usize = 256;
 pub const KEPT_BYTES: usize = 16 << 20;
 
 /// The note of an empty query.
-pub const NOTE_EMPTY: &str =
-    "Type to search. Narrow with host:, user:, exit:fail, elevated, running, out:text, since:2h.";
+pub const NOTE_EMPTY: &str = "Type to search. Narrow with host:, user:, exit:fail, elevated, running, out:text, since:2h, on:group:name, on:remote.";
+/// The source of the first hit of a search and of the page it opens: what
+/// is searched.
+pub const SCOPE: &str = "scope";
+/// The title of the page [`SCOPE`] opens.
+pub const SCOPE_PAGE_TITLE: &str = "What is searched";
+/// The detail of the first hit of a search.
+pub const SCOPE_DETAIL: &str = "Press Enter to change what is searched.";
+/// What a page of lines says about them.
+pub const PRESS_ENTER: &str = "Press Enter for what you can do.";
+/// After "Searching this computer." when the remote switch waits for a
+/// choice.
+pub const NO_CHOICE_YET: &str = "Remote systems are on, but no computers are chosen yet.";
+/// The first hit when nothing at all is read.
+pub const NOTHING_SEARCHED: &str = "Nothing is searched.";
+/// The first hit when this computer is off and remote systems wait for a
+/// choice.
+pub const NOTHING_NO_CHOICE: &str =
+    "Nothing is searched: Search this computer is off and no marked computers are chosen yet.";
+/// How a host is included for good (after a sentence about one search).
+pub const NOTE_EVERY_TIME: &str =
+    "To include it every time, open SSH: Manage hosts and switch on Include in history search.";
+/// How the line of the choice of the page [`SCOPE`] is used.
+pub const HOW_TO_CHOOSE: &str = "Press Enter on a group, a tag or a computer below to choose.";
+/// Marked computers whose own lines the page [`SCOPE`] lists at most.
+pub const MAX_LISTED_HOSTS: usize = 1024;
+/// Folded hits remembered for their details at most.
+pub const MAX_FOLDED: usize = 4096;
 /// A source id that names nothing this view shows.
 pub const BAD_SOURCE: &str = "This history entry cannot be opened.";
 /// A body whose output is being fetched.
@@ -89,34 +124,67 @@ pub mod action {
     pub const REMOVE: &str = "remove";
     /// Add a host.
     pub const ADD: &str = "add";
+    /// A switch of the page [`super::SCOPE`]: turn on.
+    pub const ON: &str = "on";
+    /// A switch: turn off.
+    pub const OFF: &str = "off";
+    /// A group or a tag: search its marked computers.
+    pub const SEARCH_THESE: &str = "search";
+    /// A marked computer: include it in this search.
+    pub const INCLUDE: &str = "include";
+    /// A marked computer: leave it out of this search.
+    pub const LEAVE: &str = "leave";
+    /// A marked computer: search only it.
+    pub const ONLY: &str = "only";
+    /// A marked computer that could not be read: contact it again.
+    pub const RETRY: &str = "retry";
+    /// A marked computer that needs sign-in: the person's own sign-in.
+    pub const SIGN_IN: &str = "signin";
+}
+
+/// Block ids of the page [`SCOPE`]; a group's is `g:<name>`, a tag's
+/// `t:<tag>`, a computer's `h:<alias>`.
+pub mod line {
+    /// "Search this computer".
+    pub const LOCAL: &str = "local";
+    /// "Search remote systems".
+    pub const REMOTE: &str = "remote";
+    /// The choice of marked computers.
+    pub const CHOICE: &str = "choice";
+    /// A sentence about the host list.
+    pub const NOTE: &str = "note";
+    /// A group's prefix.
+    pub const GROUP: &str = "g:";
+    /// A tag's prefix.
+    pub const TAG: &str = "t:";
+    /// A computer's prefix.
+    pub const HOST: &str = "h:";
+}
+
+/// "This reads {host} for this search. To include it every time, …": an
+/// `on:<alias>` word that names a computer not marked in the SSH Manager.
+pub fn note_one_search(host: &str) -> String {
+    format!(
+        "This reads {} for this search. {NOTE_EVERY_TIME}",
+        query::clean(host, remote::MAX_ALIAS)
+    )
 }
 
 // ------------------------------------------------------------ the words
-
-/// Which log a query names with `on:`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum On {
-    /// This window's own log (`here`).
-    Here,
-    /// The session daemon (`service`).
-    Service,
-    /// A host by its alias.
-    Host(String),
-}
 
 /// A query line read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     /// What every log is asked.
     pub filter: Filter,
-    /// The logs asked (none: every log listed).
-    pub on: Vec<On>,
+    /// Which computers it names (`on:`, `skip:`; [`scope::take_words`]).
+    pub words: Words,
 }
 
 impl Query {
     /// Whether it asks for anything (an empty query lists panes).
     pub fn is_empty(&self) -> bool {
-        self.filter == Filter::default() && self.on.is_empty()
+        self.filter == Filter::default() && self.words.is_empty()
     }
 }
 
@@ -178,8 +246,8 @@ fn when(v: &str, now_ms: u64, local: &LocalTime) -> Option<u64> {
 /// `since:` and `before:`.
 pub fn parse_query(q: &str, now_ms: u64, local: &LocalTime) -> Query {
     let mut f = Filter::default();
-    let mut on = Vec::new();
-    for (p, quote) in parts(q) {
+    let (words, rest) = scope::take_words(parts(q));
+    for (p, quote) in rest {
         let colon = p.find(':').filter(|&i| quote.is_none_or(|qa| i < qa));
         let known = if let Some(i) = colon {
             let (k, v) = (p[..i].to_ascii_lowercase(), p[i + 1..].trim());
@@ -227,12 +295,12 @@ pub fn parse_query(q: &str, now_ms: u64, local: &LocalTime) -> Query {
                         f.output = true;
                         true
                     }
-                    "on" => {
-                        on.push(match v.to_ascii_lowercase().as_str() {
-                            "here" => On::Here,
-                            "service" => On::Service,
-                            _ => On::Host(v.to_owned()),
-                        });
+                    "via" => {
+                        f.via = Some(v.to_owned());
+                        true
+                    }
+                    "group" => {
+                        f.group = Some(v.to_owned());
                         true
                     }
                     "since" => match when(v, now_ms, local) {
@@ -272,7 +340,7 @@ pub fn parse_query(q: &str, now_ms: u64, local: &LocalTime) -> Query {
     }
     Query {
         filter: f.bounded(),
-        on,
+        words,
     }
 }
 
@@ -309,6 +377,8 @@ pub enum Source {
     Host(String),
     /// The page that adds a host.
     AddHost,
+    /// What is searched ([`SCOPE`]).
+    Scope,
 }
 
 fn log_ok(log: &str) -> bool {
@@ -333,6 +403,9 @@ impl Source {
         }
         if id == ADD_HOST {
             return Some(Self::AddHost);
+        }
+        if id == SCOPE {
+            return Some(Self::Scope);
         }
         let mut it = id.split('|');
         let log = it.next()?;
@@ -364,6 +437,7 @@ impl Source {
             Self::Pane { log, run, pane } => format!("{log}|{run}|{pane}"),
             Self::Host(a) => format!("host:{a}"),
             Self::AddHost => ADD_HOST.to_owned(),
+            Self::Scope => SCOPE.to_owned(),
         }
     }
 }
@@ -446,6 +520,584 @@ pub fn where_of(r: &Row) -> String {
         p.push(format!("account {u}"));
     }
     p.join(" \u{b7} ")
+}
+
+/// A command found in `log` as a hit: where it came from first ("{alias}"
+/// for a host's own log, "{alias} via ssh" for a row this terminal
+/// recorded over its ssh connection, both for a row of this computer
+/// folded into the host's own), then the row's own badges, at most four.
+pub fn row_hit(log: &str, r: &Row, folded: bool) -> Hit {
+    let mut h = query::hit(&pane_id(log, &r.run, r.pane), r);
+    h.detail = Some(where_of(r));
+    h.excerpt = r.excerpt.clone().or_else(|| {
+        r.cwd
+            .as_deref()
+            .map(|c| crate::describe::folder(c).to_owned())
+    });
+    let mut badges = Vec::new();
+    match alias_of(log) {
+        Some(a) => {
+            if folded {
+                badges.push(crate::pager::via_badge(a));
+            }
+            badges.push(log_badge(log));
+        }
+        None => {
+            if log != remote::LOCAL {
+                badges.push(log_badge(log));
+            }
+            if let Some(v) = &r.via {
+                badges.push(crate::pager::via_badge(&v.alias));
+            }
+        }
+    }
+    badges.append(&mut h.badges);
+    badges.truncate(4);
+    h.badges = badges;
+    h
+}
+
+// ------------------------------------------------- what is searched
+
+/// What the tab keeps for its searches: the two switches, the chosen
+/// marked computers, the ones left out. Made at the tab's first search
+/// with the settings' defaults; lost when the tab closes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tab {
+    /// "Search this computer" and "Search remote systems".
+    pub switches: Switches,
+    /// The marked computers chosen for the remote switch.
+    pub choice: Choice,
+    /// Marked computers left out of the searches (aliases).
+    pub left_out: BTreeSet<String>,
+}
+
+/// The `settings.get-all` pairs (none when the host gives none).
+fn setting_pairs<H: Host + ?Sized>(host: &mut H) -> Vec<(String, String)> {
+    let Ok(b) = host.call("settings.get-all", &[]) else {
+        return Vec::new();
+    };
+    let mut r = crabitty_plugin_rpc::value::Reader::new(&b);
+    if !r.result_tag().unwrap_or(false) {
+        return Vec::new();
+    }
+    crate::wit::decode_key_values(&mut r).unwrap_or_default()
+}
+
+fn shown(s: &str) -> String {
+    query::clean(s, scope::MAX_VALUE)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The remote switch is on and waits for a choice (no word chooses).
+fn waits_for_choice(words: &Words, tab: &Tab) -> bool {
+    words.sources.is_empty()
+        && words.selectors.is_empty()
+        && tab.switches.remote
+        && tab.choice == Choice::Nothing
+}
+
+/// What the first hit of a search says is searched.
+pub fn scope_title(words: &Words, tab: &Tab, scope: &Scope) -> String {
+    let here = scope.local.contains(&LocalSource::Here);
+    let service = scope.local.contains(&LocalSource::Service);
+    let local = match (here, service) {
+        (true, true) => Some("this computer".to_owned()),
+        (true, false) => Some("this window's log".to_owned()),
+        (false, true) => Some("the session daemon's log".to_owned()),
+        (false, false) => None,
+    };
+    let place = if !words.sources.is_empty() {
+        None
+    } else if words.selectors.len() == 1 {
+        Some(match &words.selectors[0] {
+            Selector::Group(g) => format!("in {}", shown(g)),
+            Selector::Tag(t) => format!("tagged {}", shown(t)),
+            Selector::Env(e) => format!("in the environment {}", shown(e)),
+        })
+    } else if words.selectors.is_empty() {
+        match &tab.choice {
+            Choice::Group(g) => Some(format!("in {}", shown(g))),
+            Choice::Tag(t) => Some(format!("tagged {}", shown(t))),
+            Choice::Nothing | Choice::Hosts(_) => None,
+        }
+    } else {
+        None
+    };
+    let noun = if words
+        .sources
+        .iter()
+        .any(|s| matches!(s, SourceWord::Host(_)))
+    {
+        ("computer", "computers")
+    } else {
+        ("marked computer", "marked computers")
+    };
+    let n = scope.remote.len();
+    let count = || plural(n as u64, noun.0, noun.1);
+    let remote = match (n, place) {
+        (0, _) => None,
+        (_, Some(p)) => Some(format!("{} {p}", count())),
+        (1, None) => Some(query::clean(&scope.remote[0], remote::MAX_ALIAS)),
+        (_, None) => Some(count()),
+    };
+    let waiting = waits_for_choice(words, tab);
+    match (local, remote) {
+        (Some(l), Some(r)) => format!("Searching {l} and {r}."),
+        (Some(l), None) if waiting => format!("Searching {l}. {NO_CHOICE_YET}"),
+        (Some(l), None) => format!("Searching {l}."),
+        (None, Some(r)) => format!("Searching {r} only."),
+        (None, None) if waiting => NOTHING_NO_CHOICE.to_owned(),
+        (None, None) => NOTHING_SEARCHED.to_owned(),
+    }
+}
+
+/// The first hit of a search: what is searched, "Press Enter to change
+/// what is searched.", then the summary of the remote computers (when the
+/// search reads some).
+pub fn scope_hit(words: &Words, tab: &Tab, scope: &Scope, summary: Option<&str>) -> Hit {
+    Hit {
+        source: SCOPE.to_owned(),
+        block: None,
+        title: scope_title(words, tab, scope),
+        detail: Some(match summary {
+            Some(s) => format!("{SCOPE_DETAIL} {s}"),
+            None => SCOPE_DETAIL.to_owned(),
+        }),
+        excerpt: None,
+        badges: Vec::new(),
+        tone: if waits_for_choice(words, tab) {
+            Tone::Warning
+        } else {
+            Tone::Normal
+        },
+        at: None,
+    }
+}
+
+/// How a marked computer stands for the tab's search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostState {
+    /// Read by the search, and how it stands.
+    In(Reach),
+    /// Left out (`skip:` or the tab).
+    LeftOut,
+    /// Marked, but not chosen for this search.
+    NotChosen,
+}
+
+/// A computer's state in words (the part after the name of its line).
+pub fn state_text(state: &HostState) -> String {
+    match state {
+        HostState::In(Reach::Ready(n)) => plural(*n as u64, "result", "results"),
+        HostState::In(Reach::Waiting) => "Waiting\u{2026}".to_owned(),
+        HostState::In(Reach::Connecting) => "Connecting\u{2026}".to_owned(),
+        HostState::In(Reach::KeyChanged(n, s)) => {
+            format!("{}. {s}", plural(*n as u64, "result", "results"))
+        }
+        HostState::In(Reach::Failed(_, s)) => s.clone(),
+        HostState::LeftOut => "left out".to_owned(),
+        HostState::NotChosen => "not in this search".to_owned(),
+    }
+}
+
+/// A computer's line on the page [`SCOPE`]: `[x] web1 · acme · prod: 12
+/// results`, `[ ] db1 · acme: left out`, `web3 · acme: Offline: …` (no box
+/// when it could not be read).
+pub fn host_line(alias: &str, group: Option<&str>, env: Option<&str>, state: &HostState) -> String {
+    let mut name = vec![query::clean(alias, remote::MAX_ALIAS)];
+    for x in [group, env].into_iter().flatten() {
+        name.push(shown(x));
+    }
+    let name = name.join(" \u{b7} ");
+    let what = state_text(state);
+    match state {
+        HostState::In(Reach::Failed(..)) => format!("{name}: {what}"),
+        HostState::In(_) => format!("[x] {name}: {what}"),
+        HostState::LeftOut | HostState::NotChosen => format!("[ ] {name}: {what}"),
+    }
+}
+
+/// The details of a computer's line: its state and facts; "Leave out of
+/// this search" or "Include in this search", "Search only this computer",
+/// "Try again" when it could not be read, "Sign in to {host}…" when it
+/// needs sign-in (on Windows, `windows`, the sentence that only a key
+/// works there in its place), "Accept the new audit key" when its key
+/// changed.
+pub fn host_details(
+    alias: &str,
+    host: Option<&DirHost>,
+    state: &HostState,
+    windows: bool,
+) -> BlockDetails {
+    let name = query::clean(alias, remote::MAX_ALIAS);
+    let text = FieldValue::Text;
+    let mut fields = vec![("State".to_owned(), text(state_text(state)))];
+    if let Some(h) = host {
+        if let Some(g) = &h.group {
+            fields.push(("Group".to_owned(), text(shown(g))));
+        }
+        if let Some(e) = &h.env {
+            fields.push(("Environment".to_owned(), text(shown(e))));
+        }
+        if !h.tags.is_empty() {
+            let tags: Vec<String> = h.tags.iter().map(|t| shown(t)).collect();
+            fields.push(("Tags".to_owned(), text(tags.join(", "))));
+        }
+    }
+    let mut actions = Vec::new();
+    match state {
+        HostState::In(_) => actions.push((
+            action::LEAVE.to_owned(),
+            "Leave out of this search".to_owned(),
+        )),
+        HostState::LeftOut | HostState::NotChosen => actions.push((
+            action::INCLUDE.to_owned(),
+            "Include in this search".to_owned(),
+        )),
+    }
+    actions.push((
+        action::ONLY.to_owned(),
+        "Search only this computer".to_owned(),
+    ));
+    if let HostState::In(Reach::Failed(kind, _)) = state {
+        actions.push((action::RETRY.to_owned(), "Try again".to_owned()));
+        if matches!(kind, ReachKind::NeedsSignIn | ReachKind::HostKeyUnknown) {
+            if windows {
+                fields.push((
+                    "Sign in".to_owned(),
+                    text(remote::WINDOWS_KEY_ONLY.to_owned()),
+                ));
+            } else {
+                actions.push((
+                    action::SIGN_IN.to_owned(),
+                    format!("Sign in to {name}\u{2026}"),
+                ));
+            }
+        }
+    }
+    if matches!(state, HostState::In(Reach::KeyChanged(..))) {
+        actions.push((
+            action::ACCEPT.to_owned(),
+            "Accept the new audit key".to_owned(),
+        ));
+    }
+    BlockDetails {
+        title: name,
+        fields,
+        actions,
+    }
+}
+
+/// What the page [`SCOPE`] shows: the words of the tab's last search, the
+/// tab, the scope they resolve to, how each remote computer of it stands,
+/// and the SSH Manager's host list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopeView {
+    /// The scope words of the last search.
+    pub words: Words,
+    /// The tab's state.
+    pub tab: Tab,
+    /// What the last search reads.
+    pub scope: Scope,
+    /// How each remote computer of it stands.
+    pub reach: Vec<(String, Reach)>,
+    /// The host list.
+    pub dir: Directory,
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+fn line_block(id: String, command: String, badges: Vec<String>, tone: Tone) -> Block {
+    Block {
+        id,
+        command,
+        detail: None,
+        badges,
+        tone,
+        started: None,
+        ended: None,
+        exit: None,
+        body: Body::Lines(Vec::new()),
+    }
+}
+
+impl ScopeView {
+    /// The groups (then the tags) of marked computers, in the list's
+    /// order, each with how many marked computers it has.
+    fn counts(&self, tags: bool) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for h in self.dir.marked() {
+            let names: Vec<&String> = if tags {
+                h.tags.iter().collect()
+            } else {
+                h.group.iter().collect()
+            };
+            for n in names {
+                match out.iter_mut().find(|(x, _)| same(x, n)) {
+                    Some((_, c)) => *c += 1,
+                    None => out.push((n.clone(), 1)),
+                }
+            }
+        }
+        out
+    }
+
+    /// The computers listed: every marked one, then the others the search
+    /// reads (named by `on:<alias>`).
+    fn hosts(&self) -> Vec<(String, Option<&DirHost>)> {
+        let mut v: Vec<(String, Option<&DirHost>)> = self
+            .dir
+            .marked()
+            .take(MAX_LISTED_HOSTS)
+            .map(|h| (h.alias.clone(), Some(h)))
+            .collect();
+        for a in &self.scope.remote {
+            if v.len() < MAX_LISTED_HOSTS && !v.iter().any(|(x, _)| same(x, a)) {
+                v.push((a.clone(), self.dir.get(a)));
+            }
+        }
+        v
+    }
+
+    /// How computer `alias` stands for this search.
+    pub fn state_of(&self, alias: &str) -> HostState {
+        if self.scope.remote.iter().any(|a| same(a, alias)) {
+            let r = self
+                .reach
+                .iter()
+                .find(|(a, _)| same(a, alias))
+                .map_or(Reach::Waiting, |(_, r)| r.clone());
+            return HostState::In(r);
+        }
+        let out = self.scope.left_out.iter().any(|a| same(a, alias))
+            || self.tab.left_out.iter().any(|a| same(a, alias))
+            || self.words.skip.iter().any(|a| same(a, alias));
+        if out {
+            HostState::LeftOut
+        } else {
+            HostState::NotChosen
+        }
+    }
+
+    /// "group acme", "tag x", "3 chosen", "none chosen".
+    fn choice_words(&self) -> String {
+        match &self.tab.choice {
+            Choice::Nothing => "none chosen".to_owned(),
+            Choice::Group(g) => format!("group {}", shown(g)),
+            Choice::Tag(t) => format!("tag {}", shown(t)),
+            Choice::Hosts(s) => format!("{} chosen", s.len()),
+        }
+    }
+
+    /// The page's lines, in order: the two switches, the choice, a
+    /// sentence about the host list when it needs one, one line per group
+    /// and per tag with marked computers, one per computer.
+    pub fn blocks(&self) -> Vec<Block> {
+        let accent = |on: bool| if on { Tone::Accent } else { Tone::Normal };
+        let sw = self.tab.switches;
+        let mut v = vec![
+            line_block(
+                line::LOCAL.to_owned(),
+                format!("Search this computer: {}", on_off(sw.local)),
+                Vec::new(),
+                accent(sw.local),
+            ),
+            line_block(
+                line::REMOTE.to_owned(),
+                format!("Search remote systems: {}", on_off(sw.remote)),
+                Vec::new(),
+                accent(sw.remote),
+            ),
+            line_block(
+                line::CHOICE.to_owned(),
+                format!("Marked computers to search: {}", self.choice_words()),
+                Vec::new(),
+                Tone::Normal,
+            ),
+        ];
+        if let Some(n) = &self.dir.note {
+            v.push(line_block(
+                line::NOTE.to_owned(),
+                n.clone(),
+                Vec::new(),
+                Tone::Warning,
+            ));
+        } else if self.dir.marked().next().is_none() {
+            v.push(line_block(
+                line::NOTE.to_owned(),
+                scope::NOTE_NO_MARKED.to_owned(),
+                Vec::new(),
+                Tone::Normal,
+            ));
+        }
+        for (tags, prefix, badge) in [(false, line::GROUP, "group"), (true, line::TAG, "tag")] {
+            for (name, n) in self.counts(tags) {
+                let chosen = match &self.tab.choice {
+                    Choice::Group(g) => !tags && same(g, &name),
+                    Choice::Tag(t) => tags && same(t, &name),
+                    _ => false,
+                };
+                v.push(line_block(
+                    format!("{prefix}{name}"),
+                    format!(
+                        "{}: {}",
+                        shown(&name),
+                        plural(n as u64, "marked computer", "marked computers")
+                    ),
+                    vec![badge.to_owned()],
+                    accent(chosen),
+                ));
+            }
+        }
+        for (alias, h) in self.hosts() {
+            let id = format!("{}{alias}", line::HOST);
+            if id.len() > MAX_ID {
+                continue;
+            }
+            let state = self.state_of(&alias);
+            let tone = match &state {
+                HostState::In(Reach::Failed(
+                    ReachKind::NeedsSignIn | ReachKind::HostKeyUnknown,
+                    _,
+                ))
+                | HostState::In(Reach::KeyChanged(..)) => Tone::Warning,
+                HostState::In(Reach::Failed(..)) => Tone::Error,
+                _ => Tone::Normal,
+            };
+            v.push(line_block(
+                id,
+                host_line(
+                    &alias,
+                    h.and_then(|h| h.group.as_deref()),
+                    h.and_then(|h| h.env.as_deref()),
+                    &state,
+                ),
+                Vec::new(),
+                tone,
+            ));
+        }
+        v
+    }
+
+    /// The page: a part of [`ScopeView::blocks`] by `anchor` and
+    /// `direction` (with no anchor, from the first line).
+    pub fn page(&self, anchor: Option<&str>, direction: Direction, max: usize) -> Page {
+        let all = self.blocks();
+        let n = all.len();
+        let max = max.max(1);
+        let at = anchor.and_then(|a| all.iter().position(|b| b.id == a));
+        let (start, end) = match (at, direction) {
+            (None, _) => (0, n.min(max)),
+            (Some(i), Direction::Older) => (i.saturating_sub(max), i),
+            (Some(i), Direction::Newer) => ((i + 1).min(n), (i + 1 + max).min(n)),
+            (Some(i), Direction::Around) => {
+                let s = i.saturating_sub(max / 2);
+                (s, (s + max).min(n))
+            }
+        };
+        Page {
+            title: SCOPE_PAGE_TITLE.to_owned(),
+            blocks: all[start..end].to_vec(),
+            older: start > 0,
+            newer: end < n,
+            note: Some(PRESS_ENTER.to_owned()),
+            pending: false,
+        }
+    }
+
+    /// The details of a line (`windows`: the system only lets a key sign
+    /// in).
+    pub fn details(&self, block: &str, windows: bool) -> Result<BlockDetails, String> {
+        let text = |s: &str| FieldValue::Text(s.to_owned());
+        let switch = |title: &str, on: bool| BlockDetails {
+            title: title.to_owned(),
+            fields: vec![("Now".to_owned(), text(on_off(on)))],
+            actions: vec![if on {
+                (action::OFF.to_owned(), "Turn off".to_owned())
+            } else {
+                (action::ON.to_owned(), "Turn on".to_owned())
+            }],
+        };
+        match block {
+            line::LOCAL => return Ok(switch("Search this computer", self.tab.switches.local)),
+            line::REMOTE => return Ok(switch("Search remote systems", self.tab.switches.remote)),
+            line::CHOICE => {
+                return Ok(BlockDetails {
+                    title: "Marked computers to search".to_owned(),
+                    fields: vec![
+                        ("Now".to_owned(), FieldValue::Text(self.choice_words())),
+                        ("How to choose".to_owned(), text(HOW_TO_CHOOSE)),
+                    ],
+                    actions: Vec::new(),
+                });
+            }
+            line::NOTE => {
+                let n = self
+                    .dir
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| scope::NOTE_NO_MARKED.to_owned());
+                return Ok(BlockDetails {
+                    title: "Marked computers".to_owned(),
+                    fields: vec![("Note".to_owned(), FieldValue::Text(n))],
+                    actions: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+        for (prefix, tags) in [(line::GROUP, false), (line::TAG, true)] {
+            let Some(name) = block.strip_prefix(prefix) else {
+                continue;
+            };
+            let members: Vec<String> = self
+                .dir
+                .marked()
+                .filter(|h| {
+                    if tags {
+                        h.tags.iter().any(|t| same(t, name))
+                    } else {
+                        h.group.as_deref().is_some_and(|g| same(g, name))
+                    }
+                })
+                .map(|h| query::clean(&h.alias, remote::MAX_ALIAS))
+                .collect();
+            if members.is_empty() {
+                return Err(if tags {
+                    scope::note_no_tag(name)
+                } else {
+                    scope::note_no_group(name)
+                });
+            }
+            return Ok(BlockDetails {
+                title: shown(name),
+                fields: vec![(
+                    "Marked computers".to_owned(),
+                    FieldValue::Text(members.join(", ")),
+                )],
+                actions: vec![(
+                    action::SEARCH_THESE.to_owned(),
+                    "Search these computers".to_owned(),
+                )],
+            });
+        }
+        if let Some(alias) = block.strip_prefix(line::HOST)
+            && remote::alias_ok(alias)
+        {
+            return Ok(host_details(
+                alias,
+                self.dir.get(alias),
+                &self.state_of(alias),
+                windows,
+            ));
+        }
+        Err(BAD_SOURCE.to_owned())
+    }
 }
 
 // ------------------------------------------------------------------ bodies
@@ -626,6 +1278,16 @@ pub struct History {
     order: VecDeque<Key>,
     wanted: Wanted,
     last_forget: Option<std::time::Instant>,
+    /// What the tab keeps for its searches (made at its first search).
+    tab: Option<Tab>,
+    /// The tab's last search with words: its line, as read, and its page
+    /// size (the page [`SCOPE`] asks the same again).
+    last_line: String,
+    last: Query,
+    last_max: usize,
+    /// Hits of a host's own row with a row of this computer folded in:
+    /// (source, block).
+    folded: BTreeSet<(String, String)>,
 }
 
 impl History {
@@ -635,12 +1297,79 @@ impl History {
         self.open = true;
     }
 
-    /// The view closed: what was fetched goes.
+    /// The view closed: what was fetched goes, and so does what the tab
+    /// kept (its switches, its choice, the computers left out).
     pub fn closed(&mut self) {
         self.open = false;
         self.kept.clear();
         self.order.clear();
         self.wanted = Wanted::default();
+        self.tab = None;
+        self.last_line.clear();
+        self.last = Query::default();
+        self.last_max = 0;
+        self.folded.clear();
+    }
+
+    /// What the tab keeps, when it made it already.
+    pub fn tab(&self) -> Option<&Tab> {
+        self.tab.as_ref()
+    }
+
+    /// What the tab keeps, made now with the settings' defaults when this
+    /// is its first need (`settings.get-all`: `history_search_local`,
+    /// `history_search_remote`).
+    pub fn tab_mut<H: Host + ?Sized>(&mut self, host: &mut H) -> &mut Tab {
+        if self.tab.is_none() {
+            let pairs = setting_pairs(host);
+            self.tab = Some(Tab {
+                switches: Switches::from_pairs(&pairs),
+                ..Tab::default()
+            });
+        }
+        self.tab.get_or_insert_with(Tab::default)
+    }
+
+    /// The scope of `words` for the tab, with the host list read again when
+    /// due.
+    fn resolve<H: Host + ?Sized>(
+        &mut self,
+        api: &mut QueryApi,
+        host: &mut H,
+        words: &Words,
+    ) -> Scope {
+        api.refresh_directory(host);
+        let tab = self.tab_mut(host).clone();
+        let learned = api.learned_names();
+        scope::resolve(
+            words,
+            tab.switches,
+            &tab.choice,
+            api.directory(),
+            &learned,
+            &tab.left_out,
+        )
+    }
+
+    /// What the page [`SCOPE`] shows, from the tab's last search (asked
+    /// again: its answers are kept, so this reads how each computer stands
+    /// now).
+    pub fn scope_view<H: Host + ?Sized>(&mut self, api: &mut QueryApi, host: &mut H) -> ScopeView {
+        let q = self.last.clone();
+        let scope = self.resolve(api, host, &q.words);
+        let reach = if q.is_empty() {
+            Vec::new()
+        } else {
+            api.search_scope(host, &scope, &q.filter, None, self.last_max.max(1))
+                .reach
+        };
+        ScopeView {
+            words: q.words,
+            tab: self.tab.clone().unwrap_or_default(),
+            scope,
+            reach,
+            dir: api.directory().clone(),
+        }
     }
 
     /// Answers of other logs are dropped at a new question when the last
@@ -781,56 +1510,40 @@ impl History {
         if q.is_empty() {
             return self.panes(api, host, next, max);
         }
-        let listed = Self::listed(api);
-        let mut notes = Vec::new();
-        let sources: Vec<String> = if q.on.is_empty() {
-            listed.iter().map(|s| s.id.clone()).collect()
+        // The first page starts with the line that says what is searched.
+        let first = next.is_none();
+        let rows_max = if first {
+            max.saturating_sub(1).max(1)
         } else {
-            let mut v = Vec::new();
-            for o in &q.on {
-                let found = match o {
-                    On::Here => Some(remote::LOCAL.to_owned()),
-                    On::Service => listed
-                        .iter()
-                        .any(|s| s.id == remote::SERVICE)
-                        .then(|| remote::SERVICE.to_owned()),
-                    On::Host(a) => listed
-                        .iter()
-                        .find(|s| alias_of(&s.id).is_some_and(|x| x.eq_ignore_ascii_case(a)))
-                        .map(|s| s.id.clone()),
-                };
-                match found {
-                    Some(id) if !v.contains(&id) => v.push(id),
-                    Some(_) => {}
-                    None => notes.push(format!(
-                        "No computer called {} is listed.",
-                        query::clean_chars(
-                            match o {
-                                On::Host(a) => a,
-                                On::Here => "here",
-                                On::Service => "service",
-                            },
-                            64
-                        )
-                    )),
-                }
-            }
-            v
+            max
         };
-        if sources.is_empty() {
-            return (
-                Ok(Hits {
-                    hits: Vec::new(),
-                    next: None,
-                    note: (!notes.is_empty()).then(|| notes.join(" ")),
-                    pending: false,
-                }),
-                Waits::default(),
-            );
+        if first {
+            self.last_line = query.chars().take(MAX_QUERY).collect();
+            self.last = q.clone();
+            self.last_max = rows_max;
         }
-        let page = api.search(host, &sources, &q.filter, next, max);
+        let scope = self.resolve(api, host, &q.words);
+        let page = api.search_scope(host, &scope, &q.filter, next, rows_max);
+        let listed = api.sources();
+        let mut notes = scope.notes.clone();
+        for w in &q.words.sources {
+            if let SourceWord::Host(a) = w
+                && remote::alias_ok(a)
+                && !api
+                    .directory()
+                    .marked()
+                    .any(|h| h.alias.eq_ignore_ascii_case(a))
+            {
+                notes.push(note_one_search(a));
+            }
+        }
+        if let Some(n) = &page.note {
+            notes.push(n.clone());
+        }
         let mut waits = Waits::default();
         for (id, st) in &page.parts {
+            // A remote computer's state is on the first line and its page.
+            let of_this_computer = alias_of(id).is_none();
             let title = listed
                 .iter()
                 .find(|s| s.id == *id)
@@ -842,32 +1555,30 @@ impl History {
                     } else {
                         waits.other = true;
                     }
-                    notes.push(format!("{title}: still loading."));
+                    if of_this_computer {
+                        notes.push(format!("{title}: still loading."));
+                    }
                 }
-                PartState::Failed(s) => notes.push(s.clone()),
-                PartState::Done => {}
+                PartState::Failed(s) if of_this_computer => notes.push(s.clone()),
+                PartState::Failed(_) | PartState::Done => {}
             }
         }
-        if let Some(n) = &page.note {
-            notes.push(n.clone());
+        let mut hits = Vec::with_capacity(page.rows.len() + 1);
+        if first {
+            let tab = self.tab.clone().unwrap_or_default();
+            hits.push(scope_hit(&q.words, &tab, &scope, page.summary.as_deref()));
         }
-        let hits = page
-            .rows
-            .iter()
-            .map(|(log, r)| {
-                let mut h = query::hit(&pane_id(log, &r.run, r.pane), r);
-                h.detail = Some(where_of(r));
-                h.excerpt = r.excerpt.clone().or_else(|| {
-                    r.cwd
-                        .as_deref()
-                        .map(|c| crate::describe::folder(c).to_owned())
-                });
-                if log != remote::LOCAL && h.badges.len() < 4 {
-                    h.badges.push(log_badge(log));
+        for (i, (log, r)) in page.rows.iter().enumerate() {
+            let folded = page.folded.iter().any(|f| f.row == i);
+            let h = row_hit(log, r, folded);
+            if folded {
+                if self.folded.len() >= MAX_FOLDED {
+                    self.folded.clear();
                 }
-                h
-            })
-            .collect();
+                self.folded.insert((h.source.clone(), r.id.clone()));
+            }
+            hits.push(h);
+        }
         (
             Ok(Hits {
                 hits,
@@ -1056,6 +1767,11 @@ impl History {
             Source::Pane { log, run, pane } => (log, run, pane),
             Source::Host(alias) => return (Ok(host_page(api, &alias)), Waits::default()),
             Source::AddHost => return (Ok(add_host_page()), Waits::default()),
+            Source::Scope => {
+                let view = self.scope_view(api, host);
+                let max = (max as usize).clamp(1, query::MAX_AROUND);
+                return (Ok(view.page(anchor, direction, max)), Waits::default());
+            }
         };
         if anchor.is_none() || direction == Direction::Around {
             self.refresh_others(api);
@@ -1260,6 +1976,10 @@ impl History {
                     Waits::default(),
                 );
             }
+            Source::Scope => {
+                let view = self.scope_view(api, host);
+                return (view.details(block, cfg!(windows)), Waits::default());
+            }
         };
         let dv = match api.details(host, &log, block) {
             Got::Loading => {
@@ -1284,6 +2004,12 @@ impl History {
             if label == "Record" {
                 *v = FieldValue::Text(format!("number {} in its log. {}", dv.seq, dv.verdict_text));
             }
+        }
+        if self.folded.contains(&(source.to_owned(), block.to_owned())) {
+            fields.push((
+                "Note".to_owned(),
+                FieldValue::Text(remote::NOTE_ALSO_HERE.to_owned()),
+            ));
         }
         let r = &dv.row;
         let mut actions = vec![(
@@ -1341,6 +2067,7 @@ impl History {
             Source::Host(a) if act == action::REMOVE => Ok(Act::Remove(a)),
             Source::Host(a) if act == action::ACCEPT => Ok(Act::Accept(a)),
             Source::AddHost | Source::Host(_) => Err(unknown()),
+            Source::Scope => self.scope_action(api, host, block, act),
             Source::Pane { log, .. } => {
                 if act == action::PANE {
                     return Ok(Act::Open(ViewStart::Timeline(
@@ -1373,6 +2100,127 @@ impl History {
             }
         }
     }
+
+    /// An action of a line of the page [`SCOPE`]: the tab changes (or a
+    /// computer is contacted again, signed in to, its key accepted), then
+    /// the tab's last search opens again.
+    fn scope_action<H: Host + ?Sized>(
+        &mut self,
+        api: &mut QueryApi,
+        host: &mut H,
+        block: &str,
+        act: &str,
+    ) -> Result<Act, String> {
+        let unknown = || "This action is not known.".to_owned();
+        let again = Act::Open(ViewStart::Search(self.last_line.clone()));
+        if block == line::LOCAL || block == line::REMOTE {
+            let on = match act {
+                action::ON => true,
+                action::OFF => false,
+                _ => return Err(unknown()),
+            };
+            let sw = &mut self.tab_mut(host).switches;
+            if block == line::LOCAL {
+                sw.local = on;
+            } else {
+                sw.remote = on;
+            }
+            return Ok(again);
+        }
+        for (prefix, tags) in [(line::GROUP, false), (line::TAG, true)] {
+            let Some(name) = block.strip_prefix(prefix) else {
+                continue;
+            };
+            if act != action::SEARCH_THESE {
+                return Err(unknown());
+            }
+            api.refresh_directory(host);
+            // The name as the list spells it, when a marked computer has it.
+            let found = api.directory().marked().find_map(|h| {
+                if tags {
+                    h.tags.iter().find(|t| same(t, name)).cloned()
+                } else {
+                    h.group.clone().filter(|g| same(g, name))
+                }
+            });
+            let Some(found) = found else {
+                return Err(if tags {
+                    scope::note_no_tag(name)
+                } else {
+                    scope::note_no_group(name)
+                });
+            };
+            let tab = self.tab_mut(host);
+            tab.choice = if tags {
+                Choice::Tag(found)
+            } else {
+                Choice::Group(found)
+            };
+            tab.switches.remote = true;
+            tab.left_out.clear();
+            return Ok(again);
+        }
+        let Some(alias) = block
+            .strip_prefix(line::HOST)
+            .filter(|a| remote::alias_ok(a))
+        else {
+            return Err(BAD_SOURCE.to_owned());
+        };
+        match act {
+            action::INCLUDE => {
+                let tab = self.tab_mut(host);
+                tab.left_out.retain(|a| !same(a, alias));
+                tab.switches.remote = true;
+                let words = self.last.words.clone();
+                let now = self.resolve(api, host, &words);
+                let marked = api
+                    .directory()
+                    .marked()
+                    .find(|h| same(&h.alias, alias))
+                    .map(|h| h.alias.clone());
+                let tab = self.tab_mut(host);
+                // A marked computer the choice does not hold: the choice
+                // becomes the computers read now and this one.
+                if let Some(m) = marked
+                    && !now.remote.iter().any(|a| same(a, &m))
+                {
+                    let mut set: BTreeSet<String> = now
+                        .remote
+                        .iter()
+                        .take(remote::MAX_SCOPE_HOSTS - 1)
+                        .cloned()
+                        .collect();
+                    set.insert(m);
+                    tab.choice = Choice::Hosts(set);
+                }
+            }
+            action::LEAVE => {
+                let tab = self.tab_mut(host);
+                if tab.left_out.len() < remote::MAX_SCOPE_HOSTS {
+                    tab.left_out.insert(alias.to_owned());
+                }
+            }
+            action::ONLY => {
+                let tab = self.tab_mut(host);
+                tab.choice = Choice::Hosts(BTreeSet::from([alias.to_owned()]));
+                tab.switches = Switches {
+                    local: false,
+                    remote: true,
+                };
+                tab.left_out.clear();
+            }
+            action::RETRY => api.try_again(alias),
+            action::SIGN_IN => {
+                if cfg!(windows) {
+                    return Err(remote::WINDOWS_KEY_ONLY.to_owned());
+                }
+                api.sign_in(host, alias)?;
+            }
+            action::ACCEPT => api.accept_key(alias)?,
+            _ => return Err(unknown()),
+        }
+        Ok(again)
+    }
 }
 
 fn key_changed(api: &QueryApi, log: &str) -> bool {
@@ -1400,7 +2248,7 @@ fn host_page(api: &QueryApi, alias: &str) -> Page {
             vec![
                 state_words(s),
                 remote::HOST_NOTE.to_owned(),
-                "Press Enter for what you can do.".to_owned(),
+                PRESS_ENTER.to_owned(),
             ],
             match s.state {
                 SourceState::Failed(_) => Tone::Error,
@@ -1512,6 +2360,7 @@ mod tests {
             "host:prox-1|00000000000000aa|0",
             "host:prox",
             "add-host",
+            "scope",
         ] {
             assert_eq!(
                 Source::parse(id).map(|s| s.id()).as_deref(),

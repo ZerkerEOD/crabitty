@@ -652,6 +652,13 @@ pub fn service_details_text(
         return "The record the session daemon sent cannot be read.".into();
     };
     let at = RowId::parse(&d.id);
+    // What this terminal knew of the connection, when the daemon's answer
+    // carries the `remote` record of this very command or slice.
+    let fact = d
+        .remote
+        .as_deref()
+        .and_then(crate::query::RemoteFact::from_line)
+        .filter(|f| names_record(&f.remote, &r));
     let text = details(&Located {
         r: &r,
         line: first.as_bytes(),
@@ -665,10 +672,22 @@ pub fn service_details_text(
         local,
         now,
         checked: Some(checked),
-        // r9: al2 fills this (the `remote` line of the daemon's answer)
-        via: None,
+        via: fact.as_ref().map(|f| &f.remote.via),
     });
     crate::query::clean_lines(&text, 256 << 10)
+}
+
+/// Whether a `remote` record labels record `r`: the same run and pane, and
+/// for a command or its `begin` the same command, for a slice's `output`
+/// the same start.
+fn names_record(x: &record::body2::Remote, r: &Record) -> bool {
+    x.run == r.str("run").unwrap_or("")
+        && Some(x.pane) == r.u64("pane")
+        && match r.kind.as_str() {
+            "command" | "begin" => x.from.is_none() && Some(x.cmd) == r.u64("cmd"),
+            "output" => x.cmd == 0 && x.from.is_some() && x.from == r.u64("from"),
+            _ => false,
+        }
 }
 
 /// The top of the check panel, in words.
@@ -2934,10 +2953,10 @@ impl Service {
         let fields = vec![Field {
             id: "alias".into(),
             label: "SSH alias".into(),
-            help: Some(
-                "The computer's name as your ssh configuration knows it, such as proxmox. What ran in sessions of the session daemon on that computer can be read."
-                    .into(),
-            ),
+            help: Some(format!(
+                "The computer's name as your ssh configuration knows it, such as proxmox. What ran in sessions of the session daemon on that computer is read for this search. {}",
+                history::NOTE_EVERY_TIME
+            )),
             kind: FieldKind::Text(false),
             value: value.to_owned(),
             error,
@@ -2964,9 +2983,11 @@ impl Service {
         match r {
             Ok(()) => {
                 let _ = host.call("ui.close-panel", &ADD_HOST_PANEL.to_owned().to_bytes());
+                // One search reads it (the alias passed the alias rule: no
+                // space or quote to escape).
                 self.open_history(
                     host,
-                    crabitty_plugin_rpc::views::ViewStart::Search(String::new()),
+                    crabitty_plugin_rpc::views::ViewStart::Search(format!("on:{alias}")),
                 );
             }
             Err(e) => {
