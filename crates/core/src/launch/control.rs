@@ -680,6 +680,10 @@ pub struct McpArgs {
     pub token: Option<String>,
     /// `-H`, `--of` or `-D`: every connection of the server goes this way.
     pub reach: Reach,
+    /// `--history-output`: the history tools give stored output.
+    pub history_output: bool,
+    /// `--history-remote`: the history tools read marked computers.
+    pub history_remote: bool,
 }
 
 /// A command of the control API.
@@ -992,10 +996,29 @@ fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
                     "mcp: standard input carries the protocol; for this computer's sessions name the token with --token-name",
                 ));
             }
+            "--history-output" => {
+                if a.history_output {
+                    return Err(usage("mcp: --history-output is given once"));
+                }
+                a.history_output = true;
+            }
+            "--history-remote" => {
+                if a.history_remote {
+                    return Err(usage("mcp: --history-remote is given once"));
+                }
+                a.history_remote = true;
+            }
             o => return Err(w.unknown(o)),
         }
     }
     a.reach = ways.reach(w.cmd)?;
+    if (a.history_output || a.history_remote)
+        && matches!(a.reach, Reach::Of(_) | Reach::Paired { .. })
+    {
+        return Err(usage(
+            "mcp: --history-output and --history-remote are for your own sessions; with --of or -D the server has no history tools",
+        ));
+    }
     token_for(
         w.cmd,
         &a.reach,
@@ -2290,8 +2313,37 @@ mod tests {
                 rights: Rights(Rights::READ_HISTORY),
                 token: Some("agent".into()),
                 reach: Reach::Own,
+                history_output: false,
+                history_remote: false,
             }))
         );
+        // The two history flags, alone, together and with -H; never with
+        // --of or -D, never twice.
+        assert_eq!(
+            cmd(&["mcp", "--history-output"]),
+            Ok(ControlCommand::Mcp(McpArgs {
+                history_output: true,
+                ..McpArgs::default()
+            }))
+        );
+        assert_eq!(
+            cmd(&["mcp", "--history-remote", "-H", "box", "--history-output"]),
+            Ok(ControlCommand::Mcp(McpArgs {
+                reach: Reach::Host("box".into()),
+                history_output: true,
+                history_remote: true,
+                ..McpArgs::default()
+            }))
+        );
+        for bad in [
+            &["mcp", "--history-output", "--of", "dana"][..],
+            &["mcp", "-D", "phone", "--history-remote"],
+            &["mcp", "--history-output", "--history-output"],
+            &["mcp", "--history-remote", "--history-remote"],
+            &["mcp", "--history-output=yes"],
+        ] {
+            assert!(cmd(bad).is_err(), "{bad:?}");
+        }
         assert_eq!(
             cmd(&["mcp", "--rights", "read,write"]),
             Ok(ControlCommand::Mcp(McpArgs {

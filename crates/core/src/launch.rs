@@ -514,7 +514,7 @@ pub fn session_usage() -> String {
          \x20      {0} watch [-t TARGET] [WHERE] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
          \x20      {0} commands [-t TARGET] [WHERE] [--after ID] [--max N] [--json] [TOKEN]\n\
          \x20      {0} token mint NAME --rights LIST [--session NAME] [--life DUR] [--print] | token ls [--json] | token revoke NAME\n\
-         \x20      {0} mcp [-t SESSION] [WHERE] [--rights LIST] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
+         \x20      {0} mcp [-t SESSION] [WHERE] [--rights LIST] [--token-name NAME] [--history-output] [--history-remote]  (an MCP server on standard input and output, started by an MCP host)\n\
          \x20      {0} stream --json -t TARGET [-t TARGET...] [--styled] [--history N] [--interval MS]\n\
          \x20      {0} features [--json]\n\
          \x20      {0} history search|show|pane|panes|hosts [OPTIONS]  ({0} history --help lists them)\n\
@@ -673,6 +673,14 @@ fn command_about(cmd: &str) -> Option<String> {
              program keeps running. Without -t, the pane this command runs in. -n names the new\n\
              session (without it the daemon picks a name). The new session's name is printed.\n\
              example: {0} detach-pane -t %12 -n logs\n"
+        }
+        "mcp" => {
+            "The history tools (history_search, history_show, history_pane) read the audit log of\n\
+             this computer, or with -H the sessions of that host; with --of or -D there are none.\n\
+             --history-output  Lets the connected tool read the output that commands printed, as\n\
+             \x20                 stored in the audit log.\n\
+             --history-remote  Lets the connected tool search the marked computers; each search\n\
+             \x20                 connects to them and leaves an access record there.\n"
         }
         "kill" => {
             "kill --all ends every session of the daemon and leaves the daemon running\n\
