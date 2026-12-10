@@ -28,7 +28,8 @@
 //!   [`validate_alias`],
 //!   [`validate_remote_command`] and the stderr classifier
 //!   ([`classify_ssh_stderr`]). A failed `ssh` surfaces as a read or write
-//!   error carrying [`TransportError::Ssh`] ([`ssh_failure`]).
+//!   error carrying [`TransportError::Ssh`] ([`ssh_failure`]);
+//!   [`ReachKind`] is the verdict in the few kinds a caller acts on.
 //! - **Bridge** ([`run_bridge`]): the session executable's `stdio`
 //!   subcommand; [`preamble`] is its fixed 64-byte header.
 //! - **Askpass** ([`askpass`]): the per-run (or per-attachment) endpoint
@@ -963,6 +964,104 @@ impl std::fmt::Display for SshFailure {
     }
 }
 
+/// Why a host did not answer, in the few kinds a caller acts on (a list
+/// shows "offline" or "needs sign-in", a search skips the host). The one
+/// place that turns an [`SshFailure`] into a kind is `From<&SshFailure>`;
+/// the kinds that do not come from `ssh` are set by whoever saw them.
+/// [`ReachKind::as_str`] and [`ReachKind::parse`] give the words a plugin
+/// receives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReachKind {
+    /// The host could not be reached: refused, timed out or a name that
+    /// did not resolve.
+    Offline,
+    /// The host wants a password or a key the agent does not hold, and a
+    /// quiet connection may not ask for either.
+    NeedsSignIn,
+    /// The host's key is not in `known_hosts` yet, and it is never
+    /// accepted without the person.
+    HostKeyUnknown,
+    /// The host's key differs from the one in `known_hosts`.
+    HostKeyChanged,
+    /// The host answered but the program the connection runs there was
+    /// not found (exit status 127).
+    NoProgram,
+    /// The host runs a version too old for what was asked.
+    TooOld,
+    /// The host runs the program but not the plugin the request is for.
+    NoPlugin,
+    /// The host's own rules refused the request (an administrator's
+    /// choice), not the network.
+    Refused,
+    /// Anything else.
+    Other,
+}
+
+impl ReachKind {
+    /// Every kind, in the order of the declaration.
+    pub const ALL: [Self; 9] = [
+        Self::Offline,
+        Self::NeedsSignIn,
+        Self::HostKeyUnknown,
+        Self::HostKeyChanged,
+        Self::NoProgram,
+        Self::TooOld,
+        Self::NoPlugin,
+        Self::Refused,
+        Self::Other,
+    ];
+
+    /// The kind's word (lower case, words joined by `-`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::NeedsSignIn => "needs-sign-in",
+            Self::HostKeyUnknown => "host-key-unknown",
+            Self::HostKeyChanged => "host-key-changed",
+            Self::NoProgram => "no-program",
+            Self::TooOld => "too-old",
+            Self::NoPlugin => "no-plugin",
+            Self::Refused => "refused",
+            Self::Other => "other",
+        }
+    }
+
+    /// The kind [`ReachKind::as_str`] wrote; `None` for any other text
+    /// (exact match: no case folding, no spaces).
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == word)
+    }
+}
+
+impl std::fmt::Display for ReachKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The classifier's verdict as a kind: refused, timed out and a name not
+/// resolved are [`ReachKind::Offline`] (a refused connection is the
+/// network's answer, not [`ReachKind::Refused`], which is a host's rule);
+/// permission denied is [`ReachKind::NeedsSignIn`]; the host key verdicts
+/// keep their own kinds; exit 127 is [`ReachKind::NoProgram`]; everything
+/// else is [`ReachKind::Other`].
+impl From<&SshFailure> for ReachKind {
+    fn from(f: &SshFailure) -> Self {
+        match f {
+            SshFailure::Refused | SshFailure::TimedOut | SshFailure::NameNotResolved => {
+                Self::Offline
+            }
+            SshFailure::PermissionDenied => Self::NeedsSignIn,
+            SshFailure::HostKeyUnknown => Self::HostKeyUnknown,
+            SshFailure::HostKeyChanged => Self::HostKeyChanged,
+            SshFailure::CommandNotFound => Self::NoProgram,
+            SshFailure::Other { .. } => Self::Other,
+        }
+    }
+}
+
 /// Classifies `ssh`'s standard error and exit status (spec 7.2, ADR 0105
 /// as amended: the rows of the SSH manager's table that matter here, with
 /// the same needles and golden texts).
@@ -1216,5 +1315,86 @@ mod unit_dir_tests {
             Path::new("/home/u/.local/share/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
         assert!(super::user_unit_installed(&env, &|p| p == unit));
         assert!(!super::user_unit_installed(&env, &|_| false));
+    }
+}
+
+#[cfg(test)]
+mod reach_kind_tests {
+    use super::{ReachKind, SshFailure};
+
+    /// Broken, this shows a verdict of `ssh` landing in the wrong kind: a
+    /// host that wants a password called offline (or the other way
+    /// round), a refused connection taken for a host's own rule, a host
+    /// key verdict hidden in "other", or a missing program not told apart.
+    #[test]
+    fn every_ssh_verdict_maps_to_the_kind_it_names() {
+        let cases = [
+            (SshFailure::Refused, ReachKind::Offline),
+            (SshFailure::TimedOut, ReachKind::Offline),
+            (SshFailure::NameNotResolved, ReachKind::Offline),
+            (SshFailure::PermissionDenied, ReachKind::NeedsSignIn),
+            (SshFailure::HostKeyUnknown, ReachKind::HostKeyUnknown),
+            (SshFailure::HostKeyChanged, ReachKind::HostKeyChanged),
+            (SshFailure::CommandNotFound, ReachKind::NoProgram),
+            (
+                SshFailure::Other {
+                    message: "kex_exchange_identification: Connection closed".into(),
+                    exit: Some(255),
+                },
+                ReachKind::Other,
+            ),
+            (
+                SshFailure::Other {
+                    message: String::new(),
+                    exit: None,
+                },
+                ReachKind::Other,
+            ),
+        ];
+        for (failure, kind) in &cases {
+            assert_eq!(ReachKind::from(failure), *kind, "{failure:?}");
+        }
+    }
+
+    /// Broken, this shows a kind whose word does not read back as itself,
+    /// two kinds sharing a word, a word other than the nine the plugin
+    /// interface names, or a stray word (another case, a space) read as a
+    /// kind.
+    #[test]
+    fn the_nine_words_read_back_and_nothing_else_does() {
+        let words: Vec<&str> = ReachKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            words,
+            [
+                "offline",
+                "needs-sign-in",
+                "host-key-unknown",
+                "host-key-changed",
+                "no-program",
+                "too-old",
+                "no-plugin",
+                "refused",
+                "other",
+            ]
+        );
+        for k in ReachKind::ALL {
+            assert_eq!(ReachKind::parse(k.as_str()), Some(k));
+            assert_eq!(k.to_string(), k.as_str());
+        }
+        for bad in [
+            "",
+            "Offline",
+            "OFFLINE",
+            " offline",
+            "offline ",
+            "needs sign-in",
+            "needs_sign_in",
+            "no-app",
+            "audit-off",
+            "offline-timeout",
+            "unknown",
+        ] {
+            assert_eq!(ReachKind::parse(bad), None, "{bad:?}");
+        }
     }
 }
