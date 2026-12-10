@@ -2771,6 +2771,14 @@ impl SessionLink for PendingLink {
         self.with(|s| s.link.as_ref().map_or(0, |l| l.features()))
     }
 
+    fn send_intent_ssh(
+        &self,
+        i: Intent,
+        remote: crabitty_session_proto::remote::RemoteSpawn,
+    ) -> Option<IntentId> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.send_intent_ssh(i, remote)))
+    }
+
     fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {
         // Nothing to ask before the connection is made.
         self.with(|s| match &s.link {

@@ -54,13 +54,16 @@ struct NoSink;
 
 impl crate::plugins::CaptureSink for NoSink {}
 
+/// The answers to the plugins' opens.
+type Opened = Arc<Mutex<Vec<(u64, Result<PaneId, PaneOpenError>)>>>;
+
 /// What the window told the plugin host.
 #[derive(Clone, Default)]
 struct Bridge {
     vias: Arc<Mutex<Vec<PaneVia>>>,
     failed: Arc<Mutex<Vec<(String, PaneId, String)>>>,
     requests: Arc<Mutex<Vec<PluginRequest>>>,
-    opened: Arc<Mutex<Vec<(u64, Result<PaneId, PaneOpenError>)>>>,
+    opened: Opened,
 }
 
 impl Bridge {

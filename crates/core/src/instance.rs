@@ -401,7 +401,7 @@ impl Instance {
             as_tab,
             activation_token: request.activation_token.clone(),
             session,
-            remote: request.remote.clone(),
+            remote: None,
         };
         Ok(match self.most_recent() {
             Some(target) if as_tab => OpenTarget::Tab(target, req),
