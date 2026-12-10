@@ -914,7 +914,7 @@ impl HostLoop {
     /// listens to `commands` for the pane and has the `capture-guest`
     /// export; what the log dropped is a `commands` loss for them.
     pub(super) fn deliver_capture(&mut self, drain: crabitty_core::events::CaptureDrain) {
-        if drain.events.is_empty() && drain.lost == 0 {
+        if drain.events.is_empty() && drain.lost == 0 && drain.flood == 0 {
             return;
         }
         let run = crabitty_core::instance::run_text(self.env.run);
@@ -941,6 +941,16 @@ impl HostLoop {
                     sh.ext.push_loss(cmd, drain.lost, rr::LossReason::QueueFull);
                 } else {
                     lock(&sh.events).add_lost(drain.lost, cmd);
+                }
+            }
+            // A flood of marks from a connected pane: the starts not
+            // followed, one gap (the host's own limit).
+            if drain.flood > 0 {
+                if sh.ext.detailed_loss() {
+                    sh.ext
+                        .push_loss(cmd, drain.flood, rr::LossReason::HostLimit);
+                } else {
+                    lock(&sh.events).add_lost(drain.flood, cmd);
                 }
             }
             // While capture is on the pump gives them, in order with the
@@ -2006,6 +2016,7 @@ mod tests {
                 CaptureEvent::End(Box::new(end)),
             ],
             lost: 0,
+            flood: 0,
         }
     }
 
