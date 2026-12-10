@@ -63,6 +63,15 @@ impl Environment {
         })
     }
 
+    /// The distribution a connection is opened in (`terminal3.open-ssh`'s
+    /// `wsl-distro`); `None` for the native environment.
+    pub fn wsl_distro(&self) -> Option<String> {
+        match self {
+            Self::Native => None,
+            Self::Wsl { distro, .. } => Some(distro.clone()),
+        }
+    }
+
     /// A short label for groups and titles.
     pub fn label(&self) -> String {
         match self {
@@ -170,6 +179,9 @@ mod tests {
             Environment::Native.connect_argv("web").unwrap(),
             ["ssh", "--", "web"]
         );
+        // The distribution goes with a connection opened by the host.
+        assert_eq!(envs[0].wsl_distro().as_deref(), Some("Ubuntu-24.04"));
+        assert_eq!(Environment::Native.wsl_distro(), None);
         assert!(Environment::Native.connect_argv("-x").is_err());
     }
 }
