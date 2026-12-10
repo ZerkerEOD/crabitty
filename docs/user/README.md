@@ -13,9 +13,9 @@ helper commands: `crab`](crab.md) describes the second.
 
 | Page | What it covers |
 |---|---|
-| [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill` (also `kill --all`), detaching, moving tabs and panes between sessions (`join`, `move-tab`, `move-pane`, `detach-pane`), the prefix keys, bringing here, copy mode, mouse; reading and typing into panes from a script (`capture`, `send`, `run`, `wait`, `watch`, `commands`, `token`) |
+| [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill` (also `kill --all`), detaching, moving tabs and panes between sessions (`join`, `move-tab`, `move-pane`, `detach-pane`), the prefix keys, bringing here, the History screen, copy mode, mouse; reading and typing into panes from a script (`capture`, `send`, `run`, `wait`, `watch`, `commands`, `token`) |
 | [Driving sessions from a program](driving-sessions.md) | For a program that starts, reads, types into and closes sessions: the commands with `--json`, every answer's keys, exit statuses, limits, and a table from the tmux commands such a program uses |
-| [AI tools over MCP](mcp.md) | `crabitty mcp`: letting an AI tool read panes and ask to type into them |
+| [AI tools over MCP](mcp.md) | `crabitty mcp`: letting an AI tool read panes, search the audit log's history and ask to type into panes |
 | [Sharing with another account](sharing.md) | Letting a co-worker's account on the same machine watch or type in your sessions, what they type, who is attached, taking access away |
 | [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), the overview and bringing a session, tab or pane here, closing a window (Detach, Close, Close all, `sessions.on_close`), detaching a pane or a tab, ending every session, right-clicks in programs that use the mouse, parking panes in the tray, persistent profiles, banners |
 | [The session daemon](daemon.md) | How it starts, starting it at login, the systemd user unit, where its files live, limits, live upgrade |
@@ -57,7 +57,17 @@ and identifier are.
 
 [The audit log's history](audit-log.md) describes the History tab: finding a command across every
 pane, a pane's commands in order with their output, a command's details, the words of the search
-line, and reading the log of your session daemon and of another computer over ssh.
+line, and reading the log of your session daemon and of another computer over ssh; what is
+recorded for a connection over ssh.
+
+[Searching what ran](history.md) describes the history search: which computers a search reads,
+the two switches and the choice of marked computers, every word of the search line, searching one
+client's computers, the command `crabitty history`, and the same search for AI tools and in the
+terminal client.
+
+[The SSH Manager](ssh-manager.md) describes marking hosts and groups for the history search, and
+command marks: what they are, what the host sees, which shells get them and when they are not
+sent.
 
 [Layout files](layouts.md) describes the format of a file that lists windows, tabs, panes and
 the programs in them, and the `layout` commands: `layout apply` opens the windows of a file,
