@@ -1460,8 +1460,20 @@ impl QueryApi {
         self.remotes.values().any(|r| r.chan == Some(chan))
     }
 
+    /// The key an answer is kept and an asked question is found by. Op 2's
+    /// body carries no names (a host never gets them), but the names decide
+    /// the rows of this computer's logs: they lead the key, or a search
+    /// narrowed to a group and the same search without it would share one
+    /// answer.
     fn key_of(source: &str, req: &Request) -> Key {
-        (source.to_owned(), proto::encode_request(0, req))
+        let mut k = Vec::new();
+        if let Request::Search { filter, .. } = req {
+            filter.hosts.encode(&mut k);
+            filter.via.encode(&mut k);
+            filter.group.encode(&mut k);
+        }
+        k.extend(proto::encode_request(0, req));
+        (source.to_owned(), k)
     }
 
     /// Asks `req` of `source` unless answered or asked already.

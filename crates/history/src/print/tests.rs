@@ -95,7 +95,12 @@ fn stored_output_never_reaches_the_terminal_as_stored() {
     assert!(coloured.contains("link"));
     assert!(!coloured.contains("evil.example"));
     assert!(!coloured.contains("stolen title"));
-    assert!(coloured.contains("\x1b[31m"), "colours stay when asked");
+    // The replay writes each change of style from a reset (`0;` first), so
+    // the red the program asked for comes back as `0;31` before its text.
+    assert!(
+        coloured.contains("\x1b[0;31mred"),
+        "colours stay when asked: {coloured:?}"
+    );
     let plain = replay_to_text(&b, false);
     assert!(!plain.contains('\x1b'), "no escape at all without colours");
     assert!(no_bidi_or_controls(&plain, false));

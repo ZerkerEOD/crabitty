@@ -546,6 +546,58 @@ fn this_computers_rows_come_first_and_the_names_go_only_to_its_daemon() {
 }
 
 #[test]
+fn a_search_narrowed_to_a_group_and_the_same_search_without_it_are_asked_apart() {
+    // Broken, the answer kept for a search narrowed to a group's names is
+    // given again to the same words without the names (or the other way
+    // round): this computer's commands on other computers go missing, or a
+    // group shows another group's hosts.
+    let (mut api, mut w, _clock, _dir) = api("scope-names-key");
+    api.set_rest_ms(0);
+    let narrowed = Scope {
+        local: vec![LocalSource::Service],
+        hosts_filter: vec!["web1".into()],
+        ..Scope::default()
+    };
+    let everything = Scope {
+        local: vec![LocalSource::Service],
+        ..Scope::default()
+    };
+    let f = Filter::text("deploy");
+    api.search_scope(&mut w, &narrowed, &f, None, 10);
+    let svc = *w.chans.keys().next().unwrap();
+    greet(&mut api, &mut w, svc, "here", &[proto::can::SEARCH_IN]);
+    let mut answered = BTreeSet::new();
+    let web1 = row("local|log2|0|1", 10, "deploy", Some("web1"), None);
+    let db9 = row("local|log2|0|2", 9, "deploy", Some("db9"), None);
+    answer_searches(
+        &mut api,
+        &mut w,
+        svc,
+        &mut answered,
+        std::slice::from_ref(&web1),
+    );
+    let page = api.search_scope(&mut w, &narrowed, &f, None, 10);
+    assert_eq!(page.rows.len(), 1, "{page:?}");
+    let asked = w.requests(svc).len();
+    // The same words over every computer: asked again, not the kept answer.
+    let page = api.search_scope(&mut w, &everything, &f, None, 10);
+    assert!(page.pending, "the narrowed answer was reused: {page:?}");
+    let reqs = w.requests(svc);
+    assert_eq!(reqs.len(), asked + 1, "{reqs:?}");
+    let Some((_, Request::SearchIn { filter, .. })) = reqs.last() else {
+        panic!("not op 11: {reqs:?}");
+    };
+    assert!(filter.hosts.is_empty(), "{filter:?}");
+    answer_searches(&mut api, &mut w, svc, &mut answered, &[web1.clone(), db9]);
+    let page = api.search_scope(&mut w, &everything, &f, None, 10);
+    assert_eq!(page.rows.len(), 2, "{page:?}");
+    // And back: the narrowed search keeps its own answer.
+    let page = api.search_scope(&mut w, &narrowed, &f, None, 10);
+    assert_eq!(page.rows.len(), 1, "{page:?}");
+    assert_eq!(page.rows[0].1.id, web1.id);
+}
+
+#[test]
 fn an_older_daemon_is_asked_plainly_and_its_rows_narrowed_here() {
     // Broken, an older daemon gets a request it cannot read, or its rows
     // of other computers stay in the page.
