@@ -69,7 +69,7 @@ impl W {
             ..Default::default()
         };
         self.log.append(&body2::begin(&b)).unwrap();
-        if i % 2 == 0 {
+        if i.is_multiple_of(2) {
             let v = body2::Via::new(
                 "web1",
                 None,
