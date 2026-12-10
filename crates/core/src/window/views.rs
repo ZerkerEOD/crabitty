@@ -137,6 +137,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The most rows [`TerminalWindow::view_facts`] gives.
+const VIEW_FACTS_ROWS: usize = 2000;
+
 /// The source of a display pane: no program. Input, resizes and replies
 /// go nowhere.
 struct ViewSource;
@@ -1501,6 +1504,48 @@ impl TerminalWindow {
     /// otherwise, or when no view tab is shown).
     pub fn view_query(&self) -> Option<&str> {
         self.views.tabs.get(self.views.active?)?.nav.query()
+    }
+
+    /// What the view tab shown holds ([`crate::views::ViewFacts`]), for
+    /// tests that drive a window from outside the core; `None` when no
+    /// view tab is shown. At most 2000 rows, the newest.
+    pub fn view_facts(&self) -> Option<crate::views::ViewFacts> {
+        let t = self.views.tabs.get(self.views.active?)?;
+        let nav = &t.nav;
+        let hits = nav.hits_shown().unwrap_or_default();
+        let selected_hit = nav
+            .selected_hit()
+            .and_then(|s| hits.iter().position(|h| std::ptr::eq(h, s)));
+        let mut rows = {
+            let p = t.state.pane.lock();
+            let g = p.grid();
+            let history = (0..g.history_len()).filter_map(|i| g.history_row(i));
+            let active = (0..p.size().rows).filter_map(|r| g.active_row(r));
+            history
+                .chain(active)
+                .map(|r| r.text().trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        if rows.len() > VIEW_FACTS_ROWS {
+            rows.drain(..rows.len() - VIEW_FACTS_ROWS);
+        }
+        Some(crate::views::ViewFacts {
+            plugin: t.plugin.clone(),
+            view: t.view.clone(),
+            breadcrumb: nav.breadcrumb(),
+            query: nav.query().map(str::to_owned),
+            hits: hits
+                .iter()
+                .map(|h| (h.source.clone(), h.block.clone(), h.title.clone()))
+                .collect(),
+            selected_hit,
+            page_title: nav.page().map(|p| p.title().to_owned()),
+            selected_block: nav.selected_block().map(str::to_owned),
+            rows,
+        })
     }
 
     // ------------------------------------------------------------ tests

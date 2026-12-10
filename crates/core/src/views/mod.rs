@@ -148,6 +148,34 @@ pub struct Hits {
     pub selected: Option<usize>,
 }
 
+/// What the view tab a window shows holds, read from the model the window
+/// draws it from and from its display pane's rows
+/// (`TerminalWindow::view_facts`). Only tests read it: the macOS shell's
+/// testing module, and the Windows shell's report, which is written only
+/// while its test variable is set. Nothing in it is new: each field is
+/// what the tab already shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewFacts {
+    /// The plugin of the view.
+    pub plugin: String,
+    /// The view's id in its plugin.
+    pub view: String,
+    /// The breadcrumb over the content ("Search › …").
+    pub breadcrumb: String,
+    /// The query, while the tab shows a search.
+    pub query: Option<String>,
+    /// The hits of the search shown: (source, block, title), in order.
+    pub hits: Vec<(String, Option<String>, String)>,
+    /// The index in [`hits`](Self::hits) of the selected hit.
+    pub selected_hit: Option<usize>,
+    /// The title of the timeline shown, while one is.
+    pub page_title: Option<String>,
+    /// The selected block of the timeline shown.
+    pub selected_block: Option<String>,
+    /// The display pane's rows, oldest first, without trailing blanks.
+    pub rows: Vec<String>,
+}
+
 /// The part of a cut output kept after the cut.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutputTail {

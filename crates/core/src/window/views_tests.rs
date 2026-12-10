@@ -1090,3 +1090,57 @@ fn an_error_is_shown_without_the_plugins_name_twice() {
     );
     t.w.shutdown();
 }
+
+#[test]
+fn view_facts_say_what_the_tab_shows_and_which_hit_and_block_are_selected() {
+    // Broken, a test that drives a window from outside the core (the macOS
+    // testing module, the Windows shell's report) would read another hit
+    // or block as selected than the one the tab marks, miss the query or
+    // the timeline's title, or read rows the pane does not show.
+    let mut t0 = T::new();
+    assert_eq!(t0.w.view_facts(), None, "no view tab is shown");
+    t0.w.shutdown();
+    let mut t = with_hits(3);
+    t.key(NamedKey::Down);
+    let f = t.w.view_facts().expect("a view tab is shown");
+    assert_eq!(f.view, "history");
+    assert_eq!(f.query.as_deref(), Some(""));
+    assert_eq!(f.breadcrumb, "Search");
+    assert_eq!(f.hits.len(), 3);
+    assert_eq!(
+        f.hits[1],
+        (
+            "s1".to_owned(),
+            Some("b2".to_owned()),
+            "command 2".to_owned()
+        )
+    );
+    assert_eq!(f.selected_hit, Some(1));
+    assert_eq!(
+        t.w.shown_view()
+            .unwrap()
+            .selected_hit()
+            .map(|h| h.title.as_str()),
+        Some("command 2")
+    );
+    assert!(
+        f.rows.iter().any(|r| r.contains("command 3")),
+        "{:?}",
+        f.rows
+    );
+    assert_eq!(f.page_title, None);
+    t.key(NamedKey::Enter);
+    let (id, _) = t.last();
+    t.answer(id, ViewAnswer::Page(Ok(page(1, 3, 2, false, false))));
+    let f = t.w.view_facts().expect("still shown");
+    assert_eq!(f.query, None);
+    assert_eq!(f.page_title.as_deref(), Some("web-01: bash"));
+    assert_eq!(f.selected_block.as_deref(), Some("b2"));
+    assert!(f.hits.is_empty() && f.selected_hit.is_none(), "{f:?}");
+    assert!(
+        f.rows.iter().any(|r| r.contains("output 3.2")),
+        "{:?}",
+        f.rows
+    );
+    t.w.shutdown();
+}
