@@ -31,7 +31,10 @@ the last change always arrives.
 A search page selects its first hit, and Enter opens the selected one. From API 1.6 a plugin
 that also exports `views2-guest` says which hit a first page selects instead
 (`selected-at-first`), so a page can start with a line about the search (what it reads, for
-example) and still select its first result; that line stays above it, one Up away.
+example) and still select its first result; that line stays above it, one Up away. A page whose
+results are still to come (they are appended when a source has loaded) may name the place after
+its last hit: the first hit is selected until a hit arrives there, and that hit is selected then
+unless the person moved the selection meanwhile.
 
 On Linux a view opens as a tab of the window the call names (or the window used last), after the
 window's own tabs, marked with a magnifier and titled with the view's `title`. Opening a view that

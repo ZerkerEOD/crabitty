@@ -139,6 +139,9 @@ struct SearchState {
     /// answered: an answer to the same query again keeps it where it is.
     /// Otherwise the page's own first selection applies.
     moved: bool,
+    /// The hit the first page named that had not come yet: selected when
+    /// it is appended, unless the person moved meanwhile.
+    wanted: Option<usize>,
     next: Option<String>,
     note: Option<String>,
     pending: bool,
@@ -155,6 +158,7 @@ impl SearchState {
             rows: Vec::new(),
             selected: None,
             moved: false,
+            wanted: None,
             next: None,
             note: None,
             pending: false,
@@ -826,6 +830,17 @@ impl ViewNav {
             if s.selected.is_none() && !s.hits.is_empty() {
                 s.selected = Some(0);
             }
+            // The hit the first page named has come (its first result,
+            // below a line about the search): Enter opens what the person
+            // looks for, not that line.
+            if let Some(w) = s.wanted
+                && w < s.hits.len()
+            {
+                s.wanted = None;
+                if !s.moved {
+                    s.selected = Some(w);
+                }
+            }
             return vec![ViewEffect::Show(Rebuild::Append(bytes)), ViewEffect::Redraw];
         }
         let same = s.shown.as_deref() == Some(query.as_str());
@@ -836,6 +851,7 @@ impl ViewNav {
         // search above its first result, reached with Up); the person's own
         // choice on an answer to the same query again stays.
         let first = h.selected.filter(|i| *i < s.hits.len()).unwrap_or(0);
+        s.wanted = h.selected.filter(|i| *i >= s.hits.len());
         if !same {
             s.moved = false;
         }

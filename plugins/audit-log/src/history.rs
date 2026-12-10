@@ -1354,8 +1354,9 @@ impl History {
 
     /// The hit to select when the first page [`History::search`] answered
     /// for `query` is shown (`views2-guest.selected-at-first`): the first
-    /// result when the page has one, below the line that says what is
-    /// searched; that line (`None`) on a page without results and on the
+    /// result, below the line that says what is searched, named also
+    /// while no result has come (the window selects the line until one
+    /// does, and for good when none does); that line (`None`) on the
     /// empty query's page. `None` too for a query whose first page was not
     /// the last one answered.
     pub fn selected_at_first(&self, query: &str) -> Option<u32> {
@@ -1643,10 +1644,11 @@ impl History {
         }
         if first {
             // Enter opens the first result; the line that says what is
-            // searched is above it, one Up away (selected itself when there
-            // is no result).
-            let at = (hits.len() > 1).then_some(1);
-            self.first_selected = Some((query.to_owned(), at));
+            // searched is above it, one Up away. Named also while no
+            // result has come (a log still loading, a computer still
+            // answering): the window selects the line until one does, and
+            // keeps it selected when none ever does.
+            self.first_selected = Some((query.to_owned(), Some(1)));
         }
         (
             Ok(Hits {

@@ -144,7 +144,9 @@ pub struct Hits {
     /// The hit selected when this page is first shown (API 1.6
     /// `views2-guest.selected-at-first`, asked for first pages only): an
     /// index into `hits`. `None`: the first hit. The hits above it stay on
-    /// the page and are reached with Up.
+    /// the page and are reached with Up. An index past the last hit names
+    /// a hit that is still to come (a page whose results are appended
+    /// when a source has loaded): the first hit is selected until then.
     pub selected: Option<usize>,
 }
 
@@ -497,8 +499,12 @@ pub fn clamp_hits(h: Hits) -> (Hits, ViewCuts) {
     let mut hits = Vec::with_capacity(total.min(limits::HITS));
     let mut examined = 0usize;
     // The selected hit keeps being the one the plugin named when hits
-    // before it are dropped; one dropped or cut itself selects none.
+    // before it are dropped; one dropped or cut itself selects none. An
+    // index past the page's last hit names a hit that has not come yet
+    // (results of a source still loading are appended later): it is kept
+    // as the place after the last hit of this page.
     let mut selected = None;
+    let to_come = h.selected.is_some_and(|i| i >= total);
     for hit in h.hits.into_iter().take(2 * limits::HITS) {
         examined += 1;
         let named = h.selected == Some(examined - 1);
@@ -541,6 +547,9 @@ pub fn clamp_hits(h: Hits) -> (Hits, ViewCuts) {
     }
     cuts.results += total - examined;
     let next = h.next.filter(|n| usable_id(n, limits::NEXT_BYTES));
+    if to_come && cuts.results == 0 {
+        selected = Some(hits.len());
+    }
     (
         Hits {
             hits,

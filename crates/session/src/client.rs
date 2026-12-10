@@ -1615,10 +1615,17 @@ mod reading {
                     ViewAnswer::Hits(r.map(|hits| {
                         let mut hits = convert::hits(hits);
                         let named = selected.and_then(|i| hits.hits.get(i as usize)).cloned();
+                        // A result that has not come yet (the place after
+                        // the page's last hit) stays named as that place.
+                        let to_come = selected.is_some_and(|i| i as usize >= hits.hits.len());
                         // A computer is read here when it is marked, or for
                         // one search with on:NAME; not added by name.
                         hits.hits.retain(|h| h.source != history::ADD_HOST);
-                        hits.selected = named.and_then(|n| hits.hits.iter().position(|h| *h == n));
+                        hits.selected = match named {
+                            Some(n) => hits.hits.iter().position(|h| *h == n),
+                            None if to_come => Some(hits.hits.len()),
+                            None => None,
+                        };
                         // Without a windows' log of this computer to read,
                         // its absence is said by the screen's own line.
                         if !windows {

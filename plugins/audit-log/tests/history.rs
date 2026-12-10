@@ -2631,13 +2631,15 @@ fn a_search_selects_its_first_result_with_the_line_about_it_one_up() {
         selected_at_first(&mut svc, &mut h, history::VIEW, "mak"),
         None
     );
-    // No results: the line is selected.
+    // No results: the page still names its first result, the place after
+    // the line, so that one that comes later (a log still loading) is
+    // selected then; the window selects the line while there is none.
     let none = search_all(&mut svc, &mut h, "no-such-command-anywhere");
     assert_eq!(none.hits.len(), 1, "{none:?}");
     assert_eq!(none.hits[0].source, history::SCOPE);
     assert_eq!(
         selected_at_first(&mut svc, &mut h, history::VIEW, "no-such-command-anywhere"),
-        None
+        Some(1)
     );
     // The empty query: the line is selected, the panes come after it.
     let empty = search_all(&mut svc, &mut h, "");

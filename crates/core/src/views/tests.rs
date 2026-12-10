@@ -1247,6 +1247,67 @@ fn results_that_come_later_are_selected_unless_the_person_moved() {
 }
 
 #[test]
+fn a_result_appended_after_a_first_page_without_one_is_selected() {
+    // Broken, a search whose first page holds only the line about the
+    // search (its log was still loading) and whose results come as the
+    // next page would keep that line selected: Enter would open the page
+    // of what is searched instead of the result the person sees. Or the
+    // selection would be taken from a person who moved meanwhile.
+    let page = |titles: &[&str]| Hits {
+        hits: titles
+            .iter()
+            .map(|t| Hit {
+                source: format!("pane-{t}"),
+                block: Some(format!("b-{t}")),
+                title: (*t).to_owned(),
+                ..Hit::default()
+            })
+            .collect(),
+        ..Hits::default()
+    };
+    let start = || {
+        let (mut nav, fx) = ViewNav::new(ViewStart::Search("make".into()), utc(), 80);
+        let (id, _, _) = asked(&fx);
+        // The page names its first result, the place after the line,
+        // though none has come.
+        let mut first = scoped(&[], Some(1));
+        first.pending = true;
+        first.next = Some("more".into());
+        let _ = nav.answer(id, ViewAnswer::Hits(Ok(first)));
+        assert_eq!(nav.selected_hit().unwrap().source, "scope");
+        nav
+    };
+    let mut nav = start();
+    let (id, req, _) = asked(&nav.scrolled(0, 20));
+    assert!(matches!(req, ViewRequest::Search { next: Some(_), .. }));
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(page(&["make", "make test"]))));
+    assert_eq!(nav.selected_hit().unwrap().title, "make");
+    // Up from it is the line, as on a page that had its results at once.
+    let _ = nav.key(ViewKey::Up);
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+
+    // A page of results that is still empty changes nothing, and the
+    // result that comes after it is selected.
+    let mut nav = start();
+    let (id, _, _) = asked(&nav.scrolled(0, 20));
+    let mut empty = page(&[]);
+    empty.next = Some("more2".into());
+    empty.pending = true;
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(empty)));
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+    let (id, _, _) = asked(&nav.scrolled(0, 20));
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(page(&["make"]))));
+    assert_eq!(nav.selected_hit().unwrap().title, "make");
+
+    // The clamp keeps the named place after the page's last hit, and
+    // only that: a page with its result has the result named.
+    assert_eq!(clamp_hits(scoped(&[], Some(1))).0.selected, Some(1));
+    assert_eq!(clamp_hits(scoped(&[], Some(7))).0.selected, Some(1));
+    assert_eq!(clamp_hits(scoped(&["a"], Some(1))).0.selected, Some(1));
+    assert_eq!(clamp_hits(scoped(&["a"], None)).0.selected, None);
+}
+
+#[test]
 fn a_selection_named_by_the_plugin_follows_its_hit_through_the_clamp() {
     // Broken, a hit dropped before the named one would move the selection
     // onto another hit, or a dropped named hit would select its neighbour.
