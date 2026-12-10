@@ -1921,9 +1921,10 @@ impl Recorder {
         }
         let detail = match reason {
             GapReason::QueueFull => "the host dropped events: this plugin did not keep up",
-            GapReason::PluginInactive => {
-                "events happened while this plugin was disabled, unloaded or restarting"
-            }
+            GapReason::PluginInactive => concat!(
+                "events happened while this plugin was not running: still starting, ",
+                "failed to start, disabled, unloaded or restarting"
+            ),
             _ => "the host could not produce these events (a recording failed or a limit)",
         };
         self.put(&body::gap(reason.as_str(), Some(count), kinds, detail));

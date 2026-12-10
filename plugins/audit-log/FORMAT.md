@@ -292,7 +292,7 @@ The log never has silent gaps. Each of these writes a `gap` record:
 |---|---|---|
 | `events-lost` | the host reported dropped events (queue full, the plugin too slow, or commands recorded while the plugin was disabled); `kinds` names them | events lost |
 | `queue-full` | (hosts that give the reason) the host dropped events because the plugin did not keep up; `kinds` names them | events lost |
-| `plugin-inactive` | (hosts that give the reason) events happened while the plugin was disabled, unloaded or restarting; `kinds` names them | events lost |
+| `plugin-inactive` | (hosts that give the reason) events happened while the plugin was not running: disabled, unloaded or restarting, or still starting past what the host keeps for a starting plugin (at most 1024 events or 1 MiB, for at most 10 s, or 2 s while another plugin captures output), or failed to start; `kinds` names them | events lost |
 | `host-limit` | (hosts that give the reason) the host could not produce events (a recording failed, or a limit); `kinds` names them | events lost |
 | `unclean-shutdown` | at start, the last record was not a `shutdown` checkpoint: events between the last durable record and the crash may be missing | null |
 | `torn-record` | at start, the last segment ended in an incomplete or unreadable line; it was cut off | bytes removed |
