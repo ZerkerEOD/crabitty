@@ -586,6 +586,7 @@ default. Press the prefix, then a key:
 | `w` | open the session as a window (see below) |
 | `P` | the programs that control the session (see [Driving a pane from a script](#driving-a-pane-from-a-script)) |
 | `B` | bring a session, a tab or a pane of the same daemon into this session (see below) |
+| `h` | the History screen: search the audit log (see below) |
 | `:` | command palette |
 | `r` | redraw |
 | `?` | key help |
@@ -663,6 +664,52 @@ client that itself runs on another machine), for a session on a paired device, f
 server, inside a session window's pane, inside another terminal program or a terminal
 multiplexer, or when no Crabitty window is running. Where it is not offered, pressing it says
 that the session cannot be opened as a window from there.
+
+### The History screen
+
+The prefix and then `h` (or `history` in the palette) opens the History screen over the panes:
+the audit log's search, a pane's commands in order and a command's details, as in a window's
+History tab (see [Searching what ran](history.md)). The prefix and then `h` again, or `q` on an
+empty search line, closes it.
+
+A line at its top names the logs it reads: "Sessions on" the computer whose session daemon you are
+attached to, "Windows on this computer" when the client runs on that same computer as the
+daemon's account, and "Marked computers" with how many the SSH Manager of the computer the client
+runs on has marked. When the client runs elsewhere, the windows' log is not read and the screen
+says "Windows' history is kept by each computer's terminal window and is not reachable from here."
+
+| Keys | Effect |
+|---|---|
+| typing | edits the search line |
+| `Enter` | opens the result, the line or the details under the cursor |
+| digits | run the action with that number in a command's details |
+| `Esc`, `Alt+Left`, `Backspace` on an empty search line | go back |
+| arrows, `PgUp` / `PgDn`, `Home` / `End` | move |
+| `Alt+r` | turns **Search remote systems** on or off |
+| `Alt+l` | turns **Search this computer** on or off |
+| `/` | in a pane's commands, searches their text |
+
+The status line shows the two switches ("[x] This computer  [ ] Marked computers"); a click on
+one turns it. The wheel scrolls, a click selects and a double click opens. The prefix keys still
+work while the screen is open, and copy mode (the prefix, then `[`) copies from it; keys you bound
+in `[keybinds]` without the prefix are not passed to it. Stored output is shown as text and colours
+only: nothing a log holds can change your terminal.
+
+The screen opens only for the owner of the audit log. On another account's session, a read-only
+attachment, a paired device or a tmux session it says "The audit log can only be read by its
+owner." It cannot do everything the window's tab does:
+
+- It never asks for a password. A computer that needs sign-in says "Connect to web1 once in a
+  window or with ssh, then try again here."
+- It cannot accept a computer's changed audit key: "Its audit key changed: accept the new key in
+  the History tab of a window."
+- It cannot add a computer by name: "Computers are read here when they are marked in the SSH
+  Manager, or for one search with on:NAME."
+- Its two switches start as this computer on and remote systems off each time: it does not read
+  the audit log's settings **Search this computer by default** and **Search remote systems by
+  default**.
+- Its first result line uses the tab's own words, so it may say "this computer" for the sessions
+  of the computer you are attached to over ssh.
 
 ## Copy mode
 
