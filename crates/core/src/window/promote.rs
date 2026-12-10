@@ -690,6 +690,8 @@ pub(super) mod transfer {
         handle: HandoverHandle,
         facts: PaneFacts,
         start: PaneStart,
+        /// A command mark had come on its connection, if it is one.
+        marked: bool,
     }
 
     struct Job {
@@ -896,6 +898,7 @@ pub(super) mod transfer {
                     state: &state,
                     params: &params,
                     seq,
+                    marked: p.marked,
                 })?;
                 // `quiet` ends here: its copies of the descriptors close.
             }
@@ -1226,6 +1229,7 @@ pub(super) mod transfer {
                     id,
                     handle,
                     facts: blank_facts(st.profile.clone(), &st.program, st.integrated),
+                    marked: st.ssh.as_ref().is_some_and(|v| v.mark_seen),
                     start: PaneStart {
                         pane: 0,
                         profile: st.profile.clone(),
@@ -1407,6 +1411,7 @@ pub(super) mod transfer {
                     id,
                     handle,
                     facts: blank_facts(st.profile.clone(), &st.program, st.integrated),
+                    marked: st.ssh.as_ref().is_some_and(|v| v.mark_seen),
                     start: PaneStart {
                         pane: 0,
                         profile: st.profile.clone(),

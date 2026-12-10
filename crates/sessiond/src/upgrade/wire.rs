@@ -225,6 +225,9 @@ pub struct PaneRemoteMsg {
     /// The facts, as a window gives them to the daemon (checked again by
     /// the receiver).
     pub remote: crabitty_session_proto::remote::RemoteSpawn,
+    /// A command mark had come on the connection (its marks mode is
+    /// `injected`); `false` when the sender does not know.
+    pub marked: bool,
 }
 
 impl Msg {
@@ -733,6 +736,7 @@ mod tests {
                 group: Some("Clients".into()),
                 source: "dev.example.ssh".into(),
             },
+            marked: true,
         }
     }
 

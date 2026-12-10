@@ -1981,6 +1981,9 @@ pub mod handover {
         pub params: &'a EngineParams,
         /// The stream position the state reflects.
         pub seq: u64,
+        /// A command mark had come on the pane's connection
+        /// (`launch.remote`): its marks mode goes with it.
+        pub marked: bool,
     }
 
     /// The daemon runs the session.

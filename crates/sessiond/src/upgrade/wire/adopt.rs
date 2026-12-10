@@ -19,7 +19,9 @@
 //! then either
 //!   window → daemon  Reserve | ReserveFree
 //!   daemon → window  Reserved | ReservedAs | Refused
-//!   window → daemon  Session, Pane × every pane of the document, End
+//!   window → daemon  Session, Pane × every pane of the document (each
+//!                    with a PaneRemote after it when it is a connection
+//!                    and the daemon offers `REMOTE_MARKS`), End
 //!   daemon → window  Bound | Failed
 //! or
 //!   window → daemon  Query
@@ -31,8 +33,8 @@ use crabitty_session_proto::layout::LayoutDoc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Frame, Hello, HostClaim, MAX_FRAME, MAX_SMALL_FRAME, PaneMsg, RecvFd, SendFd, WireError,
-    text_ok,
+    Frame, Hello, HostClaim, MAX_FRAME, MAX_SMALL_FRAME, PaneMsg, PaneRemoteMsg, RecvFd, SendFd,
+    WireError, text_ok,
 };
 use crabitty_crypto::zeroize::Zeroizing;
 
@@ -195,6 +197,11 @@ pub enum Msg {
     /// Window: one pane kept by a pane host (Windows), with a claim on the
     /// host instead of descriptors. Nothing sends it yet.
     PaneHosted(PaneMsg, HostClaim),
+    /// Window: the connection the pane sent just before makes (its fact
+    /// and whether a command mark had come on it). Sent only to a daemon
+    /// whose control hello offers `REMOTE_MARKS`: an older one cannot read
+    /// it.
+    PaneRemote(PaneRemoteMsg),
 }
 
 impl Msg {
@@ -329,6 +336,11 @@ fn validate(m: &Msg) -> Result<(), WireError> {
         Msg::Pane(p) => super::validate_pane(p)?,
         Msg::PaneAt(p, started_us) => super::validate_pane_at(p, *started_us)?,
         Msg::PaneHosted(p, claim) => super::validate_pane_hosted(p, claim)?,
+        Msg::PaneRemote(r) => {
+            if r.remote.bounds_error().is_some() {
+                return Err(bad("pane connection"));
+            }
+        }
         Msg::Bound { not_started, .. } => {
             if !ids_ok(not_started, MAX_WINDOW_PANES) {
                 return Err(bad("id count"));
@@ -579,6 +591,44 @@ mod tests {
         );
     }
 
+    /// The connection a window's pane makes, as the samples have it.
+    fn remote() -> PaneRemoteMsg {
+        PaneRemoteMsg {
+            session: 1,
+            pane: 2,
+            remote: crabitty_session_proto::remote::RemoteSpawn {
+                alias: "web".into(),
+                wsl_distro: None,
+                marks: crabitty_session_proto::remote::SshMarks::Posix,
+                target: Some("me@web:22".into()),
+                jump: None,
+                group: Some("Clients".into()),
+                source: "dev.example.ssh".into(),
+            },
+            marked: true,
+        }
+    }
+
+    /// Broken, this shows a window's pane connection over its bounds taken
+    /// by the daemon (it would keep facts no window may give), one with
+    /// descriptors accepted, or the kind given another number than the one
+    /// after the hosted pane (an earlier kind would be read as it).
+    #[test]
+    fn a_panes_connection_is_checked() {
+        let f = encode(&Msg::PaneRemote(remote())).unwrap();
+        assert_eq!(body(&f)[0], 16, "the kind after `PaneHosted`");
+        assert_eq!(decode(body(&f), 0).unwrap(), Msg::PaneRemote(remote()));
+        assert!(decode(body(&f), 1).is_err());
+        let mut long = remote();
+        long.remote.alias = "a".repeat(256);
+        let f = encode(&Msg::PaneRemote(long)).unwrap();
+        assert!(decode(body(&f), 0).is_err());
+        let mut nul = remote();
+        nul.remote.source = "a\0b".into();
+        let f = encode(&Msg::PaneRemote(nul)).unwrap();
+        assert!(decode(body(&f), 0).is_err());
+    }
+
     #[test]
     fn a_wrong_descriptor_count_is_refused() {
         for m in every_kind() {
@@ -774,8 +824,9 @@ mod tests {
             kinds.insert(format!("{:?}", std::mem::discriminant(&m)));
             fuzz(&seed);
         }
-        // Every kind, the two appended pane kinds included (`15`, `16`).
-        assert_eq!(kinds.len(), 16, "every kind");
+        // Every kind, the two appended pane kinds included (`15`, `16`),
+        // and a pane's connection (`17`).
+        assert_eq!(kinds.len(), 17, "every kind");
     }
 
     #[test]

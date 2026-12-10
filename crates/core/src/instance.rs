@@ -1505,6 +1505,10 @@ pub struct ViaPane {
     pub flood: crate::capture::MarkFlood,
     /// Its program ended as a fast failure ([`Self::fast_failure`]).
     pub failed: bool,
+    /// The connection was taken over running (a live upgrade, a window
+    /// that became a session): its start was elsewhere, so its end is
+    /// never a fast failure here.
+    pub handed: bool,
 }
 
 impl ViaPane {
@@ -1518,6 +1522,19 @@ impl ViaPane {
             mark_seen: false,
             flood: crate::capture::MarkFlood::default(),
             failed: false,
+            handed: false,
+        }
+    }
+
+    /// A connection taken over running at `now` (a live upgrade, a window
+    /// that became a session), with `marked`: a command mark had come on
+    /// it already, so its marks mode is what it was.
+    #[must_use]
+    pub fn handed(launch: crate::remote_launch::RemoteLaunch, marked: bool, now: Instant) -> Self {
+        Self {
+            mark_seen: marked,
+            handed: true,
+            ..Self::new(launch, now)
         }
     }
 
@@ -1558,12 +1575,13 @@ impl ViaPane {
 
     /// Whether the program's end at `now` with `code` or `signal` is the
     /// fast failure of command marks the host did not accept: a launch
-    /// with marks, an end within [`FAST_FAILURE`] of the start, a status
-    /// other than 0 (an exit code or a signal), and no mark seen. Each
-    /// condition alone is not one.
+    /// with marks started here (not [`Self::handed`]), an end within
+    /// [`FAST_FAILURE`] of the start, a status other than 0 (an exit code
+    /// or a signal), and no mark seen. Each condition alone is not one.
     #[must_use]
     pub fn fast_failure(&self, now: Instant, code: Option<i32>, signal: Option<i32>) -> bool {
         self.launch.marks != crate::remote_launch::RemoteMarks::Plain
+            && !self.handed
             && now.saturating_duration_since(self.opened) < FAST_FAILURE
             && (code.is_some_and(|c| c != 0) || signal.is_some())
             && !self.mark_seen
@@ -2736,5 +2754,22 @@ mod via_tests {
         let b = marks_refused_banner();
         assert!(b.starts_with(MARKS_REFUSED), "{b}");
         assert!(b.contains("connect without command marks"), "{b}");
+    }
+
+    /// Broken, this shows a connection taken over running (a live
+    /// upgrade, a window that became a session) losing its marks mode, or
+    /// its end soon after the take-over taken for a host that refused the
+    /// marks (the person would be offered a plain connection for nothing).
+    #[test]
+    fn a_handed_connection_keeps_its_mode_and_never_fails_fast() {
+        let t0 = Instant::now();
+        let soon = t0 + Duration::from_millis(500);
+        let launch = via(RemoteMarks::Posix, t0).launch;
+        let marked = ViaPane::handed(launch.clone(), true, t0);
+        assert_eq!(marked.mode(true), ViaMarks::Injected);
+        assert!(!marked.fast_failure(soon, Some(255), None));
+        let quiet = ViaPane::handed(launch, false, t0);
+        assert_eq!(quiet.mode(true), ViaMarks::FallbackEnter);
+        assert!(!quiet.fast_failure(soon, Some(255), None));
     }
 }

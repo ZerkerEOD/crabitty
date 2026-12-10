@@ -535,6 +535,23 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: Peer) -> Result<(), S
             Msg::Pane(p) => (p, Handed::Fds),
             Msg::PaneAt(p, t) => (p, Handed::Started(t)),
             Msg::PaneHosted(p, c) => (p, Handed::Hosted(c)),
+            // The connection of a pane already sent: its fact and its
+            // marks mode stay with it.
+            Msg::PaneRemote(r) => {
+                let found = if r.session == sid.0 {
+                    panes.get_mut(&PaneId(r.pane))
+                } else {
+                    None
+                };
+                let Some(a) = found else {
+                    return Err(format!(
+                        "pane {}: a connection of a pane that was not sent",
+                        r.pane
+                    ));
+                };
+                super::run::handed_remote(a, &r)?;
+                continue;
+            }
             Msg::End => break,
             Msg::Failed(_) => return Ok(()),
             _ => return Err("out of order: a pane or the end was expected".into()),
@@ -875,6 +892,13 @@ impl Client {
             Some(fd) => self.send(&m, &[fd]),
             None => self.send(&m, &[]),
         }
+    }
+
+    /// Sends the connection the pane sent just before makes: its facts and
+    /// whether a command mark had come on it. Only to a daemon whose
+    /// control hello offers `REMOTE_MARKS`.
+    pub fn send_remote(&mut self, r: super::wire::PaneRemoteMsg) -> Result<(), ClientError> {
+        self.send(&Msg::PaneRemote(r), &[])
     }
 
     /// Says that every pane was sent and waits for the outcome. `Ok`: the

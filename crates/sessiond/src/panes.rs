@@ -674,6 +674,15 @@ pub trait PaneFactory: Send {
         false
     }
 
+    /// Whether `pane`, just started, is a pane handed over running with a
+    /// connection (a live upgrade, a window that became a session), and
+    /// then whether a command mark had come on it; asked once. Default:
+    /// none.
+    fn handed_via(&mut self, pane: PaneId) -> Option<bool> {
+        let _ = pane;
+        None
+    }
+
     /// The engine configuration for a pane of `profile` (for the message
     /// pane shown when a spawn fails).
     fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> crabitty_vt_core::Config;

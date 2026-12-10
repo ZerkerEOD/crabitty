@@ -245,6 +245,19 @@ pub mod wire {
         pub title: String,
     }
 
+    /// The connection of a pane already sent.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PaneRemoteMsg {
+        /// Session.
+        pub session: u64,
+        /// Pane.
+        pub pane: u64,
+        /// The facts (the daemon checks them again).
+        pub remote: crabitty_session_proto::remote::RemoteSpawn,
+        /// A command mark had come on the connection.
+        pub marked: bool,
+    }
+
     /// The window as a session.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SessionDoc {
@@ -310,6 +323,9 @@ pub mod wire {
         /// Window: one pane kept by a pane host, with a claim on the host
         /// instead of descriptors (Windows).
         PaneHosted(PaneMsg, crabitty_pty::hostwire::HostClaim),
+        /// Window: the connection the pane sent just before makes; only to
+        /// a daemon that offers `REMOTE_MARKS`.
+        PaneRemote(PaneRemoteMsg),
     }
 
     impl Msg {
@@ -786,19 +802,24 @@ struct Channel {
     /// ([`UNWATCHED_BOUND`] counts from there).
     #[cfg(windows)]
     unwatched_since: Option<Instant>,
+    /// The daemon offers `REMOTE_MARKS` (its control hello said so): a
+    /// pane's connection goes with the pane (`PaneRemote`). An older
+    /// daemon could not read that frame.
+    remote_marks: bool,
     /// The daemon could not read `ReserveFree` (it is older): names are
     /// asked for as they are.
     names_as_asked: bool,
 }
 
 impl Channel {
-    fn connect(path: PathBuf) -> Result<Self, HandoverError> {
+    fn connect(path: PathBuf, remote_marks: bool) -> Result<Self, HandoverError> {
         let mut ch = Self {
             path,
             line: None,
             daemon: None,
             #[cfg(windows)]
             unwatched_since: None,
+            remote_marks,
             names_as_asked: false,
         };
         ch.reconnect()?;
@@ -970,11 +991,26 @@ impl HandoverChannel for Channel {
             pending_input: p.quiet.pending.clone(),
             snapshot,
         };
+        // The connection it makes, when it is one and the daemon can read
+        // it: its fact and its marks mode go right after the pane.
+        let remote = p
+            .launch
+            .remote
+            .as_ref()
+            .filter(|_| self.remote_marks)
+            .map(|r| {
+                Msg::PaneRemote(wire::PaneRemoteMsg {
+                    session: p.session,
+                    pane: p.pane,
+                    remote: crabitty_core::launch::remote_to_wire(r),
+                    marked: p.marked,
+                })
+            });
         let line = self.line()?;
         // Linux: the master and the pidfd travel; macOS: the master, and
         // the program's start time in the frame.
         #[cfg(unix)]
-        match fds {
+        let sent = match fds {
             Some(f) => {
                 let frame = match f.started_us() {
                     Some(t) => Msg::PaneAt(msg, t),
@@ -983,13 +1019,18 @@ impl HandoverChannel for Channel {
                 line.send(&frame, &f.fds())
             }
             None => line.send(&Msg::Pane(msg), &[]),
-        }
+        };
         // Windows: the claim on the pane's host, armed for the daemon when
         // the pane came to rest; nothing travels beside the frame.
         #[cfg(windows)]
-        match fds {
+        let sent = match fds {
             Some(f) => line.send(&Msg::PaneHosted(msg, f.claim.clone()), &[]),
             None => line.send(&Msg::Pane(msg), &[]),
+        };
+        sent?;
+        match remote {
+            Some(m) => line.send(&m, &[]),
+            None => Ok(()),
         }
     }
 
@@ -1092,7 +1133,9 @@ impl HandoverConnector for Connector {
         let conn = self.admin_connection(None).map_err(|e| {
             HandoverError::Channel(with_detail("The session daemon could not be reached", &e))
         })?;
-        let takes = conn.server().features & crabitty_session_proto::features::PROMOTE != 0;
+        let features = conn.server().features;
+        let takes = features & crabitty_session_proto::features::PROMOTE != 0;
+        let remote_marks = features & crabitty_session_proto::features::REMOTE_MARKS != 0;
         drop(conn);
         if !takes {
             return Err(HandoverError::Unsupported(TOO_OLD.into()));
@@ -1111,7 +1154,7 @@ impl HandoverConnector for Connector {
             name.push(".adopt");
             PathBuf::from(name)
         };
-        Ok(Box::new(Channel::connect(path)?))
+        Ok(Box::new(Channel::connect(path, remote_marks)?))
     }
 
     fn attach(&self, name: &str, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String> {

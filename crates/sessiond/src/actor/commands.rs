@@ -689,38 +689,42 @@ impl Actor {
     }
 
     /// The connection the pane `p` starts now makes (`spawn_with`): a
-    /// respawn of a pane that had one makes it again (without marks once
-    /// the host refused them); else the one the request being carried out
-    /// asked for, taken once.
+    /// respawn of a pane that had one makes it again with its facts and
+    /// without command marks (those are sent only by a launch the plugin
+    /// asks for at that moment); else the one the request being carried
+    /// out asked for, taken once.
     pub(super) fn remote_for_spawn(
         &mut self,
         p: PaneId,
         replace: bool,
     ) -> Option<Box<crabitty_core::remote_launch::RemoteLaunch>> {
         if replace && let Some(v) = self.panes.get(&p).and_then(|st| st.records.via.as_ref()) {
-            return Some(Box::new(if v.failed {
-                v.plain()
-            } else {
-                v.launch.clone()
-            }));
+            return Some(Box::new(v.plain()));
         }
         self.spawn_remote.take()
     }
 
     /// Pane `p` started, or was taken over with its program (a live
-    /// upgrade): the connection its launch names, if any, is kept as its
-    /// fact and told to the plugin host.
+    /// upgrade, a window that became a session): the connection its
+    /// launch names, if any, is kept as its fact and told to the plugin
+    /// host. A connection taken over keeps its marks mode.
     pub(super) fn via_opened(&mut self, p: PaneId) {
         let remote = self
             .h
             .panes()
             .get(p)
             .and_then(|h| h.pane().launch().remote.clone());
+        let handed = self.factory.handed_via(p);
         let Some(st) = self.panes.get_mut(&p) else {
             return;
         };
-        st.records.via =
-            remote.map(|r| Box::new(crabitty_core::instance::ViaPane::new(r, Instant::now())));
+        let now = Instant::now();
+        st.records.via = remote.map(|r| {
+            Box::new(match handed {
+                Some(marked) => crabitty_core::instance::ViaPane::handed(r, marked, now),
+                None => crabitty_core::instance::ViaPane::new(r, now),
+            })
+        });
         self.via_tell(p, Instant::now());
     }
 

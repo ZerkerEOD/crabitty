@@ -1375,6 +1375,10 @@ fn send_all(
                 session: sid.0,
                 pane: p.0,
                 remote: crabitty_core::launch::remote_to_wire(r),
+                // The old daemon's record of the marks is its actor's, not
+                // the pane's: the new daemon reads the mode again from
+                // the next mark.
+                marked: false,
             });
             ch.send(&m, &[]).map_err(|e| e.to_string())?;
         }
@@ -1798,13 +1802,21 @@ pub(super) fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<
 /// A handed pane's connection (`PaneRemote`): checked again as a window's
 /// is (`IntentSsh`), kept with the pane that came before it.
 fn pane_remote(adopted: &Adoptions, r: &wire::PaneRemoteMsg) -> Result<(), String> {
-    let launch = crabitty_core::launch::remote_from_wire(&r.remote)
-        .map_err(|e| format!("pane {}: {e}", r.pane))?;
     let mut table = lock(adopted);
     let a = table
         .get_mut(&(SessionId(r.session), PaneId(r.pane)))
         .ok_or("out of order: a connection of a pane that was not sent")?;
+    handed_remote(a, r)
+}
+
+/// Gives the handed pane `a` the connection of its `PaneRemote` frame (a
+/// live upgrade's or a window's), checked again as a window's is
+/// (`IntentSsh`), and whether a mark had come on it.
+pub(super) fn handed_remote(a: &mut Adopted, r: &wire::PaneRemoteMsg) -> Result<(), String> {
+    let launch = crabitty_core::launch::remote_from_wire(&r.remote)
+        .map_err(|e| format!("pane {}: {e}", r.pane))?;
     a.launch.remote = Some(launch);
+    a.via_marked = r.marked;
     Ok(())
 }
 
@@ -1948,6 +1960,7 @@ pub(super) fn adopt_pane(
             pixel_width: p.size[2],
             pixel_height: p.size[3],
         },
+        via_marked: false,
     };
     Ok((a, via_display))
 }
@@ -1967,6 +1980,7 @@ mod pane_remote_tests {
             pending: Vec::new(),
             exit: None,
             size: crabitty_pty::WinSize::default(),
+            via_marked: false,
         }
     }
 
@@ -1983,6 +1997,7 @@ mod pane_remote_tests {
                 group: Some("Clients".into()),
                 source: "dev.example.ssh".into(),
             },
+            marked: true,
         }
     }
 
@@ -2003,10 +2018,73 @@ mod pane_remote_tests {
         assert_eq!(got.alias, "web");
         assert_eq!(got.marks, crabitty_core::remote_launch::RemoteMarks::Posix);
         assert_eq!(got.group.as_deref(), Some("Clients"));
+        assert!(
+            lock(&table)
+                .get(&(SessionId(1), PaneId(2)))
+                .is_some_and(|a| a.via_marked),
+            "the marks mode goes with it"
+        );
         assert!(pane_remote(&table, &frame(3, "web")).is_err(), "not sent");
         assert!(
             pane_remote(&table, &frame(2, "-oProxyCommand=sh")).is_err(),
             "checked again"
         );
+    }
+
+    struct NoWake;
+
+    impl crabitty_core::Waker for NoWake {
+        fn wake(&self) {}
+    }
+
+    /// Broken, this shows a pane handed over with its connection (a live
+    /// upgrade, a window that became a session) started by the factory
+    /// without it, or the daemon not told that it was taken over running
+    /// with a mark seen (it would read it as a new connection:
+    /// `fallback-enter` until the next mark, and an end soon after taken
+    /// for a refusal of the marks).
+    #[test]
+    fn the_factory_starts_a_handed_connection_with_its_fact_and_mode() {
+        use crate::panes::PaneFactory as _;
+        let table = Adoptions::default();
+        lock(&table).insert((SessionId(1), PaneId(2)), adopted());
+        pane_remote(&table, &frame(2, "web")).unwrap();
+        let startup = crabitty_core::Startup {
+            config: crabitty_config::Config::default(),
+            sources: crabitty_config::Sources::default(),
+            fingerprint: 0,
+            from_cache: false,
+            load_ok: true,
+            diagnostics: Vec::new(),
+            primary_face: None,
+            cache_path: None,
+        };
+        let mut f = super::super::pane::UpgradeFactory::new(
+            startup,
+            Arc::new(super::super::pane::Registry::default()),
+            Arc::clone(&table),
+        );
+        let request = crate::panes::SpawnRequest {
+            pane: PaneId(2),
+            session: SessionId(1),
+            launch: crabitty_session_proto::intent::Launch::default(),
+            cwd: None,
+            size: (80, 24),
+            cell_px: (0, 0),
+            session_env: crabitty_core::env::SessionEnv {
+                socket: std::path::PathBuf::from("/run/test/sessiond.sock"),
+                session: 1,
+                epoch: 1,
+            },
+            ring: crabitty_core::stream::RingConfig { bytes: 1 << 16 },
+            prelude: Vec::new(),
+            env: None,
+            remote: None,
+        };
+        let pane = f.spawn(&request, Arc::new(NoWake)).expect("started");
+        let fact = pane.launch().remote.clone().expect("the fact");
+        assert_eq!(fact.alias, "web");
+        assert_eq!(f.handed_via(PaneId(2)), Some(true));
+        assert_eq!(f.handed_via(PaneId(2)), None, "asked once");
     }
 }
