@@ -430,8 +430,12 @@ pub struct App {
     history: Option<HistoryScreen>,
     /// Where the History screen drew last: its display terminal, and the
     /// switches on the status line (`start..end` columns).
-    history_geo: Option<(CellRect, Vec<(u16, u16, Switch)>)>,
+    history_geo: Option<(CellRect, Vec<SwitchHit>)>,
 }
+
+/// A switch of the History screen on the status line: its columns
+/// (`start..end`) and which switch it is.
+type SwitchHit = (u16, u16, Switch);
 
 /// One step of the client's output: what to write to the outer terminal.
 impl App {
@@ -2735,7 +2739,7 @@ impl App {
     /// The status line under the History screen: a prompt, a question or
     /// a message as always; else the screen's status on the left and the
     /// two switches on the right, with where each lies.
-    fn history_status(&self, row: u16, cols: u16) -> (StatusLine, Vec<(u16, u16, Switch)>) {
+    fn history_status(&self, row: u16, cols: u16) -> (StatusLine, Vec<SwitchHit>) {
         let banner_first = self.message.is_some()
             || matches!(
                 self.overlay,

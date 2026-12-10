@@ -1061,8 +1061,11 @@ struct HubState {
 struct Hub {
     st: Mutex<HubState>,
     cv: std::sync::Condvar,
-    waker: Mutex<Option<Arc<dyn Waker>>>,
+    waker: Mutex<Option<SharedWaker>>,
 }
+
+/// The client loop's waker, as threads hold it.
+type SharedWaker = Arc<dyn Waker>;
 
 fn hub_lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1336,8 +1339,11 @@ enum ToReader {
 /// reading (its thread commits new key pins and stops).
 struct ClientReader {
     tx: std::sync::mpsc::Sender<ToReader>,
-    news: Arc<Mutex<Vec<crabitty_tui::app::history::HistoryNews>>>,
+    news: NewsBox,
 }
+
+/// What the reading's thread says to the screen, waiting to be taken.
+type NewsBox = Arc<Mutex<Vec<crabitty_tui::app::history::HistoryNews>>>;
 
 impl crabitty_tui::app::history::HistoryReader for ClientReader {
     fn ask(
@@ -1365,7 +1371,7 @@ impl crabitty_tui::app::history::HistoryReader for ClientReader {
 mod reading {
     //! The History screen's reading on a thread of its own: the audit
     //! log's history view (`History`, the window's History tab's own code)
-    //! driven over the reading side of `crabitty_history`, its answers in
+    //! driven over the reading side of the history crate, its answers in
     //! the core's view types.
 
     use std::path::{Path, PathBuf};
@@ -3058,8 +3064,11 @@ mod history_tests {
         next: u32,
         /// Answers `ping` with `pong`, then the plugin stops.
         echo: bool,
-        server: Option<(Server, Arc<Reader>, ServeInfo)>,
+        server: Option<Served>,
     }
+
+    /// The scripted daemon's `audit` server, its reader and what it says.
+    type Served = (Server, Arc<Reader>, ServeInfo);
 
     struct AuditSession(Arc<Mutex<Side>>);
 

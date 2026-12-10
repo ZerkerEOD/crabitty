@@ -76,11 +76,14 @@ pub struct Script {
     next: u64,
 }
 
+/// One question of the screen: its id, the request, what prepares it.
+pub type Asked = (u64, ViewRequest, Option<Preparer>);
+
 /// The History screen's scripted reading.
 #[derive(Default)]
 pub struct AuditScript {
     /// Questions asked, in order, with what prepares their answers.
-    pub asks: Vec<(u64, ViewRequest, Option<Preparer>)>,
+    pub asks: Vec<Asked>,
     /// Switches turned.
     pub flips: Vec<Switch>,
     /// What the reading will say next.
