@@ -7,6 +7,12 @@
 //! plugin's log. The GUI's plugin host and the daemon's plugin are
 //! scripted. Headless (software renderer); never the user's runtime
 //! directory.
+//!
+//! The quiet open (`channels4.open-host-quiet`) is here too: it never
+//! asks (batch mode and a connect timeout in `ssh`'s arguments), gives up
+//! at its deadline, says why it closed as a kind, uses a connection that
+//! is up whichever kind made it, and never waits on an ordinary dial that
+//! may be asking the person something.
 
 #![cfg(target_os = "linux")]
 
@@ -16,7 +22,7 @@ use std::time::{Duration, Instant};
 use crabitty_config::{ActionRef, Config};
 use crabitty_core::plugins::{
     BridgeError, BridgeStart, ChannelEnd, ChannelOpen, Contributions, CoreEvent, Invocation,
-    PluginBridge, PluginRequest, RemoteRequest, UiEvent,
+    PluginBridge, PluginRequest, ReachKind, RemoteRequest, UiEvent,
 };
 use crabitty_core::render::{Renderer, SurfaceSize};
 use crabitty_core::session::SessionConnector;
@@ -52,19 +58,100 @@ impl CountWaker {
     }
 }
 
+/// The session executable cargo built beside this test (the workspace's
+/// test run builds every binary first), which serves as the host's
+/// bridge for the aliases that connect.
+fn bridge_program() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.parent()?.join(format!(
+        "{}{}",
+        crabitty_brand::SESSION_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    ));
+    p.is_file().then_some(p)
+}
+
+/// Says that `test` did not run and why, on standard error and in the
+/// gate's list of skipped tests, so a skip is never read as a pass.
+fn skip(test: &str, why: &str) {
+    use std::io::Write as _;
+    eprintln!("skipped: {why}");
+    let var = format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX);
+    if let Some(p) = std::env::var_os(var)
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(p)
+    {
+        let _ = writeln!(f, "{test}\t{why}");
+    }
+}
+
 /// A stand-in for `ssh` (no test reaches a real host): it writes its
-/// arguments to `args` beside it and fails as `ssh` does. For the alias
-/// `bare1` as a shell that has no such program (exit 127), for any other
-/// as refused authentication (exit 255), which is also what a cancelled
-/// password question gives.
-fn stand_in_ssh(dir: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
+/// arguments to `args` beside it, one per line, and each run's whole
+/// argument line to `ssh.log`, then acts as the host its alias names:
+///
+/// - `bare1`, `nocrab`: a shell without the program (exit 127).
+/// - `down`: a refused connection (exit 255).
+/// - `needpw`: a host that wants a password, as `ssh` in batch mode
+///   reports it (exit 255).
+/// - `slow`: a host that does not answer: nothing for 20 seconds, then a
+///   timed-out connection (exit 255). It ignores `ConnectTimeout`, so the
+///   caller's own deadline is what ends a wait first.
+/// - `up1`: a host that answers: the session executable's bridge to the
+///   test daemon at `socket` (with a private home), as the host's own
+///   program would run.
+/// - `askme`: a host that signs in with a key in batch mode (as `up1`),
+///   and otherwise waits 20 seconds, as `ssh` does while a password
+///   question is open.
+/// - anything else: refused authentication (exit 255), which is also
+///   what a cancelled password question gives.
+///
+/// Without the session executable `up1` and `askme` fail as a closed
+/// connection.
+fn stand_in_ssh(dir: &std::path::Path, socket: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let home = dir.join("home");
+    for sub in ["", "c", "d", "s", "k", "r"] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(home.join(sub))
+            .unwrap();
+    }
+    let bridge = match bridge_program() {
+        Some(bin) => format!(
+            "exec env -i HOME='{h}' XDG_CONFIG_HOME='{h}/c' XDG_DATA_HOME='{h}/d' \
+             XDG_STATE_HOME='{h}/s' XDG_CACHE_HOME='{h}/k' XDG_RUNTIME_DIR='{h}/r' \
+             {p}_SESSIOND_SOCKET='{sock}' '{bin}' stdio",
+            h = home.display(),
+            p = crabitty_brand::ENV_PREFIX,
+            sock = socket.display(),
+            bin = bin.display(),
+        ),
+        None => "echo 'Connection closed by remote host' >&2; exit 255".to_owned(),
+    };
     let p = dir.join("ssh");
     std::fs::write(
         &p,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncase \" $* \" in\n  *' bare1 '*) echo 'sh: 1: program: not found' >&2; exit 127;;\nesac\necho 'user@prox1: Permission denied (publickey,password).' >&2\nexit 255\n",
-            dir.join("args").display()
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" >> '{args}'\n\
+             echo \"$*\" >> '{log}'\n\
+             batch=no\n\
+             case \" $* \" in *' BatchMode=yes '*) batch=yes;; esac\n\
+             case \" $* \" in\n\
+             \x20 *' bare1 '*|*' -- nocrab '*) echo 'sh: 1: program: not found' >&2; exit 127;;\n\
+             \x20 *' -- down '*) echo 'ssh: connect to host down port 22: Connection refused' >&2; exit 255;;\n\
+             \x20 *' -- needpw '*) echo 'needpw: Permission denied (publickey,password).' >&2; exit 255;;\n\
+             \x20 *' -- slow '*) sleep 20 </dev/null >/dev/null 2>&1; echo 'ssh: connect to host slow port 22: Connection timed out' >&2; exit 255;;\n\
+             \x20 *' -- askme '*) if [ \"$batch\" = no ]; then sleep 20 </dev/null >/dev/null 2>&1; exit 255; fi; {bridge};;\n\
+             \x20 *' -- up1 '*) {bridge};;\n\
+             esac\n\
+             echo 'user@prox1: Permission denied (publickey,password).' >&2\n\
+             exit 255\n",
+            args = dir.join("args").display(),
+            log = dir.join("ssh.log").display(),
         ),
     )
     .unwrap();
@@ -182,6 +269,8 @@ struct Script {
     data: Vec<(u64, Vec<u8>)>,
     /// Ends: channel, reason, the sentence for the plugin's log.
     ended: Vec<(u64, ChannelEnd, Option<String>)>,
+    /// Why each channel that carried a kind closed, as that kind.
+    kinds: Vec<(u64, ReachKind)>,
 }
 
 #[derive(Clone, Default)]
@@ -198,6 +287,12 @@ impl FakeHost {
                 .find(|e| e.0 == chan)
                 .map(|e| (e.1, e.2.clone()))
         })
+    }
+    fn kind(&self, chan: u64) -> Option<ReachKind> {
+        self.with(|s| s.kinds.iter().find(|k| k.0 == chan).map(|k| k.1))
+    }
+    fn opened(&self, chan: u64) -> bool {
+        self.with(|s| s.opened.iter().any(|o| o.chan == chan))
     }
 }
 
@@ -238,6 +333,21 @@ impl PluginBridge for FakeHost {
     fn channel_failed(&mut self, chan: u64, reason: ChannelEnd, why: &str) {
         self.with(|s| s.ended.push((chan, reason, Some(why.to_owned()))));
     }
+    fn channel_failed_kind(
+        &mut self,
+        chan: u64,
+        reason: ChannelEnd,
+        why: &str,
+        kind: Option<ReachKind>,
+    ) {
+        self.with(|s| {
+            s.ended
+                .push((chan, reason, (!why.is_empty()).then(|| why.to_owned())));
+            if let Some(k) = kind {
+                s.kinds.push((chan, k));
+            }
+        });
+    }
     fn take_remote_requests(&mut self) -> Vec<RemoteRequest> {
         self.with(|s| std::mem::take(&mut s.remote))
     }
@@ -259,6 +369,13 @@ struct Gui {
 
 impl Gui {
     fn open(endpoint: crabitty_session_transport::Endpoint) -> Self {
+        Self::open_with(endpoint, false)
+    }
+
+    /// `askpass`: `ssh`'s questions are possible (an askpass endpoint in a
+    /// private folder), as on Linux and macOS with a runtime directory; an
+    /// ordinary dial then runs without batch mode.
+    fn open_with(endpoint: crabitty_session_transport::Endpoint, askpass: bool) -> Self {
         let mut config = Config::default();
         config.window.padding = 0;
         let fc = FontConfig {
@@ -290,11 +407,14 @@ impl Gui {
             "ssh{}",
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        let connector = Arc::new(
-            Connector::new(&config)
-                .with_endpoint(endpoint)
-                .with_ssh_program(stand_in_ssh(&ssh_dir)),
-        );
+        let ssh = stand_in_ssh(&ssh_dir, &endpoint.path);
+        let mut connector = Connector::new(&config)
+            .with_endpoint(endpoint)
+            .with_ssh_program(ssh.clone());
+        if askpass {
+            connector = connector.with_askpass_at(ssh_dir.join("rt"), ssh);
+        }
+        let connector = Arc::new(connector);
         let mut window = TerminalWindow::new(config, pane, renderer);
         window.disable_discovery();
         let plugins = FakeHost::default();
@@ -339,6 +459,31 @@ impl Gui {
             name: name.into(),
             quiet: None,
         });
+    }
+
+    /// A quiet open (`channels4.open-host-quiet`) of the daemon plugin's
+    /// `audit` channel on `host`, given up after `ms`.
+    fn open_quiet(&self, chan: u64, host: &str, ms: u32) {
+        self.remote(RemoteRequest::OpenHostChannel {
+            chan,
+            opener: "dev.example.gui".into(),
+            host: Some(host.to_owned()),
+            plugin: "dev.example.daemon".into(),
+            name: "audit".into(),
+            quiet: Some(ms),
+        });
+    }
+
+    /// The stand-in `ssh`'s runs for `alias`, each its whole argument
+    /// line, in order.
+    fn ssh_runs(&self, alias: &str) -> Vec<String> {
+        let needle = format!(" -- {alias} ");
+        std::fs::read_to_string(self.ssh_dir.join("ssh.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| format!(" {l} ").contains(&needle))
+            .map(str::to_owned)
+            .collect()
     }
 
     fn send(&self, chan: u64, bytes: &[u8]) {
@@ -599,4 +744,229 @@ fn open_host_over_ssh_runs_the_listings_bridge_and_says_why_it_failed() {
         gui.waker.count() > before
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------------ quiet opens
+
+/// If a quiet open were dialled as an ordinary one, or its failures lost
+/// their kinds, a history search could open a password window for a host
+/// that wants a password, and could not tell that host from one without
+/// the program or one that is down: each closes with its own kind, the
+/// sentences stay those of an ordinary open, and every quiet run of `ssh`
+/// has batch mode and a connect timeout of four seconds.
+#[test]
+fn a_quiet_open_says_why_a_host_cannot_be_reached_as_a_kind() {
+    let dir = empty_folder("quietkinds");
+    let mut gui = Gui::open_with(
+        crabitty_session_transport::Endpoint {
+            path: dir.join("app").join("sessiond.sock"),
+        },
+        true,
+    );
+    gui.open_quiet(31, "needpw", 8000);
+    gui.open_quiet(32, "nocrab", 8000);
+    gui.open_quiet(33, "down", 8000);
+    gui.until("all three closed", |g| {
+        [31, 32, 33].iter().all(|c| g.plugins.kind(*c).is_some())
+    });
+    assert_eq!(gui.plugins.kind(31), Some(ReachKind::NeedsSignIn));
+    assert_eq!(gui.plugins.kind(32), Some(ReachKind::NoProgram));
+    assert_eq!(gui.plugins.kind(33), Some(ReachKind::Offline));
+    for chan in [31, 32, 33] {
+        assert_eq!(gui.plugins.ended(chan).unwrap().0, ChannelEnd::Refused);
+        assert!(!gui.plugins.opened(chan));
+    }
+    // The sentences of an ordinary open, unchanged.
+    assert_eq!(
+        gui.plugins.ended(31).unwrap().1.as_deref(),
+        Some("ssh failed: permission denied (no key or password was accepted).")
+    );
+    assert_eq!(
+        gui.plugins.ended(32).unwrap().1.as_deref(),
+        Some(
+            format!(
+                "nocrab has no {} session daemon.",
+                crabitty_brand::PRODUCT_NAME
+            )
+            .as_str()
+        )
+    );
+    // Even with questions possible, a quiet run never allows one.
+    for alias in ["needpw", "nocrab", "down"] {
+        let runs = gui.ssh_runs(alias);
+        assert_eq!(runs.len(), 1, "{alias}: {runs:?}");
+        assert!(runs[0].contains("BatchMode=yes"), "{runs:?}");
+        assert!(runs[0].contains("ConnectTimeout=4"), "{runs:?}");
+    }
+    gui.until("the connections' threads left", |g| {
+        g.connector.host_connections() == 0
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// If the deadline were not kept, a quiet open to a host that never
+/// answers would wait as long as `ssh` does (here 20 seconds; with a
+/// `ProxyCommand` that hangs, for ever): it closes as `offline` at its
+/// deadline, while the host is still silent.
+#[test]
+fn a_quiet_open_gives_up_at_its_deadline_while_the_host_is_silent() {
+    let dir = empty_folder("quietslow");
+    let mut gui = Gui::open(crabitty_session_transport::Endpoint {
+        path: dir.join("app").join("sessiond.sock"),
+    });
+    let start = Instant::now();
+    gui.open_quiet(51, "slow", 1500);
+    gui.until("the deadline closed it", |g| g.plugins.kind(51).is_some());
+    let took = start.elapsed();
+    assert_eq!(gui.plugins.kind(51), Some(ReachKind::Offline));
+    assert!(
+        took >= Duration::from_millis(1500),
+        "closed early: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(10),
+        "waited on the host: {took:?}"
+    );
+    let (end, why) = gui.plugins.ended(51).unwrap();
+    assert_eq!(end, ChannelEnd::Refused);
+    assert_eq!(why.as_deref(), Some("slow did not answer in time."));
+    assert!(!gui.plugins.opened(51));
+    let runs = gui.ssh_runs("slow");
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains("BatchMode=yes") && runs[0].contains("ConnectTimeout=4"));
+}
+
+/// If a quiet open queued behind an ordinary dial, it would wait on a
+/// password question it may not ask (here a host that never answers the
+/// ordinary dial): it starts its own quiet dial and closes at its own
+/// deadline, while the ordinary dial is still waiting. The ordinary run
+/// had neither batch mode nor a connect timeout forced on it.
+#[test]
+fn a_quiet_open_does_not_wait_on_an_ordinary_dial_that_hangs() {
+    let dir = empty_folder("quiethang");
+    let mut gui = Gui::open_with(
+        crabitty_session_transport::Endpoint {
+            path: dir.join("app").join("sessiond.sock"),
+        },
+        true,
+    );
+    gui.open_host(61, Some("slow"), "dev.example.daemon", "audit");
+    gui.until("the ordinary dial started", |g| {
+        g.ssh_runs("slow").len() == 1
+    });
+    let start = Instant::now();
+    gui.open_quiet(62, "slow", 1500);
+    gui.until("the quiet open closed", |g| g.plugins.kind(62).is_some());
+    let took = start.elapsed();
+    assert_eq!(gui.plugins.kind(62), Some(ReachKind::Offline));
+    assert!(
+        took < Duration::from_secs(10),
+        "waited on the ordinary dial: {took:?}"
+    );
+    // The ordinary dial is still waiting; the quiet one ran on its own.
+    assert!(gui.plugins.ended(61).is_none(), "the ordinary open ended");
+    let runs = gui.ssh_runs("slow");
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[0].contains("BatchMode=no"), "{runs:?}");
+    assert!(!runs[0].contains("BatchMode=yes"), "{runs:?}");
+    assert!(!runs[0].contains("ConnectTimeout"), "{runs:?}");
+    assert!(runs[1].contains("BatchMode=yes"), "{runs:?}");
+    assert!(runs[1].contains("ConnectTimeout=4"), "{runs:?}");
+    assert_eq!(gui.connector.host_connections(), 2);
+    gui.close(61);
+}
+
+/// If the two kinds of connection were confused, a quiet open could wait
+/// on an ordinary dial that is asking for a password (here one that
+/// never ends), or not find the host at all: with the ordinary dial still
+/// waiting, a quiet open to the same host signs in with its key on its
+/// own connection and opens.
+#[test]
+fn a_quiet_open_signs_in_on_its_own_while_an_ordinary_dial_asks() {
+    if bridge_program().is_none() {
+        return skip(
+            "a_quiet_open_signs_in_on_its_own_while_an_ordinary_dial_asks",
+            "the session executable was not built beside this test",
+        );
+    }
+    let (td, daemon_plugin) = daemon();
+    let mut gui = Gui::open_with(td.endpoint(), true);
+    gui.open_host(81, Some("askme"), "dev.example.daemon", "audit");
+    gui.until("the ordinary dial started", |g| {
+        g.ssh_runs("askme").len() == 1
+    });
+    let start = Instant::now();
+    gui.open_quiet(82, "askme", 8000);
+    gui.until("the quiet open opened", |g| g.plugins.opened(82));
+    assert!(start.elapsed() < Duration::from_secs(8));
+    assert!(gui.plugins.ended(81).is_none(), "the ordinary open ended");
+    assert!(!gui.plugins.opened(81));
+    gui.send(82, b"q");
+    gui.until("the answer arrived", |g| g.got(82, b"echo:q"));
+    assert!(daemon_plugin.saw("open dev.example.daemon/audit"));
+    let runs = gui.ssh_runs("askme");
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[1].contains("BatchMode=yes"), "{runs:?}");
+    gui.close(82);
+    gui.close(81);
+}
+
+/// If connections were not shared across the two kinds, every quiet
+/// search after a sign-in would dial again (and fail, for a host that
+/// wants a password), and an ordinary open after a quiet one would dial
+/// a second time: a quiet open uses an ordinary connection that is up,
+/// an ordinary open a quiet connection that is up, each with one run of
+/// `ssh` for two channels.
+#[test]
+fn connections_that_are_up_are_shared_by_quiet_and_ordinary_opens() {
+    if bridge_program().is_none() {
+        return skip(
+            "connections_that_are_up_are_shared_by_quiet_and_ordinary_opens",
+            "the session executable was not built beside this test",
+        );
+    }
+    let (td, daemon_plugin) = daemon();
+    let mut gui = Gui::open_with(td.endpoint(), true);
+    // A sign-in first (an ordinary open), then a quiet search.
+    gui.open_host(71, Some("up1"), "dev.example.daemon", "audit");
+    gui.until("the ordinary open opened", |g| g.plugins.opened(71));
+    gui.open_quiet(72, "up1", 8000);
+    gui.until("the quiet open opened", |g| g.plugins.opened(72));
+    let runs = gui.ssh_runs("up1");
+    assert_eq!(runs.len(), 1, "a second dial: {runs:?}");
+    assert!(!runs[0].contains("BatchMode=yes"), "{runs:?}");
+    assert_eq!(gui.connector.host_connections(), 1);
+    let conns: Vec<_> = daemon_plugin
+        .seen()
+        .iter()
+        .filter(|(_, s)| s.starts_with("open"))
+        .map(|(c, _)| *c)
+        .collect();
+    assert_eq!(conns.len(), 2);
+    assert_eq!(conns[0], conns[1], "one connection for both");
+    gui.send(72, b"a");
+    gui.until("the quiet channel answers", |g| g.got(72, b"echo:a"));
+    gui.close(71);
+    gui.close(72);
+    gui.until("the connection closed", |g| {
+        g.connector.host_connections() == 0
+    });
+    // A quiet open first, then an ordinary one on its connection.
+    gui.open_quiet(73, "up1", 8000);
+    gui.until("the quiet open opened", |g| g.plugins.opened(73));
+    gui.open_host(74, Some("up1"), "dev.example.daemon", "audit");
+    gui.until("the ordinary open opened", |g| g.plugins.opened(74));
+    let runs = gui.ssh_runs("up1");
+    assert_eq!(runs.len(), 2, "a third dial: {runs:?}");
+    assert!(runs[1].contains("BatchMode=yes"), "{runs:?}");
+    assert_eq!(gui.connector.host_connections(), 1);
+    gui.send(74, b"b");
+    gui.until("the ordinary channel answers", |g| g.got(74, b"echo:b"));
+    // The quiet channel stays open beside it.
+    assert!(gui.plugins.ended(73).is_none());
+    gui.close(73);
+    gui.close(74);
+    gui.until("the connection closed", |g| {
+        g.connector.host_connections() == 0
+    });
 }

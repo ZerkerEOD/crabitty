@@ -1577,7 +1577,6 @@ pub trait SessionConnector: Send + Sync {
         timeout_ms: u32,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn ChannelLink>, String> {
-        // r9: q fills this
         let _ = timeout_ms;
         self.open_channel(Some(host), plugin, name, waker)
     }

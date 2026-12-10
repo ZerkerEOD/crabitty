@@ -30,6 +30,7 @@ use crabitty_config::Config;
 use crabitty_core::Waker;
 use crabitty_core::instance::AskpassKind;
 use crabitty_core::layout::{PaneId, TabId};
+use crabitty_core::plugins::ReachKind;
 use crabitty_core::session::{
     AttachTarget, CallRefused, ChannelCloseCause, ChannelId, ChannelLink, ChannelUpdate,
     ClientAnswer, ConnectionState, EndAll, IntentId, Presence, Role, SessionConnector, SessionInfo,
@@ -211,6 +212,10 @@ pub struct Connector {
     /// The environment sent to the local service (`None`: this process's
     /// own, read when a connection is made; tests give their own).
     env: Option<WindowEnv>,
+    /// Where `ssh`'s askpass endpoints are made and the helper `ssh` runs
+    /// (`None`: the runtime directory and the session executable; tests
+    /// give their own).
+    askpass_at: Option<Arc<(PathBuf, PathBuf)>>,
 }
 
 /// Other accounts' sockets and names as a test gives them.
@@ -287,6 +292,7 @@ impl Connector {
             ssh: SshOptions::default(),
             overviews: Arc::default(),
             env: None,
+            askpass_at: None,
         }
     }
 
@@ -308,6 +314,7 @@ impl Connector {
             ssh: SshOptions::default(),
             overviews: Arc::default(),
             env: None,
+            askpass_at: None,
         }
     }
 
@@ -325,6 +332,7 @@ impl Connector {
             ssh: self.ssh.clone(),
             overviews: self.overviews.clone(),
             env: self.env.clone(),
+            askpass_at: self.askpass_at.clone(),
         }
     }
 
@@ -414,6 +422,17 @@ impl Connector {
         self
     }
 
+    /// `ssh`'s askpass endpoints are made in the private folder `runtime`
+    /// and name `helper` as the program `ssh` runs (tests: the questions
+    /// of an ordinary connection are possible without the process's
+    /// runtime directory or a built session executable).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_askpass_at(mut self, runtime: PathBuf, helper: PathBuf) -> Self {
+        self.askpass_at = Some(Arc::new((runtime, helper)));
+        self
+    }
+
     /// Other accounts' shared sockets under `base`, their names looked up
     /// with `lookup`, reached through `reach` when given (tests).
     #[must_use]
@@ -484,6 +503,13 @@ impl Connector {
                 },
             }));
         };
+        self.ssh_dialer(alias, false)
+    }
+
+    /// The dialer for the host with this SSH alias. `quiet`: a connection
+    /// that never asks the person anything ([`quiet_target`]): no askpass
+    /// endpoint, so batch mode on every system, and a connect timeout.
+    fn ssh_dialer(&self, alias: &str, quiet: bool) -> Result<Arc<dyn Dialer>, String> {
         crabitty_session_transport::validate_alias(alias)
             .map_err(|e| format!("not an SSH alias: {e:?}"))?;
         let remote_command = self
@@ -492,6 +518,13 @@ impl Connector {
             .host
             .get(alias)
             .and_then(|h| h.remote_command.clone());
+        if quiet {
+            return Ok(Arc::new(SshDialer {
+                target: quiet_target(alias, remote_command),
+                options: self.ssh.clone(),
+                prompts: None,
+            }));
+        }
         let (askpass, tool, prompts) = match self.askpass() {
             Some((env, tool, p)) => (Some(env), tool, Some(p)),
             None => (None, PathBuf::new(), None),
@@ -515,8 +548,13 @@ impl Connector {
     /// directory or helper, Windows): `ssh` runs in batch mode.
     #[allow(clippy::type_complexity)]
     fn askpass(&self) -> Option<(Arc<dyn AskpassEnv>, PathBuf, Arc<Prompts>)> {
-        let runtime = crabitty_config::dirs::AppDirs::from_env()?.runtime?;
-        let tool = self.session_binary.clone().or_else(session_binary)?;
+        let (runtime, tool) = match &self.askpass_at {
+            Some(at) => (at.0.clone(), at.1.clone()),
+            None => (
+                crabitty_config::dirs::AppDirs::from_env()?.runtime?,
+                self.session_binary.clone().or_else(session_binary)?,
+            ),
+        };
         let prompts = Arc::new(Prompts::default());
         let server = AskpassServer::start_with_limit(
             &runtime,
@@ -1903,7 +1941,25 @@ impl SessionConnector for Connector {
         name: &str,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn ChannelLink>, String> {
-        self.open_host_channel(host, plugin, name, waker)
+        self.open_host_channel(host, plugin, name, waker, None)
+    }
+
+    /// The quiet open (`channels4.open-host-quiet`): a connection to `host`
+    /// that is up is used whichever kind made it; otherwise a quiet dial
+    /// of its own (batch mode on every system, a connect timeout of
+    /// [`QUIET_CONNECT_TIMEOUT`] seconds, no askpass endpoint, the
+    /// questions pointed nowhere), never an ordinary dial that may be
+    /// waiting on the person. No `Opened` within `timeout_ms` closes it as
+    /// `offline`.
+    fn open_channel_quiet(
+        &self,
+        host: &str,
+        plugin: &str,
+        name: &str,
+        timeout_ms: u32,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn ChannelLink>, String> {
+        self.open_host_channel(Some(host), plugin, name, waker, Some(timeout_ms))
     }
 
     fn attach_layout(
@@ -2102,14 +2158,76 @@ const MAX_SENTENCE: usize = 256;
 /// what may be in flight on a channel).
 const MAX_QUEUED: usize = 1024 * 1024;
 
-/// The connections that carry channels to a host: one per host (the alias
-/// exactly as given; `None` for the local daemon), each served by its own
-/// thread. An open is sent to a thread only while this map is locked, and
-/// a thread leaves the map (under the same lock) only when it has no
-/// channel and nothing queued, so no open is ever lost.
+/// The connect timeout of a quiet connection, in seconds (`ssh`'s
+/// `ConnectTimeout`).
+pub const QUIET_CONNECT_TIMEOUT: u16 = 4;
+
+/// The bounds of a quiet open's deadline (milliseconds), as the plugin
+/// API gives them.
+const QUIET_DEADLINE_MIN: u32 = 1000;
+const QUIET_DEADLINE_MAX: u32 = 30_000;
+
+/// The target of a connection that never asks the person anything: no
+/// askpass endpoint (so `BatchMode=yes` on Linux, macOS and Windows, and
+/// `ssh` loses the inherited askpass and display variables) and a connect
+/// timeout of [`QUIET_CONNECT_TIMEOUT`].
+fn quiet_target(alias: &str, remote_command: Option<String>) -> SshTarget {
+    SshTarget {
+        alias: alias.to_owned(),
+        remote_command,
+        askpass: None,
+        tool: PathBuf::new(),
+        extra: Vec::new(),
+        connect_timeout: Some(QUIET_CONNECT_TIMEOUT),
+    }
+}
+
+/// Which connection to a host carries a channel: the alias exactly as
+/// given (`None`: the local daemon) and whether it was dialled quietly. A
+/// quiet dial never asks, an ordinary one may be waiting on a question,
+/// so the two are never confused.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct HostKey {
+    host: Option<String>,
+    quiet: bool,
+}
+
+/// One host connection's thread as the map knows it.
+struct HostEntry {
+    tx: std::sync::mpsc::Sender<HostOp>,
+    /// The connection is made (its hello done) and not known to be lost:
+    /// set by the thread. Only such a connection is shared across kinds.
+    up: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The connections that carry channels to a host: at most one ordinary
+/// and one quiet per host, each served by its own thread. An open is sent
+/// to a thread only while this map is locked, and a thread leaves the map
+/// (under the same lock) only when it has no channel and nothing queued,
+/// so no open is ever lost.
+///
+/// Which one an open takes: an ordinary open its own kind's connection,
+/// else a quiet one that is up, else a new ordinary dial. A quiet open an
+/// ordinary connection that is up (one a sign-in made), else its own
+/// kind's (a quiet dial in progress never asks, so waiting on it is safe),
+/// else a new quiet dial: never an ordinary dial in progress, which may be
+/// waiting on a question to the person.
 #[derive(Default)]
 struct HostConns {
-    map: Mutex<std::collections::HashMap<Option<String>, std::sync::mpsc::Sender<HostOp>>>,
+    map: Mutex<std::collections::HashMap<HostKey, HostEntry>>,
+}
+
+/// The keys an open may use, in order, and whether each must be up.
+fn host_candidates(host: Option<&str>, quiet: bool) -> [(HostKey, bool); 2] {
+    let key = |quiet| HostKey {
+        host: host.map(str::to_owned),
+        quiet,
+    };
+    if quiet {
+        [(key(false), true), (key(true), false)]
+    } else {
+        [(key(false), false), (key(true), true)]
+    }
 }
 
 /// What a host connection's thread is asked to do.
@@ -2136,18 +2254,73 @@ struct LinkShared {
     queued: std::sync::atomic::AtomicUsize,
     /// The window closed it: nothing more is reported or opened.
     closed: std::sync::atomic::AtomicBool,
+    /// `Opened` was reported (set under `updates`' lock).
+    opened: std::sync::atomic::AtomicBool,
+    /// `Closed` was reported: nothing follows (set under `updates`' lock).
+    ended: std::sync::atomic::AtomicBool,
     waker: Arc<dyn Waker>,
 }
 
 impl LinkShared {
+    fn new(waker: Arc<dyn Waker>) -> Self {
+        Self {
+            updates: Mutex::new(Vec::new()),
+            queued: std::sync::atomic::AtomicUsize::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            opened: std::sync::atomic::AtomicBool::new(false),
+            ended: std::sync::atomic::AtomicBool::new(false),
+            waker,
+        }
+    }
+
+    /// Reports `u`, unless the window closed the link or a close was
+    /// reported already (a deadline that passed first): nothing follows a
+    /// `Closed`.
     fn push(&self, u: ChannelUpdate) {
-        if !self.closed.load(Ordering::SeqCst) {
-            let mut q = lock(&self.updates);
-            if let ChannelUpdate::Data(b) = &u {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut q = lock(&self.updates);
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        match &u {
+            ChannelUpdate::Data(b) => {
                 self.queued.fetch_add(b.len(), Ordering::SeqCst);
             }
-            q.push(u);
+            ChannelUpdate::Opened => self.opened.store(true, Ordering::SeqCst),
+            ChannelUpdate::Closed { .. } => self.ended.store(true, Ordering::SeqCst),
         }
+        q.push(u);
+    }
+
+    /// Whether the channel is still wanted: neither closed by the window
+    /// nor ended (a quiet open whose deadline passed).
+    fn wanted(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst) && !self.ended.load(Ordering::SeqCst)
+    }
+
+    /// A quiet open's deadline passed: when the channel has not opened
+    /// (and nothing ended it), it closes as `offline` with `reason`.
+    /// Whatever the connection's thread reports later is dropped; the
+    /// window's close of the link then tells the thread.
+    fn expire(&self, reason: String) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut q = lock(&self.updates);
+        if self.opened.load(Ordering::SeqCst) || self.ended.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.ended.store(true, Ordering::SeqCst);
+        q.push(ChannelUpdate::Closed {
+            cause: ChannelCloseCause::Error,
+            reason,
+            kind: Some(ReachKind::Offline),
+        });
+        drop(q);
+        self.waker.wake();
+        true
     }
 
     /// Whether more data may be read for the window: what the other side
@@ -2164,11 +2337,11 @@ impl LinkShared {
         std::mem::take(&mut *q)
     }
 
-    fn fail(&self, cause: ChannelCloseCause, reason: String) {
+    fn fail(&self, cause: ChannelCloseCause, reason: String, kind: ReachKind) {
         self.push(ChannelUpdate::Closed {
             cause,
             reason,
-            kind: None,
+            kind: Some(kind),
         });
         self.waker.wake();
     }
@@ -2303,14 +2476,120 @@ fn close_reason(host: Option<&str>, cause: ChannelCloseCause, e: &ClientError) -
     }
 }
 
+/// What a failed send means for the channel: `None` when the message
+/// was over the daemon's cap for one message (it is dropped, as the
+/// window drops one over the plugin API's cap, and the channel stays);
+/// else why the channel ended.
+fn send_failure(e: &ClientError) -> Option<ChannelCloseCause> {
+    match e {
+        ClientError::Protocol(crabitty_session_proto::ProtoError::TooLarge { .. }) => None,
+        e => Some(close_cause(e)),
+    }
+}
+
+// ------------------------------------------- why a channel closed, as a kind
+
+/// The session transport's kind as the plugin host's: the same nine
+/// names, converted by name (the two crates do not depend on each other).
+fn reach_kind(k: crabitty_session_transport::ReachKind) -> ReachKind {
+    ReachKind::parse(k.as_str()).unwrap_or(ReachKind::Other)
+}
+
+/// Why a connection could not be made (or was lost before an open was
+/// answered), as a kind.
+fn dial_kind(e: &ClientError) -> ReachKind {
+    use crabitty_session_proto::msg::RefuseReason;
+    match e {
+        ClientError::Transport(TransportError::Ssh(f)) => {
+            reach_kind(crabitty_session_transport::ReachKind::from(f))
+        }
+        // No daemon there, the connection broke, or the hello never came.
+        ClientError::Transport(TransportError::NotRunning | TransportError::Io(_))
+        | ClientError::Timeout => ReachKind::Offline,
+        ClientError::Transport(TransportError::Peer(_)) => ReachKind::Refused,
+        ClientError::Refused {
+            reason: RefuseReason::Version,
+            ..
+        } => ReachKind::TooOld,
+        ClientError::Refused {
+            reason: RefuseReason::Forbidden,
+            ..
+        } => ReachKind::Refused,
+        _ => ReachKind::Other,
+    }
+}
+
+/// The daemon's reasons for refusing a channel, by its words (the
+/// session client hands them on as text): the plugin or channel is not
+/// there or plugins do not run there, or this connection may not open it.
+const NO_PLUGIN_WORDS: [&str; 4] = [
+    "no such plugin",
+    "the plugin serves no such channel",
+    "plugins are not running",
+    "plugin channels are not available",
+];
+const REFUSED_WORDS: [&str; 4] = [
+    "read-only clients cannot open this channel",
+    "not attached",
+    "the plugin refused the channel",
+    "No connection can open this.",
+];
+
+/// Why an open failed after the connection was made, as a kind.
+fn open_kind(e: &ClientError) -> ReachKind {
+    match e {
+        ClientError::Daemon { message, .. } => {
+            let m = message.trim();
+            if NO_PLUGIN_WORDS.contains(&m) {
+                ReachKind::NoPlugin
+            } else if REFUSED_WORDS.contains(&m)
+                // The channel's rule on who may open it (the manifest's
+                // `peers`): "Only a connection … can open this."
+                || (m.starts_with("Only a connection ") && m.ends_with(" can open this."))
+            {
+                ReachKind::Refused
+            } else {
+                ReachKind::Other
+            }
+        }
+        // Not paired, too many channels, no answer to the open.
+        ClientError::Unsupported(_) | ClientError::Timeout => ReachKind::Other,
+        other => dial_kind(other),
+    }
+}
+
+/// Why an open channel ended, as a kind: the connection lost after it was
+/// up is `offline`, the plugin there stopping `no-plugin`, anything else
+/// (a close by either side, a limit) `other`.
+fn close_kind(cause: ChannelCloseCause) -> ReachKind {
+    match cause {
+        ChannelCloseCause::LinkEnded => ReachKind::Offline,
+        ChannelCloseCause::PluginGone => ReachKind::NoPlugin,
+        _ => ReachKind::Other,
+    }
+}
+
+/// The sentence of a quiet open whose deadline passed.
+fn no_answer(host: &str) -> String {
+    sentence(&format!(
+        "{} did not answer in time",
+        crabitty_core::notify::sanitize(host, 255)
+    ))
+}
+
 impl Connector {
-    /// `SessionConnector::open_channel` (remote-sessions spec 29.2).
+    /// `SessionConnector::open_channel` (remote-sessions spec 29.2) and its
+    /// quiet form (`quiet`: the deadline in milliseconds; a host is given).
+    /// A quiet open is never sent to an ordinary dial in progress (see
+    /// [`HostConns`]), and closes as `offline` when it has not opened by
+    /// its deadline, whatever the connection's thread is still waiting on.
     fn open_host_channel(
         &self,
         host: Option<&str>,
         plugin: &str,
         name: &str,
         waker: Arc<dyn Waker>,
+        quiet: Option<u32>,
     ) -> Result<Box<dyn ChannelLink>, String> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         // What needs no network is refused at once (spec 7.2's alias rule).
@@ -2319,13 +2598,24 @@ impl Connector {
                 .map_err(|_| "This is not an SSH alias.".to_owned())?;
         }
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
-        let shared = Arc::new(LinkShared {
-            updates: Mutex::new(Vec::new()),
-            queued: std::sync::atomic::AtomicUsize::new(0),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            waker,
-        });
-        let host_key = host.map(str::to_owned);
+        let shared = Arc::new(LinkShared::new(waker));
+        let quiet = quiet.filter(|_| host.is_some());
+        if let (Some(ms), Some(h)) = (quiet, host) {
+            // The deadline runs from now, whichever connection carries it.
+            let after =
+                Duration::from_millis(u64::from(ms.clamp(QUIET_DEADLINE_MIN, QUIET_DEADLINE_MAX)));
+            let link = Arc::downgrade(&shared);
+            let reason = no_answer(h);
+            std::thread::Builder::new()
+                .name("host-channel-deadline".into())
+                .spawn(move || {
+                    std::thread::sleep(after);
+                    if let Some(l) = link.upgrade() {
+                        l.expire(reason);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
         let mut map = lock(&self.hosts.map);
         let mut op = HostOp::Open {
             key,
@@ -2333,29 +2623,40 @@ impl Connector {
             name: name.to_owned(),
             link: shared.clone(),
         };
-        if let Some(tx) = map.get(&host_key) {
-            match tx.send(op) {
+        for (k, must_be_up) in host_candidates(host, quiet.is_some()) {
+            let Some(e) = map.get(&k) else { continue };
+            if must_be_up && !e.up.load(Ordering::SeqCst) {
+                continue;
+            }
+            match e.tx.send(op) {
                 Ok(()) => {
                     return Ok(Box::new(HostLink {
                         key,
-                        tx: tx.clone(),
+                        tx: e.tx.clone(),
                         shared,
                     }));
                 }
-                // A thread that is gone without leaving the map: replaced.
+                // A thread that is gone without leaving the map: replaced
+                // when it is of this open's kind.
                 Err(std::sync::mpsc::SendError(back)) => op = back,
             }
         }
+        let own = HostKey {
+            host: host.map(str::to_owned),
+            quiet: quiet.is_some(),
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = tx.send(op);
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let me = self.twin();
-        let thread_host = host_key.clone();
+        let thread_key = own.clone();
+        let thread_up = up.clone();
         let asker = shared.waker.clone();
         std::thread::Builder::new()
             .name("host-channels".into())
-            .spawn(move || me.serve_host(thread_host, asker, rx))
+            .spawn(move || me.serve_host(thread_key, thread_up, asker, rx))
             .map_err(|e| e.to_string())?;
-        map.insert(host_key, tx.clone());
+        map.insert(own, HostEntry { tx: tx.clone(), up });
         drop(map);
         Ok(Box::new(HostLink { key, tx, shared }))
     }
@@ -2364,28 +2665,36 @@ impl Connector {
     /// the daemon; over ssh as listing that host's sessions does, which may
     /// start the daemon there), then opens, feeds and reads its channels
     /// until the last one closed or the connection ended, and leaves the
-    /// map. `ssh`'s questions (a password, a passphrase, a host key) are
-    /// asked in the window `asker` wakes, as for an attachment.
+    /// map. On an ordinary connection `ssh`'s questions (a password, a
+    /// passphrase, a host key) are asked in the window `asker` wakes, as
+    /// for an attachment; a quiet one asks nothing and does not point the
+    /// questions anywhere. Every close carries its kind.
     fn serve_host(
         self,
-        host: Option<String>,
+        key: HostKey,
+        up: Arc<std::sync::atomic::AtomicBool>,
         asker: Arc<dyn Waker>,
         rx: std::sync::mpsc::Receiver<HostOp>,
     ) {
-        let h = host.as_deref();
-        if h.is_some() {
+        let h = key.host.as_deref();
+        if h.is_some() && !key.quiet {
             crabitty_core::instance::set_askpass_waker(asker);
         }
-        let dialed = match self.dialer(h, false) {
+        let dialer = match h {
+            Some(alias) if key.quiet => self.ssh_dialer(alias, true),
+            _ => self.dialer(h, false),
+        };
+        let dialed = match dialer {
             Ok(d) => Connection::dial(d, self.hello(Purpose::Other), self.timing())
                 .map(|c| self.prepared(c))
-                .map_err(|e| dial_failure(h, &e)),
-            Err(why) => Err(sentence(&why)),
+                .map_err(|e| (dial_failure(h, &e), dial_kind(&e))),
+            Err(why) => Err((sentence(&why), ReachKind::Other)),
         };
         let mut conn = match dialed {
             Ok(c) => c,
-            Err(why) => return self.leave_host(&host, &rx, Some(&why)),
+            Err((why, kind)) => return self.leave_host(&key, &rx, Some((why.as_str(), kind))),
         };
+        up.store(true, Ordering::SeqCst);
         let need = crabitty_session_proto::features::PLUGIN_CHANNELS
             | crabitty_session_proto::features::CHANNELS_UNATTACHED;
         let old = conn.server().features & need != need;
@@ -2402,7 +2711,7 @@ impl Connector {
                 match rx.try_recv() {
                     Ok(op) => Some(op),
                     Err(_) => {
-                        map.remove(&host);
+                        map.remove(&key);
                         return;
                     }
                 }
@@ -2412,57 +2721,61 @@ impl Connector {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                     // Every link and the map let go: nothing more comes.
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        return self.leave_host(&host, &rx, None);
+                        return self.leave_host(&key, &rx, None);
                     }
                 }
             };
             let mut busy = op.is_some();
             match op {
                 Some(HostOp::Open {
-                    key,
+                    key: chan,
                     plugin,
                     name,
                     link,
                 }) => {
-                    if link.closed.load(Ordering::SeqCst) {
-                        // Closed before it was opened.
+                    if !link.wanted() {
+                        // Closed, or its deadline passed, before it was
+                        // opened.
                     } else if old {
-                        link.fail(ChannelCloseCause::Refused, too_old(h));
+                        link.fail(ChannelCloseCause::Refused, too_old(h), ReachKind::TooOld);
                     } else {
                         match conn.open_channel(&plugin, &name) {
                             Ok(c) => {
                                 link.push(ChannelUpdate::Opened);
                                 link.waker.wake();
-                                chans.insert(key, (c, link));
+                                chans.insert(chan, (c, link));
                             }
                             Err(e) => {
                                 let cause = match e {
                                     ClientError::Daemon { .. } => ChannelCloseCause::Refused,
                                     _ => ChannelCloseCause::Error,
                                 };
-                                link.fail(cause, open_failure(h, &e));
+                                link.fail(cause, open_failure(h, &e), open_kind(&e));
                             }
                         }
                     }
                 }
-                Some(HostOp::Data { key, bytes }) => {
-                    if let Some((c, link)) = chans.get_mut(&key)
+                Some(HostOp::Data { key: chan, bytes }) => {
+                    if let Some((c, link)) = chans.get_mut(&chan)
                         && let Err(e) = c.send(&bytes)
+                        && let Some(cause) = send_failure(&e)
                     {
-                        let cause = close_cause(&e);
-                        link.fail(cause, close_reason(h, cause, &e));
-                        chans.remove(&key);
+                        link.fail(cause, close_reason(h, cause, &e), close_kind(cause));
+                        if cause == ChannelCloseCause::LinkEnded {
+                            up.store(false, Ordering::SeqCst);
+                        }
+                        chans.remove(&chan);
                     }
                 }
                 // Dropping the handle tells the daemon's plugin.
-                Some(HostOp::Close { key }) => {
-                    chans.remove(&key);
+                Some(HostOp::Close { key: chan }) => {
+                    chans.remove(&chan);
                 }
                 None => {}
             }
             // What arrived, and what ended.
             let mut ended = Vec::new();
-            for (key, (c, link)) in &mut chans {
+            for (chan, (c, link)) in &mut chans {
                 let mut got = false;
                 while link.has_room() {
                     match c.recv(Duration::ZERO) {
@@ -2473,13 +2786,18 @@ impl Connector {
                         Ok(None) => break,
                         Err(e) => {
                             let cause = close_cause(&e);
+                            if cause == ChannelCloseCause::LinkEnded {
+                                // Not shared with an open of the other kind
+                                // any more.
+                                up.store(false, Ordering::SeqCst);
+                            }
                             link.push(ChannelUpdate::Closed {
                                 cause,
                                 reason: close_reason(h, cause, &e),
-                                kind: None,
+                                kind: Some(close_kind(cause)),
                             });
                             got = true;
-                            ended.push(*key);
+                            ended.push(*chan);
                             break;
                         }
                     }
@@ -2489,8 +2807,8 @@ impl Connector {
                     busy = true;
                 }
             }
-            for key in ended {
-                chans.remove(&key);
+            for chan in ended {
+                chans.remove(&chan);
             }
             wait = if busy {
                 POLL_BUSY
@@ -2500,20 +2818,20 @@ impl Connector {
         }
     }
 
-    /// Leaves the map; every open still queued fails with `why` (the
-    /// connection was never made), or is dropped.
+    /// Leaves the map; every open still queued fails with `why` and its
+    /// kind (the connection was never made), or is dropped.
     fn leave_host(
         &self,
-        host: &Option<String>,
+        key: &HostKey,
         rx: &std::sync::mpsc::Receiver<HostOp>,
-        why: Option<&str>,
+        why: Option<(&str, ReachKind)>,
     ) {
         let mut map = lock(&self.hosts.map);
-        map.remove(host);
+        map.remove(key);
         drop(map);
         while let Ok(op) = rx.try_recv() {
-            if let (HostOp::Open { link, .. }, Some(why)) = (op, why) {
-                link.fail(ChannelCloseCause::Error, why.to_owned());
+            if let (HostOp::Open { link, .. }, Some((why, kind))) = (op, why) {
+                link.fail(ChannelCloseCause::Error, why.to_owned(), kind);
             }
         }
     }
@@ -3333,12 +3651,7 @@ mod host_channel_tests {
     /// channel is not read until the window took what waits.
     #[test]
     fn data_waiting_for_the_window_is_bounded() {
-        let l = LinkShared {
-            updates: Mutex::new(Vec::new()),
-            queued: std::sync::atomic::AtomicUsize::new(0),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            waker: Arc::new(Wake),
-        };
+        let l = LinkShared::new(Arc::new(Wake));
         let mut pushed = 0;
         while l.has_room() {
             l.push(ChannelUpdate::Data(vec![0; 64 * 1024]));
@@ -3558,6 +3871,220 @@ mod host_channel_tests {
             close_reason(None, ChannelCloseCause::LinkEnded, &lost),
             "The connection to the session daemon was lost: the session daemon stopped answering."
         );
+    }
+
+    /// If the conversion were broken, a kind the transport gives would
+    /// reach the plugin as another kind (or as `other`): every one of the
+    /// nine keeps its name, and both sides have exactly nine.
+    #[test]
+    fn the_transports_kinds_reach_the_plugin_host_by_name() {
+        assert_eq!(
+            crabitty_session_transport::ReachKind::ALL.len(),
+            ReachKind::ALL.len()
+        );
+        for t in crabitty_session_transport::ReachKind::ALL {
+            assert_eq!(reach_kind(t).as_str(), t.as_str(), "{t:?}");
+        }
+    }
+
+    /// If a failure lost its kind, a quiet search would show a host that
+    /// wants a password, lacks the program or is switched off as the same
+    /// thing: each way a channel to a host fails or ends has the kind the
+    /// plugin API names for it, and the sentences stay as they were.
+    #[test]
+    fn every_way_a_host_channel_fails_or_ends_has_its_kind() {
+        use crabitty_session_proto::msg::RefuseReason;
+        let ssh = |f: SshFailure| ClientError::Transport(TransportError::Ssh(f));
+        // `ssh` failures, through the transport's own mapping.
+        for (f, k) in [
+            (SshFailure::Refused, ReachKind::Offline),
+            (SshFailure::TimedOut, ReachKind::Offline),
+            (SshFailure::NameNotResolved, ReachKind::Offline),
+            (SshFailure::PermissionDenied, ReachKind::NeedsSignIn),
+            (SshFailure::HostKeyUnknown, ReachKind::HostKeyUnknown),
+            (SshFailure::HostKeyChanged, ReachKind::HostKeyChanged),
+            (SshFailure::CommandNotFound, ReachKind::NoProgram),
+            (
+                SshFailure::Other {
+                    message: "x".into(),
+                    exit: Some(1),
+                },
+                ReachKind::Other,
+            ),
+        ] {
+            assert_eq!(dial_kind(&ssh(f.clone())), k, "{f:?}");
+            // The same failure seen when an open finds the connection
+            // gone keeps its kind.
+            assert_eq!(open_kind(&ssh(f.clone())), k, "{f:?}");
+        }
+        // No daemon, a broken connection, no hello in time.
+        assert_eq!(
+            dial_kind(&ClientError::Transport(TransportError::NotRunning)),
+            ReachKind::Offline
+        );
+        assert_eq!(
+            dial_kind(&ClientError::Transport(TransportError::Io(
+                std::io::Error::other("broken pipe")
+            ))),
+            ReachKind::Offline
+        );
+        assert_eq!(dial_kind(&ClientError::Timeout), ReachKind::Offline);
+        // The daemon there too old, or refusing this peer.
+        let refused = |reason| ClientError::Refused {
+            reason,
+            message: "m".into(),
+        };
+        assert_eq!(
+            dial_kind(&refused(RefuseReason::Version)),
+            ReachKind::TooOld
+        );
+        assert_eq!(
+            dial_kind(&refused(RefuseReason::Forbidden)),
+            ReachKind::Refused
+        );
+        assert_eq!(dial_kind(&refused(RefuseReason::Limit)), ReachKind::Other);
+        assert_eq!(
+            dial_kind(&ClientError::Transport(TransportError::Peer("uid".into()))),
+            ReachKind::Refused
+        );
+        // The daemon's refusals of a channel, by its words.
+        let daemon = |m: &str| ClientError::Daemon {
+            code: ErrorCode::Failed,
+            message: m.into(),
+        };
+        for m in NO_PLUGIN_WORDS {
+            assert_eq!(open_kind(&daemon(m)), ReachKind::NoPlugin, "{m}");
+        }
+        for m in REFUSED_WORDS {
+            assert_eq!(open_kind(&daemon(m)), ReachKind::Refused, "{m}");
+        }
+        assert_eq!(
+            open_kind(&daemon(
+                "Only a connection from this machine or over ssh can open this."
+            )),
+            ReachKind::Refused
+        );
+        assert_eq!(open_kind(&daemon("too many channels")), ReachKind::Other);
+        assert_eq!(open_kind(&ClientError::Timeout), ReachKind::Other);
+        // An open channel's end.
+        assert_eq!(close_kind(ChannelCloseCause::LinkEnded), ReachKind::Offline);
+        assert_eq!(
+            close_kind(ChannelCloseCause::PluginGone),
+            ReachKind::NoPlugin
+        );
+        for c in [
+            ChannelCloseCause::Normal,
+            ChannelCloseCause::Limit,
+            ChannelCloseCause::Detached,
+        ] {
+            assert_eq!(close_kind(c), ReachKind::Other, "{c:?}");
+        }
+        // The sentence of the deadline names the host, cleaned.
+        assert_eq!(no_answer("prox1"), "prox1 did not answer in time.");
+        assert!(!no_answer("a\u{1b}[2Jb\nc").chars().any(char::is_control));
+    }
+
+    /// If a quiet dial were built as an ordinary one, it could open a
+    /// password, passphrase or host-key window, or wait as long as `ssh`
+    /// likes: on Linux, macOS and Windows alike it runs in batch mode with
+    /// a connect timeout of four seconds, without an askpass endpoint, and
+    /// loses the inherited askpass and display variables.
+    #[test]
+    fn a_quiet_dial_never_asks_and_gives_up_after_four_seconds() {
+        let t = quiet_target("prox1", None);
+        assert!(t.askpass.is_none());
+        assert_eq!(t.connect_timeout, Some(4));
+        for windows in [false, true] {
+            let args: Vec<String> =
+                crabitty_session_transport::ssh_args(&t, &SshOptions::default(), windows)
+                    .unwrap()
+                    .into_iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+            assert!(args.iter().any(|a| a == "BatchMode=yes"), "{args:?}");
+            assert!(args.iter().any(|a| a == "ConnectTimeout=4"), "{args:?}");
+            assert!(
+                crabitty_session_transport::ssh_env(&t, windows)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(!crabitty_session_transport::ssh_env_removed(&t, windows).is_empty());
+        }
+    }
+
+    /// If a quiet open could be queued behind an ordinary dial in
+    /// progress, it would wait on a password question it may not ask: a
+    /// quiet open takes an ordinary connection only when it is up, and an
+    /// ordinary open a quiet one only when it is up.
+    #[test]
+    fn a_quiet_open_never_waits_on_an_ordinary_dial() {
+        let key = |quiet| HostKey {
+            host: Some("prox1".into()),
+            quiet,
+        };
+        assert_eq!(
+            host_candidates(Some("prox1"), true),
+            [(key(false), true), (key(true), false)]
+        );
+        assert_eq!(
+            host_candidates(Some("prox1"), false),
+            [(key(false), false), (key(true), true)]
+        );
+    }
+
+    /// If the deadline did not close an unopened channel, or a late answer
+    /// followed it, a quiet search would wait on a host that does not
+    /// answer, or see a channel open after it was told it closed: the
+    /// deadline closes it as `offline` once, nothing follows, and an
+    /// opened channel is left alone.
+    #[test]
+    fn the_deadline_closes_an_unopened_channel_as_offline_and_nothing_follows() {
+        let l = LinkShared::new(Arc::new(Wake));
+        assert!(l.wanted());
+        assert!(l.expire("prox1 did not answer in time.".into()));
+        assert!(!l.wanted());
+        assert!(!l.expire("again".into()), "closed twice");
+        l.push(ChannelUpdate::Opened);
+        l.push(ChannelUpdate::Data(b"late".to_vec()));
+        let u = l.take();
+        assert_eq!(u.len(), 1, "something followed the close");
+        assert!(matches!(
+            &u[0],
+            ChannelUpdate::Closed {
+                cause: ChannelCloseCause::Error,
+                kind: Some(ReachKind::Offline),
+                reason,
+            } if reason == "prox1 did not answer in time."
+        ));
+        // Opened before the deadline: the deadline does nothing.
+        let l = LinkShared::new(Arc::new(Wake));
+        l.push(ChannelUpdate::Opened);
+        assert!(!l.expire("late".into()));
+        assert!(l.wanted());
+        assert_eq!(l.take().len(), 1);
+    }
+
+    /// If a message over the daemon's own cap for one message ended the
+    /// channel, the plugin would be told the connection was lost when it
+    /// was not: such a message is dropped and the channel stays, as the
+    /// window drops one over the plugin API's cap; real ends keep their
+    /// causes.
+    #[test]
+    fn a_message_over_the_daemons_cap_is_dropped_and_the_channel_stays() {
+        let big = ClientError::Protocol(crabitty_session_proto::ProtoError::TooLarge {
+            what: "channel message",
+            limit: 1024,
+        });
+        assert_eq!(send_failure(&big), None);
+        let lost = ClientError::Transport(TransportError::Io(std::io::Error::other(
+            "the session daemon stopped answering",
+        )));
+        assert_eq!(send_failure(&lost), Some(ChannelCloseCause::LinkEnded));
+        let gone = ClientError::Transport(TransportError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            format!("{CLOSED_PREFIX}the plugin stopped"),
+        )));
+        assert_eq!(send_failure(&gone), Some(ChannelCloseCause::PluginGone));
     }
 
     #[cfg(target_os = "linux")]
