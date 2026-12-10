@@ -1849,6 +1849,17 @@ pub enum CommandEvent {
 /// Most entries a [`CommandLog`] holds before it counts losses as a gap.
 pub const MAX_COMMAND_EVENTS: usize = 1024;
 
+/// Most finished records, and most capture events, a [`CommandLog`] keeps
+/// while it is held for a plugin that is starting ([`CommandLog::hold`]):
+/// the plugin host's queue of one plugin holds as many, so everything held
+/// fits the queue of the plugin it was held for.
+pub const MAX_HELD_EVENTS: usize = 1024;
+
+/// Most bytes (estimated as the plugin host's queue counts them) of
+/// finished records, and of capture events, kept while held: the plugin
+/// host's byte limit of one plugin's queue.
+pub const MAX_HELD_BYTES: usize = 1 << 20;
+
 /// An in-process event list of finished commands that Phase 4 plugins
 /// (audit and logging) subscribe to. While nobody is attached, records are
 /// only counted; attaching or draining after losses yields a
@@ -1861,6 +1872,23 @@ pub struct CommandLog {
 #[derive(Debug, Default)]
 struct LogInner {
     attached: bool,
+    /// Held for a plugin that is starting: nothing is drained, and the
+    /// queues keep at most [`MAX_HELD_EVENTS`] and [`MAX_HELD_BYTES`] each.
+    held: bool,
+    /// Estimated bytes of the finished records queued.
+    queue_bytes: usize,
+    /// Estimated bytes of the capture events queued.
+    capture_bytes: usize,
+    /// Commands whose capture events were not kept while held (over the
+    /// held bounds), since the last drain.
+    held_lost: u64,
+    /// A capture event was over the held bounds: every later one is not
+    /// kept either until the next drain, so what is kept stays in order.
+    held_full: bool,
+    /// The first `begin` not kept since then: an `end` of an earlier
+    /// command is a command of its own lost, a later one is counted with
+    /// its `begin`.
+    held_first_begin: Option<u64>,
     queue: VecDeque<CommandEvent>,
     missed: u64,
     /// Capture events (API 1.3), apart from the 1.0 queue.
@@ -1896,11 +1924,56 @@ pub struct CaptureDrain {
     /// second), since the last drain: one gap each flood. The host tells
     /// them as a loss of its own limit.
     pub flood: u64,
+    /// Commands whose capture events were not kept while the log was held
+    /// for a plugin that was starting (over [`MAX_HELD_EVENTS`] or
+    /// [`MAX_HELD_BYTES`]), since the last drain.
+    pub held_lost: u64,
+}
+
+/// The size of a finished record as the plugin host's queue estimates its
+/// `command-finished` event.
+fn record_size(r: &CommandRecord) -> usize {
+    96 + r.command.as_ref().map_or(0, String::len) + r.cwd.as_ref().map_or(0, String::len)
+}
+
+/// The words of a command's facts, as a capture event carries them.
+fn facts_size(f: &CommandFacts) -> usize {
+    let o = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    o(&f.host)
+        + o(&f.profile)
+        + o(&f.session_name)
+        + o(&f.window_title)
+        + o(&f.tab_title)
+        + o(&f.user)
+        + if f.via.is_some() { 512 } else { 0 }
+}
+
+/// The size of a capture event, about as the plugin host's queue counts
+/// it.
+fn capture_event_size(e: &crate::plugins::CaptureEvent) -> usize {
+    use crate::plugins::CaptureEvent as E;
+    let o = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    match e {
+        E::Begin(b) => 160 + o(&b.command_line) + o(&b.cwd) + facts_size(&b.facts),
+        E::End(r) => {
+            64 + o(&r.command)
+                + o(&r.cwd)
+                + facts_size(&r.facts)
+                + r.outcome.typed_by.iter().map(|t| t.len() + 8).sum::<usize>()
+        }
+        E::Elevated(x) => 48 + x.how.len() + o(&x.by),
+        E::Data { bytes, .. } => 32 + bytes.len(),
+        E::Cut { sgr, .. } => 32 + sgr.len(),
+        _ => 48,
+    }
 }
 
 impl LogInner {
+    /// Queues the gap of the records missed so far. Not while held: then
+    /// the records missed over the held bounds stay counted (every later
+    /// one is missed too, so the order holds) until the hold ends.
     fn flush_gap(&mut self) {
-        if self.missed > 0 && self.queue.len() < MAX_COMMAND_EVENTS {
+        if self.missed > 0 && self.queue.len() < MAX_COMMAND_EVENTS && !self.held {
             self.queue.push_back(CommandEvent::Gap {
                 missed: std::mem::take(&mut self.missed),
             });
@@ -1925,16 +1998,53 @@ impl CommandLog {
     pub fn detach(&self) {
         let mut i = lock(&self.inner);
         i.attached = false;
+        i.held = false;
         i.missed += i.queue.len() as u64;
         i.queue.clear();
+        i.queue_bytes = 0;
         // The 1.0 gap covers them: capture events are only for listeners.
         i.capture.clear();
+        i.capture_bytes = 0;
         i.capture_missed = 0;
+        i.held_lost = 0;
+        i.held_full = false;
+        i.held_first_begin = None;
     }
 
     /// Whether a subscriber is attached.
     pub fn is_attached(&self) -> bool {
         lock(&self.inner).attached
+    }
+
+    /// Holds the log for a plugin that is starting (`true`), or ends the
+    /// hold. While held, the reader does not drain it, and it keeps at
+    /// most [`MAX_HELD_EVENTS`] records and as many capture events, each
+    /// queue at most [`MAX_HELD_BYTES`]; more records are counted as
+    /// missed (a gap), and from the first capture event over the bounds
+    /// none is kept until the next drain: their commands are counted as
+    /// [`CaptureDrain::held_lost`].
+    pub fn hold(&self, on: bool) {
+        lock(&self.inner).held = on;
+    }
+
+    /// Whether the log is held for a plugin that is starting.
+    pub fn is_held(&self) -> bool {
+        lock(&self.inner).held
+    }
+
+    /// Finished records queued and counted as missed: the commands a
+    /// plugin that stops starting now would not be given.
+    pub fn pending_commands(&self) -> u64 {
+        let i = lock(&self.inner);
+        let queued = i
+            .queue
+            .iter()
+            .map(|e| match e {
+                CommandEvent::Finished(_) => 1,
+                CommandEvent::Gap { missed } => *missed,
+            })
+            .sum::<u64>();
+        queued + i.missed
     }
 
     /// Adds a record (or counts it as missed): `true` when it was kept,
@@ -1946,10 +2056,14 @@ impl CommandLog {
             return false;
         }
         i.flush_gap();
-        if i.missed > 0 || i.queue.len() >= MAX_COMMAND_EVENTS {
+        let size = record_size(&record);
+        let over_held = i.held
+            && (i.queue.len() >= MAX_HELD_EVENTS || i.queue_bytes + size > MAX_HELD_BYTES);
+        if i.missed > 0 || i.queue.len() >= MAX_COMMAND_EVENTS || over_held {
             i.missed += 1;
             return false;
         }
+        i.queue_bytes += size;
         i.queue.push_back(CommandEvent::Finished(record));
         true
     }
@@ -1958,6 +2072,7 @@ impl CommandLog {
     pub fn drain(&self) -> Vec<CommandEvent> {
         let mut i = lock(&self.inner);
         let out: Vec<_> = i.queue.drain(..).collect();
+        i.queue_bytes = 0;
         if i.attached {
             i.flush_gap();
         }
@@ -1972,10 +2087,35 @@ impl CommandLog {
         if !i.attached {
             return false;
         }
+        let size = capture_event_size(&event);
+        if i.held
+            && (i.held_full
+                || i.capture.len() >= MAX_HELD_EVENTS
+                || i.capture_bytes + size > MAX_HELD_BYTES)
+        {
+            i.held_full = true;
+            // Counted in commands: a `begin`, or an `end` whose `begin`
+            // was kept.
+            use crate::plugins::CaptureEvent as E;
+            match &event {
+                E::Begin(b) => {
+                    i.held_lost += 1;
+                    if i.held_first_begin.is_none() {
+                        i.held_first_begin = Some(b.facts.capture);
+                    }
+                }
+                E::End(r) if i.held_first_begin.is_none_or(|f| r.facts.capture < f) => {
+                    i.held_lost += 1;
+                }
+                _ => {}
+            }
+            return false;
+        }
         if i.capture.len() >= MAX_CAPTURE_EVENTS {
             i.capture_missed += 1;
             return false;
         }
+        i.capture_bytes += size;
         i.capture.push_back(event);
         true
     }
@@ -1983,10 +2123,14 @@ impl CommandLog {
     /// The capture events queued, oldest first, and how many were lost.
     pub fn drain_capture(&self) -> CaptureDrain {
         let mut i = lock(&self.inner);
+        i.capture_bytes = 0;
+        i.held_full = false;
+        i.held_first_begin = None;
         CaptureDrain {
             events: i.capture.drain(..).collect(),
             lost: std::mem::take(&mut i.capture_missed),
             flood: std::mem::take(&mut i.flood),
+            held_lost: std::mem::take(&mut i.held_lost),
         }
     }
 
@@ -2206,6 +2350,90 @@ mod tests {
         assert_eq!(log.drain(), [CommandEvent::Finished(record(-2))]);
         log.detach();
         assert!(!log.is_attached());
+    }
+
+    /// Broken, this shows records or capture events of a log held for a
+    /// starting plugin dropped inside the bound, kept past it, a gap put
+    /// in front of later records instead of after the kept ones, or the
+    /// earlier gap (before anyone listened) lost.
+    #[test]
+    fn a_held_log_keeps_its_bound_then_counts_a_gap_in_order() {
+        use crate::plugins::{CaptureEvent, CommandElevated};
+        let ev = |n: u64| {
+            CaptureEvent::Elevated(CommandElevated {
+                capture: n,
+                pane: PaneId(1),
+                how: "root".into(),
+                by: None,
+            })
+        };
+        let log = CommandLog::new();
+        log.push(record(1));
+        log.attach();
+        log.hold(true);
+        assert!(log.is_held());
+        for n in 0..MAX_HELD_EVENTS as i32 + 3 {
+            log.push(record(n));
+        }
+        for n in 0..MAX_HELD_EVENTS as u64 {
+            log.push_capture(ev(n));
+        }
+        let begin = |capture: u64| {
+            CaptureEvent::Begin(Box::new(crate::plugins::CommandStart {
+                window: WindowId(1),
+                tab: TabId(1),
+                pane: PaneId(1),
+                command_line: None,
+                cwd: None,
+                started_at: SystemTime::UNIX_EPOCH,
+                facts: CommandFacts {
+                    capture,
+                    ..CommandFacts::default()
+                },
+            }))
+        };
+        let end = |capture: u64| {
+            let mut r = record(0);
+            r.facts.capture = capture;
+            CaptureEvent::End(Box::new(r))
+        };
+        // Over the bound: a new command (counted at its `begin`, not again
+        // at its `end`), the `end` of one begun before (counted), and
+        // everything after the first is not kept.
+        assert!(!log.push_capture(begin(5000)));
+        assert!(!log.push_capture(end(5000)));
+        assert!(!log.push_capture(end(10)));
+        assert!(!log.push_capture(ev(7)));
+        assert_eq!(log.pending_commands(), 1 + MAX_HELD_EVENTS as u64 + 3);
+        log.hold(false);
+        let first = log.drain();
+        assert_eq!(first[0], CommandEvent::Gap { missed: 1 }, "before the hold");
+        assert_eq!(first.len(), MAX_HELD_EVENTS, "the gap and 1023 records");
+        assert_eq!(first[1], CommandEvent::Finished(record(0)));
+        let c = log.drain_capture();
+        assert_eq!(c.events.len(), MAX_HELD_EVENTS);
+        assert_eq!(c.events[0], ev(0));
+        assert_eq!((c.lost, c.held_lost), (0, 2), "two commands");
+        // The records past the bound come after the kept ones, as a gap.
+        assert_eq!(
+            log.drain(),
+            [CommandEvent::Gap { missed: 4 }],
+            "the records over the bound (the first gap took one place)"
+        );
+        // Not held: the usual bound again.
+        for n in 0..MAX_HELD_EVENTS as u64 + 2 {
+            log.push_capture(ev(n));
+        }
+        assert_eq!(log.drain_capture().events.len(), MAX_HELD_EVENTS + 2);
+        // The byte bound: a few very long command lines fill it.
+        log.hold(true);
+        let mut long = record(7);
+        long.command = Some("x".repeat(MAX_HELD_BYTES / 2));
+        assert!(log.push(long.clone()));
+        assert!(!log.push(long), "over the byte bound");
+        log.hold(false);
+        assert_eq!(log.drain().len(), 1);
+        assert_eq!(log.drain(), [CommandEvent::Gap { missed: 1 }]);
     }
 
     #[test]
