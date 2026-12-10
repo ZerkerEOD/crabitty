@@ -348,9 +348,12 @@ fn the_window_reads_the_service_log_over_the_channel() {
             50u32,
         )
             .to_bytes();
-        let h = vw::SearchResult::from_bytes(&ask(&mut svc, &mut b, vn::SEARCH, a))
+        let mut h = vw::SearchResult::from_bytes(&ask(&mut svc, &mut b, vn::SEARCH, a))
             .unwrap()
             .expect("hits");
+        // The first hit says what is searched.
+        h.hits
+            .retain(|x| x.source != crabitty_plugin_audit_log::history::SCOPE);
         if !h.pending && !h.hits.is_empty() {
             break h;
         }
@@ -596,9 +599,13 @@ fn a_service_panes_command_and_its_output_reach_the_services_log() {
             50u32,
         )
             .to_bytes();
-        vw::SearchResult::from_bytes(&ask(svc, b, vn::SEARCH, a))
+        let mut h = vw::SearchResult::from_bytes(&ask(svc, b, vn::SEARCH, a))
             .unwrap()
-            .expect("hits")
+            .expect("hits");
+        // The first hit says what is searched.
+        h.hits
+            .retain(|x| x.source != crabitty_plugin_audit_log::history::SCOPE);
+        h
     };
     // A first command: once the log has it, the service's plugin host
     // follows this pane's commands, and captures their output from then

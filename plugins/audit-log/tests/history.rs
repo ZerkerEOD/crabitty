@@ -3,16 +3,29 @@
 //! finds the pane, its timeline with stored output written through the
 //! output store from synthetic capture events, details with their verdict,
 //! the actions, hosts, invalidation, and that nothing shown undoes
-//! redaction.
+//! redaction. Then which computers a search reads: the first hit that
+//! says so, the page Enter opens on it and its actions, the tab's
+//! switches from the settings, marked computers contacted only when
+//! chosen, their lines, the badges of rows recorded over ssh, folded hits.
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use common::*;
-use crabitty_plugin_audit_log::clock::LocalTime;
-use crabitty_plugin_audit_log::history::{self, On, parse_query};
-use crabitty_plugin_audit_log::query::ExitFilter;
+use crabitty_plugin_audit_log::clock::{LocalTime, ManualClock};
+use crabitty_plugin_audit_log::directory::{self, Directory, header_word};
+use crabitty_plugin_audit_log::history::{
+    self, Ctx, History, HostState, ScopeView, Tab, line, parse_query,
+};
+use crabitty_plugin_audit_log::proto::{self, HelloInfo, Reply, Request, WireDetails};
+use crabitty_plugin_audit_log::query::{ExitFilter, Row, RowKind, RowVia};
+use crabitty_plugin_audit_log::record::{Record, body2};
+use crabitty_plugin_audit_log::remote::{self, QueryApi, Reach};
+use crabitty_plugin_audit_log::scope::{
+    self, Choice, LocalSource, Scope, Selector, SourceWord, Switches, Words,
+};
 use crabitty_plugin_audit_log::service::{Host, Service};
 use crabitty_plugin_audit_log::wit::UiEvent;
 use crabitty_plugin_rpc::api::WitError;
@@ -21,9 +34,12 @@ use crabitty_plugin_rpc::capture::{
     CaptureEvent, CommandBegin, CommandEnd, EndState, FullscreenSpan, HostKind, LostOutput,
     OutputCut, OutputData, RunDetails, names as cap,
 };
+use crabitty_plugin_rpc::hosts::ReachKind;
+use crabitty_plugin_rpc::remote::{ChannelEvent, ChannelOpened, ClientRole, names as chn};
+use crabitty_plugin_rpc::value::Bytes;
 use crabitty_plugin_rpc::value::Value;
 use crabitty_plugin_rpc::views::{
-    self as vw, BlockDetails, Body, Direction, FieldValue, Hits, Page, ViewStart, names,
+    self as vw, BlockDetails, Body, Direction, FieldValue, Hits, Page, Tone, ViewStart, names,
 };
 
 const RUN: &str = "00000000000000aa";
@@ -38,11 +54,21 @@ struct Win {
     chan: u64,
     /// Panes of a session window (`sessions.pane-info2` names a session).
     session_panes: Vec<u64>,
+    /// The SSH Manager's published host list (`shares.read`; none: not
+    /// written yet).
+    share: Option<Vec<u8>>,
 }
 
 impl Host for Win {
     fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
         match name {
+            "shares.read" => {
+                self.inner.calls.push((name.to_owned(), args.to_vec()));
+                Ok(match &self.share {
+                    Some(b) => Ok::<Bytes, WitError>(Bytes(b.clone())).to_bytes(),
+                    None => Err::<Bytes, WitError>(WitError::Gone).to_bytes(),
+                })
+            }
             cap::RUN_INFO => {
                 self.inner.calls.push((name.to_owned(), args.to_vec()));
                 Ok(Ok::<RunDetails, WitError>(RunDetails {
@@ -90,7 +116,42 @@ fn win() -> Win {
         inner: FakeHost::default(),
         chan: 100,
         session_panes: Vec::new(),
+        share: None,
     }
+}
+
+/// The SSH Manager's list: `(alias, group, env, tags, marked)`.
+fn host_list(hosts: &[(&str, &str, &str, &str, bool)]) -> Vec<u8> {
+    let mut s = format!("{} 1\n", header_word());
+    for (alias, group, env, tags, marked) in hosts {
+        s.push_str(&format!(
+            "{alias}\t{group}\t{env}\t{tags}\t{}\t{alias}\t\n",
+            u8::from(*marked)
+        ));
+    }
+    s.into_bytes()
+}
+
+/// Two groups: acme (web1, web2 marked; web9 not), other (db1 marked,
+/// tagged blue as web2 is).
+fn acme_list() -> Vec<u8> {
+    host_list(&[
+        ("web1", "acme", "prod", "", true),
+        ("web2", "acme", "", "blue", true),
+        ("web9", "acme", "", "", false),
+        ("db1", "other", "", "blue", true),
+    ])
+}
+
+/// The aliases the plugin contacted quietly, in order.
+fn contacted(h: &Win) -> Vec<String> {
+    h.inner
+        .calls
+        .iter()
+        .filter(|(n, _)| n == "channels4.open-host-quiet")
+        .filter_map(|(_, a)| <(String, String, String, u32)>::from_bytes(a).ok())
+        .map(|(alias, _, _, _)| alias)
+        .collect()
 }
 
 /// A service activated in `dir` (format 2, output stored).
@@ -215,8 +276,9 @@ fn search_once(svc: &mut Service, h: &mut Win, q: &str) -> Result<Hits, String> 
     vw::SearchResult::from_bytes(&b).unwrap()
 }
 
-/// A search asked again until nothing of this window's log is pending.
-fn search(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
+/// A search asked again until nothing of this window's log is pending,
+/// with its first hit (what is searched, or what a search will read).
+fn search_all(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         let hits = search_once(svc, h, q).expect("hits");
@@ -230,6 +292,19 @@ fn search(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
         std::thread::sleep(Duration::from_millis(20));
         tick(svc, h);
     }
+}
+
+/// [`search_all`] without its first hit (it says what is searched, or on
+/// the empty query what a search will read; checked to be there).
+fn search(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
+    let mut hits = search_all(svc, h, q);
+    assert_eq!(
+        hits.hits.first().map(|x| x.source.as_str()),
+        Some(history::SCOPE),
+        "{hits:?}"
+    );
+    hits.hits.remove(0);
+    hits
 }
 
 fn timeline(
@@ -392,7 +467,14 @@ fn the_query_lines_words() {
     assert_eq!(b.filter.window.as_deref(), Some("main"));
     assert_eq!(b.filter.words, ["Error"]);
     assert!(b.filter.output);
-    assert_eq!(b.on, [On::Here, On::Service, On::Host("proxmox".into())]);
+    assert_eq!(
+        b.words.sources,
+        [
+            SourceWord::Here,
+            SourceWord::Service,
+            SourceWord::Host("proxmox".into())
+        ]
+    );
     // Times: back from now, or local midnight of a day.
     assert_eq!(q("since:30m").filter.from, Some(now - 30 * 60_000));
     assert_eq!(q("since:2h").filter.from, Some(now - 2 * 3_600_000));
@@ -417,7 +499,7 @@ fn the_query_lines_words() {
         ]
     );
     assert_eq!(c.filter.exit, ExitFilter::Any);
-    assert!(!c.filter.running && c.on.is_empty());
+    assert!(!c.filter.running && c.words.is_empty());
     // Bounded: at most 16 words, from at most 256 characters.
     let long = (0..40)
         .map(|i| format!("w{i}"))
@@ -479,8 +561,8 @@ fn an_empty_search_lists_panes_newest_first_then_hosts() {
     assert_eq!(hits.hits[4].title, history::ADD_HOST_TITLE);
     // The session service does not run here: nothing is said about it.
     assert_eq!(hits.note.as_deref(), Some(history::NOTE_EMPTY));
-    // The form's action opened the tab at an empty search.
-    assert!(opened(&h).contains(&ViewStart::Search(String::new())));
+    // The form's action opened the tab at a search of that host.
+    assert!(opened(&h).contains(&ViewStart::Search("on:proxmox".into())));
     // A host's page and its details: its sentences and what can be done.
     let p = timeline(&mut svc, &mut h, "host:proxmox", None, Direction::Older).unwrap();
     assert_eq!(p.blocks.len(), 1);
@@ -908,7 +990,11 @@ fn output_whose_key_is_gone_reads_as_its_sentence() {
 }
 
 #[test]
-fn a_source_still_loading_does_not_hold_the_page() {
+fn this_computers_rows_show_while_a_host_is_still_connecting() {
+    // Broken, the rows of this computer wait for a host that has not
+    // answered, the page does not say it is still coming, or the first
+    // hit does not count the host (it now says how remote computers
+    // stand, where the note used to say "still loading").
     let dir = temp_dir("hist-loading");
     let mut h = win();
     let mut svc = service(&dir, &mut h);
@@ -923,16 +1009,27 @@ fn a_source_still_loading_does_not_hold_the_page() {
         )
         .to_bytes(),
     );
-    let hits = search(&mut svc, &mut h, "deploy");
-    assert_eq!(hits.hits.len(), 1, "{hits:?}");
-    assert!(hits.pending);
+    let all = search_all(&mut svc, &mut h, "deploy on:local on:proxmox");
+    assert!(all.pending, "{all:?}");
+    assert_eq!(all.hits.len(), 2, "{all:?}");
+    let first = &all.hits[0];
+    assert_eq!(first.source, history::SCOPE);
+    assert_eq!(first.title, "Searching this computer and proxmox.");
+    assert_eq!(
+        first.detail.as_deref(),
+        Some("Press Enter to change what is searched. 1 computer searched.")
+    );
+    assert_eq!(all.hits[1].title, "deploy");
+    assert_eq!(all.hits[1].source, pane(1));
+    // Not marked in the SSH Manager: read for this search only, and how
+    // to include it every time.
     assert!(
-        hits.note
+        all.note
             .as_deref()
             .unwrap()
-            .contains("proxmox: still loading."),
+            .contains(&history::note_one_search("proxmox")),
         "{:?}",
-        hits.note
+        all.note
     );
     // A bad alias is refused in the form.
     let n = h.inner.calls.len();
@@ -1169,4 +1266,1148 @@ fn a_session_panes_command_has_the_service_asked_again() {
     // The window's own recorder holds nothing of pane 9.
     assert!(!svc.recorder().unwrap().holding());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------- what is searched
+
+/// The page that says what is searched, its lines' titles in order.
+fn scope_lines(svc: &mut Service, h: &mut Win) -> Vec<String> {
+    let p = timeline(svc, h, history::SCOPE, None, Direction::Older).unwrap();
+    assert_eq!(p.title, history::SCOPE_PAGE_TITLE);
+    assert_eq!(p.note.as_deref(), Some(history::PRESS_ENTER));
+    p.blocks.into_iter().map(|b| b.command).collect()
+}
+
+/// The line of computer `alias` on that page.
+fn host_line_of(svc: &mut Service, h: &mut Win, alias: &str) -> String {
+    let p = timeline(svc, h, history::SCOPE, None, Direction::Older).unwrap();
+    p.blocks
+        .into_iter()
+        .find(|b| b.id == format!("{}{alias}", line::HOST))
+        .map(|b| b.command)
+        .unwrap_or_else(|| panic!("no line of {alias}"))
+}
+
+/// An action of a line of that page; the tab opens again at `query`.
+fn scope_act(svc: &mut Service, h: &mut Win, block: &str, a: &str, query: &str) {
+    act(svc, h, history::SCOPE, block, a).unwrap_or_else(|e| panic!("{block} {a}: {e}"));
+    assert_eq!(
+        opened(h).last(),
+        Some(&ViewStart::Search(query.to_owned())),
+        "{block} {a}"
+    );
+}
+
+/// The fast timer for a while, until `done` or 10 seconds.
+fn tick_until(svc: &mut Service, h: &mut Win, mut done: impl FnMut(&Win) -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !done(h) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        tick(svc, h);
+    }
+}
+
+#[test]
+fn the_new_words_are_read_into_the_scope_and_the_filter() {
+    // Broken, a scope word is searched as a free word, `via:` or `group:`
+    // does not narrow the rows, a quoted value loses its space, or the
+    // words do not resolve to the marked computers they name.
+    let local = LocalTime::fixed(0);
+    let q = parse_query(
+        "make on:group:acme on:tag:\"blue sky\" on:env:prod skip:db1 on:remote on:local via:web1 group:acme",
+        T,
+        &local,
+    );
+    assert_eq!(q.filter.words, ["make"]);
+    assert_eq!(q.words.sources, [SourceWord::Remote, SourceWord::Local]);
+    assert_eq!(
+        q.words.selectors,
+        [
+            Selector::Group("acme".into()),
+            Selector::Tag("blue sky".into()),
+            Selector::Env("prod".into())
+        ]
+    );
+    assert_eq!(q.words.skip, ["db1"]);
+    assert_eq!(q.filter.via.as_deref(), Some("web1"));
+    assert_eq!(q.filter.group.as_deref(), Some("acme"));
+    // Only scope words: a search of everything there.
+    assert!(!parse_query("on:remote", T, &local).is_empty());
+    // They reach the scope: the marked computers of the group, one left
+    // out by `skip:`.
+    let dir = Directory::parse(&acme_list());
+    let w = parse_query("make on:group:acme on:remote skip:web2", T, &local).words;
+    let s = scope::resolve(
+        &w,
+        Switches::default(),
+        &Choice::Nothing,
+        &dir,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    );
+    assert_eq!(s.remote, ["web1"]);
+    assert_eq!(s.left_out, ["web2"]);
+    // The empty query names the new words.
+    assert!(
+        history::NOTE_EMPTY.ends_with("on:group:name, on:remote."),
+        "{}",
+        history::NOTE_EMPTY
+    );
+}
+
+fn words_of(q: &str) -> Words {
+    parse_query(q, T, &LocalTime::fixed(0)).words
+}
+
+fn scope_of(local: &[LocalSource], remote: &[&str]) -> Scope {
+    Scope {
+        local: local.to_vec(),
+        remote: remote.iter().map(|a| (*a).to_owned()).collect(),
+        ..Scope::default()
+    }
+}
+
+fn tab_of(local: bool, remote: bool, choice: Choice) -> Tab {
+    Tab {
+        switches: Switches { local, remote },
+        choice,
+        left_out: BTreeSet::new(),
+    }
+}
+
+#[test]
+fn the_first_hit_says_what_is_searched_for_each_switch_and_choice() {
+    // Broken, a combination of the two switches and the choice reads as
+    // another (this computer said to be searched when it is not, a group
+    // or a tag missing, the count wrong or not singular for one), or the
+    // remote switch waiting for a choice is not said.
+    let both = [LocalSource::Here, LocalSource::Service];
+    let five = ["w1", "w2", "w3", "w4", "w5"];
+    let none = words_of("make");
+    let acme = Choice::Group("acme".into());
+    let cases: Vec<(Words, Tab, Scope, &str)> = vec![
+        (
+            none.clone(),
+            tab_of(true, false, Choice::Nothing),
+            scope_of(&both, &[]),
+            "Searching this computer.",
+        ),
+        (
+            none.clone(),
+            tab_of(true, true, Choice::Nothing),
+            scope_of(&both, &[]),
+            "Searching this computer. Remote systems are on, but no computers are chosen yet.",
+        ),
+        (
+            none.clone(),
+            tab_of(true, true, acme.clone()),
+            scope_of(&both, &five),
+            "Searching this computer and 5 marked computers in acme.",
+        ),
+        (
+            none.clone(),
+            tab_of(false, true, acme.clone()),
+            scope_of(&[], &five),
+            "Searching 5 marked computers in acme only.",
+        ),
+        (
+            none.clone(),
+            tab_of(true, true, Choice::Tag("blue".into())),
+            scope_of(&both, &["w1"]),
+            "Searching this computer and 1 marked computer tagged blue.",
+        ),
+        (
+            none.clone(),
+            tab_of(
+                true,
+                true,
+                Choice::Hosts(["w1", "w2", "w3"].map(String::from).into()),
+            ),
+            scope_of(&both, &["w1", "w2", "w3"]),
+            "Searching this computer and 3 marked computers.",
+        ),
+        (
+            none.clone(),
+            tab_of(false, true, Choice::Hosts(["w1"].map(String::from).into())),
+            scope_of(&[], &["w1"]),
+            "Searching w1 only.",
+        ),
+        (
+            none.clone(),
+            tab_of(false, true, Choice::Nothing),
+            scope_of(&[], &[]),
+            history::NOTHING_NO_CHOICE,
+        ),
+        (
+            none.clone(),
+            tab_of(false, false, acme.clone()),
+            scope_of(&[], &[]),
+            history::NOTHING_SEARCHED,
+        ),
+        // Source words override the switches.
+        (
+            words_of("make on:here"),
+            tab_of(true, true, Choice::Nothing),
+            scope_of(&[LocalSource::Here], &[]),
+            "Searching this window's log.",
+        ),
+        (
+            words_of("make on:service on:web1 on:web2"),
+            tab_of(true, false, Choice::Nothing),
+            scope_of(&[LocalSource::Service], &["web1", "web2"]),
+            "Searching the session daemon's log and 2 computers.",
+        ),
+        (
+            words_of("make on:group:acme"),
+            tab_of(true, true, Choice::Nothing),
+            scope_of(&both, &["w1", "w2"]),
+            "Searching this computer and 2 marked computers in acme.",
+        ),
+    ];
+    for (words, tab, scope, want) in cases {
+        assert_eq!(
+            history::scope_title(&words, &tab, &scope),
+            want,
+            "{tab:?} {scope:?}"
+        );
+    }
+    // The hit: its detail, the summary after it, the warning tone while a
+    // choice is wanted, no block (Enter opens the page).
+    let tab = tab_of(true, true, acme);
+    let h = history::scope_hit(
+        &none,
+        &tab,
+        &scope_of(&both, &["w1", "w2"]),
+        Some("2 computers searched, 1 offline."),
+    );
+    assert_eq!(h.source, history::SCOPE);
+    assert_eq!(h.block, None);
+    assert_eq!(
+        h.detail.as_deref(),
+        Some("Press Enter to change what is searched. 2 computers searched, 1 offline.")
+    );
+    assert_eq!(h.tone, Tone::Normal);
+    let waiting = history::scope_hit(
+        &none,
+        &tab_of(true, true, Choice::Nothing),
+        &scope_of(&both, &[]),
+        None,
+    );
+    assert_eq!(waiting.detail.as_deref(), Some(history::SCOPE_DETAIL));
+    assert_eq!(waiting.tone, Tone::Warning);
+}
+
+#[test]
+fn nothing_chosen_contacts_no_computer_and_a_group_only_its_marked_ones() {
+    // Broken, the remote switch with nothing chosen contacts a computer,
+    // a group's choice reaches a computer of another group or one not
+    // marked, or Enter on the first hit does not open the page with the
+    // switches, the choice, the groups, the tags and each computer.
+    let dir = temp_dir("hist-scope-group");
+    let mut h = win();
+    h.share = Some(acme_list());
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 1, "make", b"ok\n", T);
+    let all = search_all(&mut svc, &mut h, "make");
+    assert_eq!(all.hits[0].title, "Searching this computer.");
+    assert_eq!(all.hits[1].title, "make");
+    // Remote systems on, nothing chosen yet.
+    scope_act(&mut svc, &mut h, line::REMOTE, history::action::ON, "make");
+    let all = search_all(&mut svc, &mut h, "make");
+    assert_eq!(
+        all.hits[0].title,
+        format!("Searching this computer. {}", history::NO_CHOICE_YET)
+    );
+    assert!(
+        all.note.as_deref().unwrap().contains(scope::NOTE_CHOOSE),
+        "{:?}",
+        all.note
+    );
+    // Absence is shown by waiting past the time a scope rests before
+    // computers are contacted, then asking the timer again.
+    std::thread::sleep(Duration::from_millis(remote::REST_MS + 200));
+    tick(&mut svc, &mut h);
+    let _ = search_all(&mut svc, &mut h, "make");
+    tick(&mut svc, &mut h);
+    assert!(contacted(&h).is_empty(), "{:?}", contacted(&h));
+    // The page Enter opens on the first hit.
+    let lines = scope_lines(&mut svc, &mut h);
+    assert_eq!(
+        lines,
+        [
+            "Search this computer: On",
+            "Search remote systems: On",
+            "Marked computers to search: none chosen",
+            "acme: 2 marked computers",
+            "other: 1 marked computer",
+            "blue: 2 marked computers",
+            "[ ] web1 \u{b7} acme \u{b7} prod: not in this search",
+            "[ ] web2 \u{b7} acme: not in this search",
+            "[ ] db1 \u{b7} other: not in this search",
+        ]
+    );
+    // The group acme: its two marked computers, after the scope rested.
+    scope_act(
+        &mut svc,
+        &mut h,
+        &format!("{}acme", line::GROUP),
+        history::action::SEARCH_THESE,
+        "make",
+    );
+    let all = search_all(&mut svc, &mut h, "make");
+    assert_eq!(
+        all.hits[0].title,
+        "Searching this computer and 2 marked computers in acme."
+    );
+    assert!(
+        all.hits[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .ends_with("2 computers searched."),
+        "{:?}",
+        all.hits[0]
+    );
+    // This computer's row is there while they are contacted.
+    assert_eq!(all.hits[1].title, "make");
+    assert!(all.pending);
+    tick_until(&mut svc, &mut h, |h| contacted(h).len() >= 2);
+    let mut c = contacted(&h);
+    c.sort();
+    assert_eq!(c, ["web1", "web2"]);
+    // The connection that may ask for a password was not used for them.
+    let interactive: Vec<Option<String>> = h
+        .inner
+        .calls
+        .iter()
+        .filter(|(n, _)| n == cap::OPEN_HOST)
+        .filter_map(|(_, a)| <(Option<String>, String, String)>::from_bytes(a).ok())
+        .map(|(alias, _, _)| alias)
+        .filter(Option::is_some)
+        .collect();
+    assert!(interactive.is_empty(), "{interactive:?}");
+    let lines = scope_lines(&mut svc, &mut h);
+    assert_eq!(lines[2], "Marked computers to search: group acme");
+    assert!(lines.contains(&"[x] web1 \u{b7} acme \u{b7} prod: Connecting\u{2026}".to_owned()));
+    assert!(lines.contains(&"[x] web2 \u{b7} acme: Connecting\u{2026}".to_owned()));
+    assert!(lines.contains(&"[ ] db1 \u{b7} other: not in this search".to_owned()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_line_of_the_page_changes_the_tab_and_opens_the_same_search_again() {
+    // Broken, an action changes nothing, changes the wrong thing, opens
+    // another search than the one typed, or the tab's state outlives the
+    // tab.
+    let dir = temp_dir("hist-scope-acts");
+    let mut h = win();
+    h.share = Some(acme_list());
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 1, "make", b"ok\n", T);
+    let q = "make exit:ok";
+    let title = |svc: &mut Service, h: &mut Win| search_all(svc, h, q).hits[0].title.clone();
+    assert_eq!(title(&mut svc, &mut h), "Searching this computer.");
+    // The switches: their details offer the one action they can take.
+    let d = details(&mut svc, &mut h, history::SCOPE, line::LOCAL).unwrap();
+    assert_eq!(d.title, "Search this computer");
+    assert_eq!(
+        d.actions,
+        [(history::action::OFF.to_owned(), "Turn off".to_owned())]
+    );
+    scope_act(&mut svc, &mut h, line::LOCAL, history::action::OFF, q);
+    let all = search_all(&mut svc, &mut h, q);
+    assert_eq!(all.hits.len(), 1, "nothing of this computer: {all:?}");
+    assert_eq!(all.hits[0].title, history::NOTHING_SEARCHED);
+    assert_eq!(
+        scope_lines(&mut svc, &mut h)[0],
+        "Search this computer: Off"
+    );
+    scope_act(&mut svc, &mut h, line::LOCAL, history::action::ON, q);
+    // A group: its details list its marked computers.
+    let other = format!("{}other", line::GROUP);
+    let d = details(&mut svc, &mut h, history::SCOPE, &other).unwrap();
+    assert_eq!(d.fields[0].1, FieldValue::Text("db1".into()));
+    assert_eq!(d.actions[0].1, "Search these computers");
+    scope_act(&mut svc, &mut h, &other, history::action::SEARCH_THESE, q);
+    assert_eq!(
+        title(&mut svc, &mut h),
+        "Searching this computer and 1 marked computer in other."
+    );
+    assert!(
+        host_line_of(&mut svc, &mut h, "db1").starts_with("[x] db1 \u{b7} other: "),
+        "{}",
+        host_line_of(&mut svc, &mut h, "db1")
+    );
+    // Left out, then included again.
+    let db1 = format!("{}db1", line::HOST);
+    scope_act(&mut svc, &mut h, &db1, history::action::LEAVE, q);
+    assert_eq!(
+        host_line_of(&mut svc, &mut h, "db1"),
+        "[ ] db1 \u{b7} other: left out"
+    );
+    assert_eq!(title(&mut svc, &mut h), "Searching this computer.");
+    let d = details(&mut svc, &mut h, history::SCOPE, &db1).unwrap();
+    assert_eq!(d.actions[0].1, "Include in this search");
+    scope_act(&mut svc, &mut h, &db1, history::action::INCLUDE, q);
+    assert!(host_line_of(&mut svc, &mut h, "db1").starts_with("[x] db1"));
+    // A computer outside the choice: the choice becomes the computers
+    // ticked.
+    let web1 = format!("{}web1", line::HOST);
+    scope_act(&mut svc, &mut h, &web1, history::action::INCLUDE, q);
+    assert_eq!(
+        scope_lines(&mut svc, &mut h)[2],
+        "Marked computers to search: 2 chosen"
+    );
+    assert_eq!(
+        title(&mut svc, &mut h),
+        "Searching this computer and 2 marked computers."
+    );
+    // Only one computer: this computer off, that one alone.
+    let web2 = format!("{}web2", line::HOST);
+    scope_act(&mut svc, &mut h, &web2, history::action::ONLY, q);
+    assert_eq!(title(&mut svc, &mut h), "Searching web2 only.");
+    let lines = scope_lines(&mut svc, &mut h);
+    assert_eq!(lines[0], "Search this computer: Off");
+    assert_eq!(lines[2], "Marked computers to search: 1 chosen");
+    // A tag.
+    scope_act(
+        &mut svc,
+        &mut h,
+        &format!("{}blue", line::TAG),
+        history::action::SEARCH_THESE,
+        q,
+    );
+    assert_eq!(
+        title(&mut svc, &mut h),
+        "Searching 2 marked computers tagged blue only."
+    );
+    // Remote systems off as well: nothing.
+    scope_act(&mut svc, &mut h, line::REMOTE, history::action::OFF, q);
+    assert_eq!(title(&mut svc, &mut h), history::NOTHING_SEARCHED);
+    // What cannot be done is refused with a sentence.
+    assert_eq!(
+        act(
+            &mut svc,
+            &mut h,
+            history::SCOPE,
+            &format!("{}nogroup", line::GROUP),
+            history::action::SEARCH_THESE
+        ),
+        Err(scope::note_no_group("nogroup"))
+    );
+    assert!(act(&mut svc, &mut h, history::SCOPE, line::LOCAL, "nonsense").is_err());
+    assert!(
+        act(
+            &mut svc,
+            &mut h,
+            history::SCOPE,
+            "h:-bad",
+            history::action::LEAVE
+        )
+        .is_err()
+    );
+    // Closing the tab forgets it: the settings' defaults again.
+    let _ = svc.handle(
+        &mut h,
+        names::ON_VIEW_CLOSED,
+        &(history::VIEW.to_owned(),).to_bytes(),
+    );
+    assert_eq!(title(&mut svc, &mut h), "Searching this computer.");
+    assert_eq!(
+        scope_lines(&mut svc, &mut h)[..3],
+        [
+            "Search this computer: On",
+            "Search remote systems: Off",
+            "Marked computers to search: none chosen"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_no_marked_computer_the_page_says_how_to_mark_one() {
+    // Broken, the page lists nothing and says nothing when no computer is
+    // marked, or hides that the SSH Manager is off.
+    let dir = temp_dir("hist-scope-none");
+    let mut h = win();
+    h.share = Some(host_list(&[("web9", "acme", "", "", false)]));
+    let mut svc = service(&dir, &mut h);
+    let _ = search_all(&mut svc, &mut h, "make");
+    let lines = scope_lines(&mut svc, &mut h);
+    assert_eq!(lines[3], scope::NOTE_NO_MARKED);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    // The SSH Manager off: its sentence instead.
+    let view = ScopeView {
+        dir: Directory::with_note(directory::NOTE_MANAGER_OFF),
+        ..ScopeView::default()
+    };
+    let b = view.blocks();
+    assert_eq!(b[3].command, directory::NOTE_MANAGER_OFF);
+    assert_eq!(b[3].tone, Tone::Warning);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_computers_line_for_every_state() {
+    // Broken, a state reads as another, a computer that could not be read
+    // shows a ticked box, or a kind's sentence is not the one of the
+    // remote side.
+    let line = |state: HostState| history::host_line("web3", Some("acme"), Some("prod"), &state);
+    assert_eq!(
+        line(HostState::In(Reach::Ready(12))),
+        "[x] web3 \u{b7} acme \u{b7} prod: 12 results"
+    );
+    assert_eq!(
+        line(HostState::In(Reach::Ready(1))),
+        "[x] web3 \u{b7} acme \u{b7} prod: 1 result"
+    );
+    assert_eq!(
+        line(HostState::In(Reach::Waiting)),
+        "[x] web3 \u{b7} acme \u{b7} prod: Waiting\u{2026}"
+    );
+    assert_eq!(
+        line(HostState::In(Reach::Connecting)),
+        "[x] web3 \u{b7} acme \u{b7} prod: Connecting\u{2026}"
+    );
+    assert_eq!(
+        line(HostState::In(Reach::KeyChanged(
+            3,
+            "The audit key of web3 has changed.".into()
+        ))),
+        "[x] web3 \u{b7} acme \u{b7} prod: 3 results. The audit key of web3 has changed."
+    );
+    assert_eq!(
+        line(HostState::LeftOut),
+        "[ ] web3 \u{b7} acme \u{b7} prod: left out"
+    );
+    assert_eq!(
+        line(HostState::NotChosen),
+        "[ ] web3 \u{b7} acme \u{b7} prod: not in this search"
+    );
+    for kind in [
+        ReachKind::Offline,
+        ReachKind::NeedsSignIn,
+        ReachKind::HostKeyUnknown,
+        ReachKind::HostKeyChanged,
+        ReachKind::NoProgram,
+        ReachKind::TooOld,
+        ReachKind::NoPlugin,
+        ReachKind::Refused,
+        ReachKind::Other,
+    ] {
+        let s = remote::reach_sentence(kind, "web3", 8_000);
+        assert_eq!(
+            line(HostState::In(Reach::Failed(kind, s.clone()))),
+            format!("web3 \u{b7} acme \u{b7} prod: {s}"),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        history::host_line(
+            "web3",
+            None,
+            None,
+            &HostState::In(Reach::Failed(
+                ReachKind::Offline,
+                remote::reach_sentence(ReachKind::Offline, "web3", 8_000)
+            ))
+        ),
+        "web3: Offline: web3 did not answer within 8 seconds."
+    );
+    // Without a group, no separator; a name with control characters is
+    // cleaned.
+    assert_eq!(
+        history::host_line("db1", None, None, &HostState::LeftOut),
+        "[ ] db1: left out"
+    );
+    assert_eq!(
+        history::host_line("db1", Some("ac\u{1b}me"), None, &HostState::NotChosen),
+        "[ ] db1 \u{b7} acme: not in this search"
+    );
+}
+
+#[test]
+fn the_windows_sentence_takes_the_place_of_sign_in() {
+    // Broken, Windows offers a sign-in it cannot do, or another system
+    // loses it; or a computer gets an action that does not fit its state.
+    let needs = |kind| HostState::In(Reach::Failed(kind, remote::reach_sentence(kind, "web1", 0)));
+    let ids =
+        |d: &BlockDetails| -> Vec<String> { d.actions.iter().map(|(i, _)| i.clone()).collect() };
+    for kind in [ReachKind::NeedsSignIn, ReachKind::HostKeyUnknown] {
+        let other = history::marked_details("web1", None, &needs(kind), false);
+        assert_eq!(
+            ids(&other),
+            ["leave", "only", "retry", "signin"],
+            "{kind:?}"
+        );
+        assert_eq!(other.actions[3].1, "Sign in to web1\u{2026}");
+        assert!(!other.fields.iter().any(|(l, _)| l == "Sign in"));
+        let windows = history::marked_details("web1", None, &needs(kind), true);
+        assert_eq!(ids(&windows), ["leave", "only", "retry"], "{kind:?}");
+        assert!(
+            windows
+                .fields
+                .iter()
+                .any(|(_, v)| *v == FieldValue::Text(remote::WINDOWS_KEY_ONLY.into())),
+            "{windows:?}"
+        );
+    }
+    // Offline: try again, never a sign-in.
+    let off = history::marked_details("web1", None, &needs(ReachKind::Offline), false);
+    assert_eq!(ids(&off), ["leave", "only", "retry"]);
+    // A changed key: accept it.
+    let key = history::marked_details(
+        "web1",
+        None,
+        &HostState::In(Reach::KeyChanged(0, "changed".into())),
+        false,
+    );
+    assert_eq!(ids(&key), ["leave", "only", "accept"]);
+    // Left out or not chosen: include.
+    for s in [HostState::LeftOut, HostState::NotChosen] {
+        let d = history::marked_details("web1", None, &s, false);
+        assert_eq!(ids(&d), ["include", "only"]);
+        assert_eq!(d.actions[0].1, "Include in this search");
+    }
+    let ready = history::marked_details("web1", None, &HostState::In(Reach::Ready(2)), false);
+    assert_eq!(ready.actions[0].1, "Leave out of this search");
+    assert_eq!(ready.actions[1].1, "Search only this computer");
+    assert_eq!(ready.fields[0].1, FieldValue::Text("2 results".into()));
+}
+
+/// A host whose `settings.get-all` gives `pairs`.
+struct Settings(Vec<(String, String)>);
+
+impl Host for Settings {
+    fn call(&mut self, name: &str, _args: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(match name {
+            "settings.get-all" => {
+                let mut w = vec![0u8];
+                crabitty_plugin_audit_log::wit::encode_key_values(&self.0, &mut w);
+                w
+            }
+            _ => Ok::<(), WitError>(()).to_bytes(),
+        })
+    }
+}
+
+#[test]
+fn the_tabs_switches_start_from_the_settings_and_go_with_the_tab() {
+    // Broken, the two settings do not set the switches of a new tab, or a
+    // closed tab's switches and choice come back.
+    let mut hist = History::default();
+    assert!(hist.tab().is_none());
+    let mut host = Settings(vec![
+        ("history_search_local".into(), "false".into()),
+        ("history_search_remote".into(), "true".into()),
+    ]);
+    let tab = hist.tab_mut(&mut host);
+    assert_eq!(
+        tab.switches,
+        Switches {
+            local: false,
+            remote: true
+        }
+    );
+    tab.choice = Choice::Group("acme".into());
+    // Made once: the settings are not read again while the tab lives.
+    host.0.clear();
+    assert_eq!(hist.tab_mut(&mut host).choice, Choice::Group("acme".into()));
+    hist.closed();
+    assert!(hist.tab().is_none());
+    // No settings: this computer on, remote systems off.
+    assert_eq!(hist.tab_mut(&mut host).switches, Switches::default());
+    assert_eq!(hist.tab().unwrap().choice, Choice::Nothing);
+}
+
+fn row(id: &str, at: u64, command: &str, host: Option<&str>, via: Option<&str>) -> Row {
+    Row {
+        id: id.into(),
+        kind: RowKind::Command,
+        at,
+        ended: Some(at + 1),
+        exit: Some(0),
+        run: String::new(),
+        pane: 1,
+        cmd: 1,
+        state: None,
+        command: Some(command.into()),
+        cwd: Some("/srv".into()),
+        host: host.map(str::to_owned),
+        user: None,
+        session_name: None,
+        window_title: None,
+        tab_title: None,
+        elevated: None,
+        elevated_by: None,
+        out: None,
+        text: None,
+        excerpt: None,
+        via: via.map(|a| RowVia {
+            alias: a.into(),
+            target: None,
+            group: None,
+        }),
+    }
+}
+
+#[test]
+fn badges_say_where_a_row_came_from() {
+    // Broken, a row this terminal recorded over ssh does not say so, a
+    // host's own row does not name the host, a folded hit lacks one of its
+    // two badges, or the row's own badges push them out.
+    let ssh = row("local|log2|0|1", T, "make", Some("web1"), Some("web1"));
+    let plain = row("local|log2|0|2", T, "ls", Some("box1"), None);
+    let b = |log: &str, r: &Row, folded: bool| history::row_hit(log, r, folded).badges;
+    assert_eq!(b(remote::LOCAL, &ssh, false), ["web1 via ssh"]);
+    assert!(b(remote::LOCAL, &plain, false).is_empty());
+    assert_eq!(
+        b(remote::SERVICE, &ssh, false),
+        ["session daemon", "web1 via ssh"]
+    );
+    let theirs = row("local|log2|0|7", T, "make", Some("web1"), None);
+    assert_eq!(b("host:web1", &theirs, false), ["web1"]);
+    assert_eq!(b("host:web1", &theirs, true), ["web1 via ssh", "web1"]);
+    // The row's own badges follow, at most four in all.
+    let mut busy = ssh.clone();
+    busy.kind = RowKind::Running;
+    busy.elevated = Some("root".into());
+    busy.state = Some("interrupted".into());
+    let all = b(remote::SERVICE, &busy, false);
+    assert_eq!(all, ["session daemon", "web1 via ssh", "running", "root"]);
+    // The badge's one wording.
+    assert_eq!(
+        crabitty_plugin_audit_log::pager::via_badge("web1"),
+        "web1 via ssh"
+    );
+}
+
+// A window driven by hand: channels to the session daemon and to hosts,
+// what was sent on each, the host list.
+#[derive(Default)]
+struct Net {
+    next: u64,
+    chans: BTreeMap<u64, Option<String>>,
+    sent: Vec<(u64, Vec<u8>)>,
+    quiet: Vec<String>,
+    share: Vec<u8>,
+}
+
+impl Net {
+    fn chan_of(&self, alias: Option<&str>) -> u64 {
+        *self
+            .chans
+            .iter()
+            .find(|(_, h)| h.as_deref() == alias)
+            .map(|(c, _)| c)
+            .unwrap_or_else(|| panic!("no channel to {alias:?}"))
+    }
+
+    fn requests(&self, chan: u64) -> Vec<(u32, Request)> {
+        self.sent
+            .iter()
+            .filter(|(c, _)| *c == chan)
+            .filter_map(|(_, b)| proto::decode_request(b).ok())
+            .collect()
+    }
+}
+
+impl Host for Net {
+    fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+        let ok = || Ok::<(), WitError>(()).to_bytes();
+        Ok(match name {
+            "channels4.open-host-quiet" => {
+                let (h, _, _, _) = <(String, String, String, u32)>::from_bytes(args).unwrap();
+                self.next += 1;
+                self.quiet.push(h.clone());
+                self.chans.insert(self.next, Some(h));
+                Ok::<u64, WitError>(self.next).to_bytes()
+            }
+            "channels3.open-host" => {
+                let (h, _, _) = <(Option<String>, String, String)>::from_bytes(args).unwrap();
+                self.next += 1;
+                self.chans.insert(self.next, h);
+                Ok::<u64, WitError>(self.next).to_bytes()
+            }
+            n if n == chn::CHANNELS_SEND => {
+                let (c, Bytes(b)) = <(u64, Bytes)>::from_bytes(args).unwrap();
+                self.sent.push((c, b));
+                ok()
+            }
+            "shares.read" => Ok::<Bytes, WitError>(Bytes(self.share.clone())).to_bytes(),
+            _ => ok(),
+        })
+    }
+}
+
+fn greet(api: &mut QueryApi, n: &mut Net, chan: u64, machine: &str, can: &[&str]) {
+    api.on_channel(
+        n,
+        &ChannelEvent::Opened(ChannelOpened {
+            chan,
+            client: 0,
+            role: ClientRole::ReadWrite,
+            name: "audit".into(),
+        }),
+    );
+    let hello = proto::encode_reply(
+        0,
+        &Reply::Hello(HelloInfo {
+            proto: 1,
+            plugin_version: "0.3.0".into(),
+            machine: Some(machine.into()),
+            user: None,
+            chains: vec!["log2".into()],
+            public_key: None,
+            anchor: None,
+            can: can.iter().map(|s| (*s).to_owned()).collect(),
+        }),
+    );
+    api.on_channel(n, &ChannelEvent::Data(chan, hello));
+}
+
+/// Answers every request of `chan` not answered yet: searches with `rows`,
+/// details with `details`.
+fn answer(
+    api: &mut QueryApi,
+    n: &mut Net,
+    chan: u64,
+    done: &mut BTreeSet<(u64, u32)>,
+    rows: &[Row],
+    details: Option<&WireDetails>,
+) {
+    for (rid, req) in n.requests(chan) {
+        if !done.insert((chan, rid)) {
+            continue;
+        }
+        let hits = || crabitty_plugin_audit_log::query::Hits {
+            rows: rows.to_vec(),
+            next: None,
+            done: true,
+            note: None,
+        };
+        let reply = match req {
+            Request::Search { .. } => Reply::Hits(hits()),
+            Request::SearchIn { .. } => Reply::HitsVia(hits()),
+            Request::Details(_) => match details {
+                Some(d) => Reply::Details(Box::new(d.clone())),
+                None => continue,
+            },
+            _ => continue,
+        };
+        api.on_channel(
+            n,
+            &ChannelEvent::Data(chan, proto::encode_reply(rid, &reply)),
+        );
+    }
+}
+
+#[test]
+fn a_folded_hit_carries_both_badges_and_its_details_say_so() {
+    // Broken, the same command shows twice (once from this computer, once
+    // from the host), the hit kept lacks a badge, or its details do not
+    // say it was also recorded on this computer.
+    let dir = temp_dir("hist-fold");
+    let mut api = QueryApi::new(&dir);
+    api.set_clock(Box::new(ManualClock::new(T0)));
+    api.set_rest_ms(0);
+    let mut n = Net {
+        share: host_list(&[("web1", "acme", "", "", true)]),
+        ..Net::default()
+    };
+    let mut hist = History::default();
+    let local = LocalTime::fixed(0);
+    let running = |_: &str,
+                   _: u64,
+                   _: u64|
+     -> Option<Vec<crabitty_plugin_audit_log::query::OutEvent>> { None };
+    let ctx = Ctx {
+        now_ms: T,
+        local: &local,
+        running: &running,
+    };
+    let q = "make on:service on:web1";
+    let (first, _) = hist.search(&mut api, &mut n, q, None, 50, &ctx);
+    assert!(first.unwrap().pending);
+    assert_eq!(n.quiet, ["web1"], "contacted quietly");
+    let svc = n.chan_of(None);
+    let web1 = n.chan_of(Some("web1"));
+    greet(&mut api, &mut n, svc, "box1", &[proto::can::SEARCH_IN]);
+    greet(&mut api, &mut n, web1, "web1", &[]);
+    let t = 1_000_000;
+    let mut done = BTreeSet::new();
+    answer(
+        &mut api,
+        &mut n,
+        svc,
+        &mut done,
+        &[row("local|log2|0|1", t, "make", Some("web1"), Some("web1"))],
+        None,
+    );
+    answer(
+        &mut api,
+        &mut n,
+        web1,
+        &mut done,
+        &[row("local|log2|0|7", t + 1_500, "make", Some("web1"), None)],
+        None,
+    );
+    let (hits, _) = hist.search(&mut api, &mut n, q, None, 50, &ctx);
+    let hits = hits.unwrap();
+    assert!(!hits.pending, "{hits:?}");
+    assert_eq!(hits.hits.len(), 2, "one hit for the command: {hits:?}");
+    assert_eq!(hits.hits[0].source, history::SCOPE);
+    assert_eq!(
+        hits.hits[0].title,
+        "Searching the session daemon's log and web1."
+    );
+    let hit = &hits.hits[1];
+    assert_eq!(hit.source, history::pane_id("host:web1", "", 1));
+    assert_eq!(hit.badges, ["web1 via ssh", "web1"]);
+    // Marked: no sentence about reading it for one search only.
+    assert!(
+        !hits
+            .note
+            .as_deref()
+            .unwrap_or("")
+            .contains(history::NOTE_EVERY_TIME),
+        "{:?}",
+        hits.note
+    );
+    // Its details: the host's record, and that this computer has it too.
+    let block = hit.block.clone().unwrap();
+    let (d, _) = hist.details(&mut api, &mut n, &hit.source, &block);
+    assert_eq!(d, Err(history::DETAILS_LOADING.to_owned()));
+    let begin = body2::Begin {
+        run: "00000000000000aa".into(),
+        pane: 1,
+        tab: 1,
+        window: 1,
+        cmd: 1,
+        command: Some("make".into()),
+        cwd: Some("/srv".into()),
+        host: Some("web1".into()),
+        started: t + 1_500,
+        ..Default::default()
+    };
+    let end = body2::End {
+        state: "finished".into(),
+        exit: Some(0),
+        finished: t + 1_501,
+        duration_ms: Some(1),
+        ..Default::default()
+    };
+    let rec = Record::new(
+        9,
+        t + 1_501,
+        [0; 32],
+        &body2::command(&begin, &end, &body2::OutRef::off()),
+    );
+    let wire = WireDetails {
+        id: block.clone(),
+        seq: 9,
+        lines: vec![rec.to_line()],
+        state: crabitty_plugin_audit_log::query::ProofState::NotSignedYet,
+        remote: None,
+    };
+    answer(&mut api, &mut n, web1, &mut done, &[], Some(&wire));
+    let (d, _) = hist.details(&mut api, &mut n, &hit.source, &block);
+    let d = d.unwrap();
+    assert_eq!(d.title, "make");
+    assert!(
+        d.fields.contains(&(
+            "Note".to_owned(),
+            FieldValue::Text(remote::NOTE_ALSO_HERE.to_owned())
+        )),
+        "{:?}",
+        d.fields
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_daemons_record_in_the_list_shows_what_this_terminal_knew() {
+    // Broken, Details of a daemon's record opened in the record list leaves
+    // out what this terminal knew of its ssh connection, or shows the facts
+    // of another command.
+    let via = body2::Via::new(
+        "web1",
+        None,
+        Some("alice@web1.example:22"),
+        None,
+        Some("acme"),
+        body2::MARKS_INJECTED,
+        crabitty_plugin_audit_log::describe::SSH_MANAGER,
+    )
+    .unwrap();
+    let begin = body2::Begin {
+        run: "00000000000000aa".into(),
+        pane: 3,
+        tab: 1,
+        window: 1,
+        cmd: 4,
+        command: Some("uptime".into()),
+        cwd: Some("/home/alice".into()),
+        host: Some("web1".into()),
+        started: T,
+        ..Default::default()
+    };
+    let end = body2::End {
+        state: "finished".into(),
+        exit: Some(0),
+        finished: T + 5,
+        duration_ms: Some(5),
+        ..Default::default()
+    };
+    let cmd = Record::new(
+        12,
+        T + 5,
+        [0; 32],
+        &body2::command(&begin, &end, &body2::OutRef::off()),
+    );
+    let fact = |b: &body2::Begin| {
+        Record::new(
+            11,
+            T,
+            [0; 32],
+            &body2::remote(&body2::Remote::after_begin(b, &via, None)),
+        )
+        .to_line()
+    };
+    let wire = |remote: Option<String>| WireDetails {
+        id: "local|log2|0|12".into(),
+        seq: 12,
+        lines: vec![cmd.to_line()],
+        state: crabitty_plugin_audit_log::query::ProofState::NotSignedYet,
+        remote,
+    };
+    let local = LocalTime::fixed(0);
+    let text = |w: &WireDetails| {
+        crabitty_plugin_audit_log::service::service_details_text(w, "Verified.", &local, T)
+    };
+    let known = crabitty_plugin_audit_log::describe::KNOWN_LABEL;
+    let with = text(&wire(Some(fact(&begin))));
+    assert!(
+        with.contains(&format!("{known}: Connected with ssh to web1")),
+        "{with}"
+    );
+    assert!(
+        with.contains(crabitty_plugin_audit_log::describe::REPORTED_LABEL),
+        "{with}"
+    );
+    // The facts of another command of the pane: not shown.
+    let other = body2::Begin {
+        cmd: 5,
+        ..begin.clone()
+    };
+    assert!(!text(&wire(Some(fact(&other)))).contains(known));
+    // None, or a line that is not a `remote` record: not shown.
+    assert!(!text(&wire(None)).contains(known));
+    assert!(!text(&wire(Some(cmd.to_line()))).contains(known));
+}
+
+#[test]
+fn the_empty_query_starts_with_what_a_search_will_read_and_contacts_nothing() {
+    // Broken, the tab opens with no way to choose what is searched, the
+    // first line of the empty query speaks as if a search ran, an action
+    // of the page sends the person to another query than the empty one, or
+    // listing the panes contacts a marked computer.
+    let dir = temp_dir("hist-scope-empty");
+    let mut h = win();
+    h.share = Some(acme_list());
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 1, "make", b"ok\n", T);
+    let all = search_all(&mut svc, &mut h, "");
+    let first = &all.hits[0];
+    assert_eq!(first.source, history::SCOPE);
+    assert_eq!(first.block, None);
+    assert_eq!(first.title, "A search reads this computer.");
+    assert_eq!(first.detail.as_deref(), Some(history::SCOPE_DETAIL));
+    assert_eq!(all.hits[1].source, pane(1));
+    assert_eq!(all.note.as_deref(), Some(history::NOTE_EMPTY));
+    // Enter opens the same page; its actions come back to the empty query.
+    assert_eq!(
+        scope_lines(&mut svc, &mut h)[1],
+        "Search remote systems: Off"
+    );
+    scope_act(&mut svc, &mut h, line::REMOTE, history::action::ON, "");
+    assert_eq!(
+        search_all(&mut svc, &mut h, "").hits[0].title,
+        format!("A search reads this computer. {}", history::NO_CHOICE_YET)
+    );
+    scope_act(
+        &mut svc,
+        &mut h,
+        &format!("{}acme", line::GROUP),
+        history::action::SEARCH_THESE,
+        "",
+    );
+    let all = search_all(&mut svc, &mut h, "");
+    assert_eq!(
+        all.hits[0].title,
+        "A search reads this computer and 2 marked computers in acme."
+    );
+    assert_eq!(all.hits[0].detail.as_deref(), Some(history::SCOPE_DETAIL));
+    // Absence is shown by waiting past the time a scope rests before
+    // computers are contacted, then asking the timer and the page again.
+    std::thread::sleep(Duration::from_millis(remote::REST_MS + 200));
+    tick(&mut svc, &mut h);
+    let _ = search_all(&mut svc, &mut h, "");
+    let _ = scope_lines(&mut svc, &mut h);
+    tick(&mut svc, &mut h);
+    assert!(contacted(&h).is_empty(), "{:?}", contacted(&h));
+    // This computer off as well: nothing but the chosen group.
+    scope_act(&mut svc, &mut h, line::LOCAL, history::action::OFF, "");
+    assert_eq!(
+        search_all(&mut svc, &mut h, "").hits[0].title,
+        "A search reads 2 marked computers in acme only."
+    );
+    assert!(contacted(&h).is_empty(), "{:?}", contacted(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_empty_querys_first_line_speaks_of_the_next_search() {
+    // Broken, the future form differs from the searched one in anything
+    // but its verb, or the cases with nothing to read lose their reason.
+    let both = [LocalSource::Here, LocalSource::Service];
+    let five = ["w1", "w2", "w3", "w4", "w5"];
+    let acme = Choice::Group("acme".into());
+    for (tab, scope, want) in [
+        (
+            tab_of(true, false, Choice::Nothing),
+            scope_of(&both, &[]),
+            "A search reads this computer.".to_owned(),
+        ),
+        (
+            tab_of(true, true, Choice::Nothing),
+            scope_of(&both, &[]),
+            format!("A search reads this computer. {}", history::NO_CHOICE_YET),
+        ),
+        (
+            tab_of(true, true, acme.clone()),
+            scope_of(&both, &five),
+            "A search reads this computer and 5 marked computers in acme.".to_owned(),
+        ),
+        (
+            tab_of(false, true, acme.clone()),
+            scope_of(&[], &five),
+            "A search reads 5 marked computers in acme only.".to_owned(),
+        ),
+        (
+            tab_of(false, true, Choice::Nothing),
+            scope_of(&[], &[]),
+            history::READS_NOTHING_NO_CHOICE.to_owned(),
+        ),
+        (
+            tab_of(false, false, acme),
+            scope_of(&[], &[]),
+            history::READS_NOTHING.to_owned(),
+        ),
+    ] {
+        assert_eq!(history::scope_title_ahead(&tab, &scope), want, "{tab:?}");
+        let hit = history::scope_hit_ahead(&tab, &scope);
+        assert_eq!(hit.title, want);
+        assert_eq!(hit.detail.as_deref(), Some(history::SCOPE_DETAIL));
+    }
 }

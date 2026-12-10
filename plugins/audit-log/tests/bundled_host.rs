@@ -366,7 +366,12 @@ fn search_hits(kit: &mut Testkit, id: &mut u64, q: &str) -> Vec<crabitty_core::v
             max: 50,
         },
     ) {
-        ViewAnswer::Hits(Ok(h)) => h.hits,
+        // The first hit says what is searched.
+        ViewAnswer::Hits(Ok(h)) => h
+            .hits
+            .into_iter()
+            .filter(|x| x.source != crabitty_plugin_audit_log::history::SCOPE)
+            .collect(),
         other => panic!("{other:?}"),
     }
 }
