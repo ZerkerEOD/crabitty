@@ -603,7 +603,7 @@ fn a_search_narrowed_to_names_is_never_answered_with_the_one_without() {
     // same words narrowed to some names (or the other way round): a group
     // or a name that matches nothing still shows every command of this
     // computer, and the daemon is never asked with the names.
-    let (mut api, mut w, _clock, _dir) = api("scope-names-key");
+    let (mut api, mut w, _clock, _dir) = api("scope-names-key-plain-first");
     let plain = Scope {
         local: vec![LocalSource::Service],
         ..Scope::default()

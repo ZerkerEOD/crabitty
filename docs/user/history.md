@@ -49,6 +49,10 @@ computer is contacted.
 
 ### Changing what is searched
 
+Before you type, that first line is selected, so Enter opens the page **What is searched**. Once
+a search has results, the first result is selected instead and Enter opens it; the first line
+stays above it, one press of Up away. A search without results leaves the first line selected.
+
 Press Enter on that first line. The page **What is searched** opens, one line for each thing you
 can change. Press Enter on a line for its details, then the number in front of an action.
 
