@@ -806,7 +806,7 @@ impl HostLoop {
         // first start after an update) is replaced while idle and started
         // below like any other.
         let mut index = self.current_index();
-        let changed = crate::indexio::refresh(&mut index);
+        let changed = crate::indexio::refresh(&self.env.layout, &mut index);
         if crate::indexio::add_new(&self.env.layout, &mut index) | changed {
             self.reconcile(index);
             self.index_dirty = true;
