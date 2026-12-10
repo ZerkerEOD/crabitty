@@ -1369,6 +1369,15 @@ fn send_all(
         };
         let (msg, fds) = pane_frame(pane, q.and_then(|(_, _, quiet)| quiet.fds.as_ref()));
         ch.send(&msg, &fds).map_err(|e| e.to_string())?;
+        // The connection it makes, when it is one: its fact goes with it.
+        if let Some(r) = &launch.remote {
+            let m = Msg::PaneRemote(wire::PaneRemoteMsg {
+                session: sid.0,
+                pane: p.0,
+                remote: crabitty_core::launch::remote_to_wire(r),
+            });
+            ch.send(&m, &[]).map_err(|e| e.to_string())?;
+        }
     }
     ch.send(&Msg::End, &[]).map_err(|e| e.to_string())?;
     ch.set_deadline(Some(READY_WAIT))
@@ -1749,8 +1758,15 @@ pub(super) fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<
     }
     let adopted = Adoptions::default();
     let mut display = 0;
-    for _ in 0..manifest.panes {
+    let mut got = 0;
+    while got < manifest.panes {
         let (m, mut fds) = ch.recv().map_err(|e| e.to_string())?;
+        // A pane's connection, after that pane's frame.
+        if let Msg::PaneRemote(r) = m {
+            pane_remote(&adopted, &r)?;
+            continue;
+        }
+        got += 1;
         let Some((mut p, how)) = Handed::split(m) else {
             return Err("out of order: a pane was expected".into());
         };
@@ -1763,9 +1779,12 @@ pub(super) fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<
         display += usize::from(via_display);
         lock(&adopted).insert((sid, PaneId(p.pane)), a);
     }
-    match ch.recv().map_err(|e| e.to_string())?.0 {
-        Msg::End => {}
-        _ => return Err("out of order: no end".into()),
+    loop {
+        match ch.recv().map_err(|e| e.to_string())?.0 {
+            Msg::End => break,
+            Msg::PaneRemote(r) => pane_remote(&adopted, &r)?,
+            _ => return Err("out of order: no end".into()),
+        }
     }
     Ok(Received {
         epoch: manifest.epoch,
@@ -1774,6 +1793,19 @@ pub(super) fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<
         adopted,
         display,
     })
+}
+
+/// A handed pane's connection (`PaneRemote`): checked again as a window's
+/// is (`IntentSsh`), kept with the pane that came before it.
+fn pane_remote(adopted: &Adoptions, r: &wire::PaneRemoteMsg) -> Result<(), String> {
+    let launch = crabitty_core::launch::remote_from_wire(&r.remote)
+        .map_err(|e| format!("pane {}: {e}", r.pane))?;
+    let mut table = lock(adopted);
+    let a = table
+        .get_mut(&(SessionId(r.session), PaneId(r.pane)))
+        .ok_or("out of order: a connection of a pane that was not sent")?;
+    a.launch.remote = Some(launch);
+    Ok(())
 }
 
 /// How a pane's running program was handed over (the kind of its frame).
@@ -1896,6 +1928,8 @@ pub(super) fn adopt_pane(
             .jobs_token
             .as_deref()
             .and_then(crabitty_core::jobs::JobsToken::from_text),
+        // A connection's fact comes in its own frame (`PaneRemote`).
+        remote: None,
     };
     let a = Adopted {
         pty,

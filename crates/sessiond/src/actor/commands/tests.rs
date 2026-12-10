@@ -1009,3 +1009,214 @@ fn daemon_pane_capture_delivers_frames() {
             .is_none()
     );
 }
+
+// ------------------------------------------------ panes connected with ssh
+
+fn connection(
+    marks: crabitty_session_proto::remote::SshMarks,
+) -> crabitty_session_proto::remote::RemoteSpawn {
+    crabitty_session_proto::remote::RemoteSpawn {
+        alias: "web".into(),
+        wsl_distro: None,
+        marks,
+        target: Some("me@web.example:22".into()),
+        jump: None,
+        group: Some("Clients".into()),
+        source: "dev.example.ssh".into(),
+    }
+}
+
+/// Sends `IntentSsh` for a new tab and waits for its answer.
+fn open_ssh(
+    c: &TestConn,
+    id: u64,
+    remote: crabitty_session_proto::remote::RemoteSpawn,
+) -> crabitty_session_proto::intent::IntentOutcome {
+    c.send(ControlMsg::IntentSsh {
+        id,
+        rev: 0,
+        intent: crabitty_session_proto::intent::Intent::NewTab(Launch {
+            argv: Some(vec!["ssh".into(), "--".into(), "web".into()]),
+            ..Launch::default()
+        }),
+        remote,
+    });
+    let ControlMsg::IntentResult { outcome, .. } = c.expect(
+        "the intent's answer",
+        |m| matches!(m, ControlMsg::IntentResult { id: i, .. } if *i == id),
+    ) else {
+        unreachable!()
+    };
+    outcome
+}
+
+/// Broken, this shows the daemon starting a pane for `IntentSsh` without
+/// the connection's facts (it would run whatever the intent's argv says,
+/// and its commands would carry no label), the label taken from what the
+/// host printed (OSC 7 names another host here) instead of the launch, an
+/// ordinary pane getting a label whatever its output says, or the facts
+/// not checked again on receipt.
+#[test]
+fn an_ssh_intent_starts_a_connection_whose_fact_labels_its_commands() {
+    use crabitty_session_proto::intent::IntentOutcome;
+    use crabitty_session_proto::remote::SshMarks;
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    let c = td.connect();
+    let (_, first) = session(&c, "remote");
+    assert!(matches!(
+        open_ssh(&c, 1, connection(SshMarks::Posix)),
+        IntentOutcome::Applied { .. }
+    ));
+    let p = *td.scripts().started().last().unwrap();
+    assert_ne!(p, first);
+    let r = td.scripts().request(p);
+    let remote = r.remote.expect("the request carries the connection");
+    assert_eq!(remote.alias, "web");
+    assert_eq!(
+        remote.marks,
+        crabitty_core::remote_launch::RemoteMarks::Posix
+    );
+    assert_eq!(remote.group.as_deref(), Some("Clients"));
+    // The host claims to be another host: `host` is its claim, `via` the
+    // terminal's own knowledge.
+    out(&td, p, "\x1b]7;file://elsewhere/srv\x07");
+    out(&td, p, &format!("{A}$ {B}make\r\n{C}ok\r\n{D0}"));
+    // An ordinary pane printing the same has no label.
+    out(&td, first, "\x1b]7;file://web/srv\x07");
+    out(&td, first, &format!("{A}$ {B}ls\r\n{C}{D0}"));
+    let got = capture_until(&log, 4);
+    let (b, _) = begins_ends(&got);
+    let mine = b
+        .iter()
+        .find(|s| s.pane.0 == p.0)
+        .expect("the connection's");
+    assert_eq!(mine.facts.host.as_deref(), Some("elsewhere"));
+    let via = mine.facts.via.as_ref().expect("the fact");
+    assert_eq!(via.launch.alias, "web");
+    assert_eq!(via.marks, crabitty_core::remote_launch::ViaMarks::Injected);
+    let plain = b
+        .iter()
+        .find(|s| s.pane.0 == first.0)
+        .expect("the ordinary");
+    assert!(plain.facts.via.is_none(), "{:?}", plain.facts);
+    assert_eq!(plain.facts.host.as_deref(), Some("web"));
+
+    // A fact the daemon does not accept: refused, nothing started.
+    let before = td.scripts().started().len();
+    let mut bad = connection(SshMarks::Posix);
+    bad.alias = "-oProxyCommand=sh".into();
+    assert!(matches!(open_ssh(&c, 2, bad), IntentOutcome::Failed(_)));
+    assert_eq!(td.scripts().started().len(), before);
+}
+
+/// Broken, this shows a connection that did not negotiate the bit (an
+/// older window, a peer from another account) getting a pane whose
+/// program the daemon builds, or the bit not offered by this daemon.
+#[test]
+fn only_a_connection_with_the_bit_gets_an_ssh_pane() {
+    use crabitty_session_proto::intent::IntentOutcome;
+    use crabitty_session_proto::remote::SshMarks;
+    assert_ne!(features::OFFERED & features::REMOTE_MARKS, 0);
+    assert_eq!(crate::conn::GUEST_FEATURES & features::REMOTE_MARKS, 0);
+    let td = daemon();
+    let old = td.connect_as(
+        ClientKind::Gui,
+        features::OFFERED & !features::REMOTE_MARKS,
+        Role::ReadWrite,
+    );
+    session(&old, "older");
+    let before = td.scripts().started().len();
+    assert_eq!(
+        open_ssh(&old, 1, connection(SshMarks::Posix)),
+        IntentOutcome::Forbidden
+    );
+    assert_eq!(td.scripts().started().len(), before);
+    // With the bit: the pane starts.
+    let c = td.connect();
+    session(&c, "newer");
+    assert!(matches!(
+        open_ssh(&c, 2, connection(SshMarks::Plain)),
+        IntentOutcome::Applied { .. }
+    ));
+    let p = *td.scripts().started().last().unwrap();
+    let r = td.scripts().request(p).remote.expect("the connection");
+    assert_eq!(r.marks, crabitty_core::remote_launch::RemoteMarks::Plain);
+}
+
+/// Broken, this shows a host that refused the command marks closing its
+/// pane (the person would never see why, nor be offered a plain
+/// connection), a respawn sending the marks again, or a plain end of a
+/// connection taken for such a refusal.
+#[test]
+fn a_refused_connection_holds_and_respawns_without_marks() {
+    use crabitty_session_proto::intent::{Intent, IntentOutcome};
+    use crabitty_session_proto::remote::SshMarks;
+    let td = daemon();
+    let c = td.connect();
+    let (_, _) = session(&c, "refused");
+    assert!(matches!(
+        open_ssh(&c, 1, connection(SshMarks::Posix)),
+        IntentOutcome::Applied { .. }
+    ));
+    let p = *td.scripts().started().last().unwrap();
+    td.scripts().exit(p, 127);
+    let ControlMsg::PaneMeta { meta, .. } = c.expect(
+        "the held pane's banner",
+        |m| matches!(m, ControlMsg::PaneMeta { meta, .. } if meta.hold_text.is_some()),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(
+        meta.hold_text.as_deref(),
+        Some(crabitty_core::instance::marks_refused_banner().as_str())
+    );
+    // "Connect without command marks": the same pane again, plain.
+    c.send(ControlMsg::Intent {
+        id: 9,
+        rev: 0,
+        intent: Intent::RespawnPane { pane: p },
+    });
+    c.expect("the respawn's answer", |m| {
+        matches!(
+            m,
+            ControlMsg::IntentResult {
+                id: 9,
+                outcome: IntentOutcome::Applied { .. }
+            }
+        )
+    });
+    eventually("the pane started again", || {
+        td.scripts()
+            .request(p)
+            .remote
+            .is_some_and(|r| r.marks == crabitty_core::remote_launch::RemoteMarks::Plain)
+    });
+    let r = td.scripts().request(p).remote.unwrap();
+    assert_eq!(r.alias, "web");
+
+    // An end with status 0 at once is no refusal: the usual banner or close.
+    assert!(matches!(
+        open_ssh(&c, 2, connection(SshMarks::Posix)),
+        IntentOutcome::Applied { .. }
+    ));
+    let q = *td.scripts().started().last().unwrap();
+    td.scripts().exit(q, 0);
+    let seen = c.drain(Duration::from_millis(400));
+    let refused = crabitty_core::instance::marks_refused_banner();
+    assert!(
+        !seen.iter().any(|e| matches!(
+            e,
+            crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(
+                ControlMsg::PaneMeta { meta, .. }
+            )) if meta.hold_text.as_deref() == Some(refused.as_str())
+        )),
+        "{seen:?}"
+    );
+}

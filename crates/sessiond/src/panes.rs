@@ -580,6 +580,12 @@ pub struct SpawnRequest {
     /// The environment of the window that asked for the pane, in place of
     /// the service's own ([`pane_command_as`]); `None`: the service's.
     pub env: Option<Arc<ClientEnv>>,
+    /// A connection a window of this computer asked for (`IntentSsh`,
+    /// feature `REMOTE_MARKS`), checked on receipt: the program is ssh,
+    /// built here with this daemon's own copy of the command that carries
+    /// the marks, and the pane keeps the facts. `launch.argv` is then not
+    /// used.
+    pub remote: Option<Box<crabitty_core::remote_launch::RemoteLaunch>>,
 }
 
 /// A window's environment (`ClientEnv`), without the variables the service
@@ -960,6 +966,7 @@ impl ConfigFactory {
                 .into_iter()
                 .map(OsString::from)
                 .collect(),
+            remote: r.remote.clone(),
             ..LaunchOptions::default()
         }
     }
@@ -990,6 +997,7 @@ impl ConfigFactory {
                 warning,
                 program,
                 jobs_token: pc.jobs_token,
+                remote: pc.remote,
             },
         }
     }
@@ -1470,6 +1478,7 @@ mod tests {
             ring: RingConfig::default(),
             prelude: Vec::new(),
             env: None,
+            remote: None,
         };
         let w = r.win_size();
         assert_eq!(

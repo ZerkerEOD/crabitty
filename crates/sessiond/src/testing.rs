@@ -1374,6 +1374,7 @@ impl PaneFactory for ScriptFactory {
             profile: r.launch.profile.clone(),
             program: "script".into(),
             jobs_token,
+            remote: r.remote.as_deref().cloned(),
             ..PaneLaunch::default()
         });
         lock(&self.panes.panes).insert(

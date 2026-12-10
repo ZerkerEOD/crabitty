@@ -207,6 +207,24 @@ pub enum Msg {
     /// old → new: one pane kept by a pane host (Windows), with a claim on
     /// the host instead of descriptors. Nothing sends it yet.
     PaneHosted(PaneMsg, HostClaim),
+    /// old → new: the connection a pane sent before makes (its fact,
+    /// `core::PaneLaunch::remote`), after that pane's frame and before
+    /// `End`. Sent only for such panes, so a hand-over without them is
+    /// what it was; a daemon that does not know the kind refuses the
+    /// hand-over and the old daemon serves on.
+    PaneRemote(PaneRemoteMsg),
+}
+
+/// The connection of a pane already sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneRemoteMsg {
+    /// Session.
+    pub session: u64,
+    /// Pane.
+    pub pane: u64,
+    /// The facts, as a window gives them to the daemon (checked again by
+    /// the receiver).
+    pub remote: crabitty_session_proto::remote::RemoteSpawn,
 }
 
 impl Msg {
@@ -330,6 +348,11 @@ fn validate(m: &Msg) -> Result<(), WireError> {
         Msg::Failed(s) => {
             if !text_ok(s) {
                 return Err(bad("message"));
+            }
+        }
+        Msg::PaneRemote(r) => {
+            if r.remote.bounds_error().is_some() {
+                return Err(bad("pane connection"));
             }
         }
         Msg::End | Msg::Ready | Msg::Commit | Msg::Bound | Msg::Released => {}
@@ -693,7 +716,45 @@ mod tests {
             Msg::Bound,
             Msg::Released,
             Msg::Failed("no".into()),
+            Msg::PaneRemote(remote()),
         ]
+    }
+
+    fn remote() -> PaneRemoteMsg {
+        PaneRemoteMsg {
+            session: 1,
+            pane: 2,
+            remote: crabitty_session_proto::remote::RemoteSpawn {
+                alias: "web".into(),
+                wsl_distro: None,
+                marks: crabitty_session_proto::remote::SshMarks::Posix,
+                target: Some("me@web:22".into()),
+                jump: None,
+                group: Some("Clients".into()),
+                source: "dev.example.ssh".into(),
+            },
+        }
+    }
+
+    /// Broken, this shows a pane's connection that is over its bounds
+    /// taken by the new daemon (it would build a command line from it),
+    /// one that carries descriptors accepted, or the kind given another
+    /// number than the one after the hosted pane (an older new daemon
+    /// would then read it as another kind).
+    #[test]
+    fn a_panes_connection_is_checked() {
+        let f = encode(&Msg::PaneRemote(remote())).unwrap();
+        assert_eq!(body(&f)[0], 11, "the kind after `PaneHosted`");
+        assert_eq!(decode(body(&f), 0).unwrap(), Msg::PaneRemote(remote()));
+        assert!(decode(body(&f), 1).is_err());
+        let mut long = remote();
+        long.remote.alias = "a".repeat(256);
+        let f = encode(&Msg::PaneRemote(long)).unwrap();
+        assert!(decode(body(&f), 0).is_err());
+        let mut nul = remote();
+        nul.remote.group = Some("a\0b".into());
+        let f = encode(&Msg::PaneRemote(nul)).unwrap();
+        assert!(decode(body(&f), 0).is_err());
     }
 
     /// The committed fuzz seeds (`fuzz/seeds/handover`: the descriptor
@@ -710,8 +771,9 @@ mod tests {
             let m = decode(&seed[1..], usize::from(seed[0] % 4)).unwrap();
             kinds.insert(format!("{:?}", std::mem::discriminant(&m)));
         }
-        // Every kind, the two appended pane kinds included (`10`, `11`).
-        assert_eq!(kinds.len(), 11, "every kind");
+        // Every kind, the two appended pane kinds included (`10`, `11`),
+        // and a pane's connection (`12`).
+        assert_eq!(kinds.len(), 12, "every kind");
     }
 
     #[test]

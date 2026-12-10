@@ -76,6 +76,7 @@ fn request(profile: Option<&str>) -> SpawnRequest {
         ring: crabitty_core::stream::RingConfig { bytes: 1 << 16 },
         prelude: Vec::new(),
         env: None,
+        remote: None,
     }
 }
 
