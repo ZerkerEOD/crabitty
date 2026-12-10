@@ -1,7 +1,7 @@
 manifest = 1
 id = "io.zerkersec.ssh-manager"
 name = "SSH Manager"
-version = "0.1.0"
+version = "0.2.0"
 api = "1.0.0-draft.1"
 kind = "service"
 description = "Hosts from your ssh_config, one-click connections in tabs and splits, keys and agents through your own OpenSSH."
@@ -71,6 +71,24 @@ palette = false
 [[actions]]
 name = "reload"
 title = "SSH: Reload config"
+
+# The marks of a group (kept in the plugin's own hosts.meta). Without an
+# argument the plugin asks which group; on a group that has the mark it
+# asks to switch it off.
+[[actions]]
+name = "search-group"
+title = "SSH: Include a group in history search…"
+argument = "optional"
+
+[[actions]]
+name = "marks-group"
+title = "SSH: Send command marks to a group…"
+argument = "optional"
+
+# The host list of the history search, written to shared/search-hosts in
+# the plugin's data folder after every reload and every save of hosts.meta.
+[[share]]
+name = "search-hosts"
 
 [[menus]]
 location = "new_tab"

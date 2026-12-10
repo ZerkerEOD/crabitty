@@ -9,14 +9,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crabitty_plugin_rpc::api::{Command, Output, WitError};
+use crabitty_plugin_rpc::hosts::{Profile2, SshMarks, SshOpen};
 use crabitty_plugin_rpc::value::Value;
 use crabitty_plugin_ssh_manager::app::{App, panels};
 use crabitty_plugin_ssh_manager::fake::FakeHost;
 use crabitty_plugin_ssh_manager::host::{MemStore, Store};
 use crabitty_plugin_ssh_manager::keys::AskpassSeam;
 use crabitty_plugin_ssh_manager::ui::{
-    self, Button, Entry, Field, FormEvent, ListRow, OpenRequest, Placement, Profile, Prompt,
-    RowEvent, UiEvent, limits,
+    self, Button, Entry, Field, FormEvent, ListRow, OpenRequest, Placement, Prompt, RowEvent,
+    UiEvent, limits,
 };
 
 /// `~/.ssh/config.d/<dir>.conf`.
@@ -185,10 +186,19 @@ fn activation_publishes_profiles_palette_and_status() {
     let (mut h, _) = setup(MAIN);
     let mut a = app();
     a.activate(&mut h).unwrap();
-    let (profiles,): (Vec<Profile>,) = last(&h, "profiles.set-profiles");
+    let (profiles,): (Vec<Profile2>,) = last(&h, "profiles2.set-profiles");
     let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["web1", "web2", "db"]);
     assert_eq!(profiles[0].argv, ["ssh", "--", "web1"]);
+    // The host builds the argv from the facts; nothing is marked, so the
+    // profile is plain and no ssh -G ran for it.
+    let ssh = profiles[0]
+        .ssh
+        .as_ref()
+        .expect("the facts of the connection");
+    assert_eq!(ssh.alias, "web1");
+    assert_eq!(ssh.marks, SshMarks::Plain);
+    assert_eq!((ssh.target.as_deref(), ssh.group.as_deref()), (None, None));
     let (entries,): (Vec<Entry>,) = last(&h, "palette.set-entries");
     assert_eq!(entries[2].action, "connect");
     assert_eq!(entries[2].argument.as_deref(), Some("db"));
@@ -211,13 +221,14 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
     a.activate(&mut h).unwrap();
     a.run_action(&mut h, "connect", Some("db"), Some(7))
         .unwrap();
-    let (req,): (OpenRequest,) = last(&h, "terminal.open");
-    assert_eq!(
-        req.argv.as_deref(),
-        Some(&["ssh".to_owned(), "--".into(), "db".into()][..])
-    );
-    assert_eq!(req.placement, Placement::NewTab);
+    // The host builds `ssh -- db` from the facts (terminal3.open-ssh).
+    let (req,): (SshOpen,) = last(&h, "terminal3.open-ssh");
+    assert_eq!(req.launch.alias, "db");
+    assert_eq!(req.launch.marks, SshMarks::Plain);
+    assert_eq!(req.launch.wsl_distro, None);
+    assert_eq!(req.placement, Placement::NewTab.wire());
     assert_eq!(req.window, Some(7));
+    assert!(!h.call_names().contains(&"terminal.open".to_owned()));
     assert!(a.meta.hosts["db"].last_connected.is_some());
     assert!(a.store.load("hosts.meta").is_some());
     // Option injection through an alias is refused before anything runs.
@@ -235,8 +246,8 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
         }),
     )
     .unwrap();
-    let (req,): (OpenRequest,) = last(&h, "terminal.open");
-    assert_eq!(req.placement, Placement::SplitRight);
+    let (req,): (SshOpen,) = last(&h, "terminal3.open-ssh");
+    assert_eq!(req.placement, Placement::SplitRight.wire());
     // Pick prompt: "SSH: Connect to…" without an argument.
     a.run_action(&mut h, "connect", None, None).unwrap();
     let (id, p) = last_prompt(&h);
@@ -245,8 +256,8 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
     };
     assert_eq!(items.len(), 3);
     a.on_ui(&mut h, UiEvent::Picked(id, "web1".into())).unwrap();
-    let (req,): (OpenRequest,) = last(&h, "terminal.open");
-    assert_eq!(req.argv.unwrap()[2], "web1");
+    let (req,): (SshOpen,) = last(&h, "terminal3.open-ssh");
+    assert_eq!(req.launch.alias, "web1");
     // The plugin never spawned ssh itself for a connection.
     assert!(runs.borrow().is_empty());
 }
@@ -456,7 +467,7 @@ fn the_list_stays_within_the_panel_limits() {
     assert_eq!(more.group.as_deref(), Some("Not shown"));
     assert!(actions.len() <= limits::BUTTONS && buttons.len() <= limits::BUTTONS);
     // Profiles and palette entries are capped too.
-    let (profiles,): (Vec<Profile>,) = last(&h, "profiles.set-profiles");
+    let (profiles,): (Vec<Profile2>,) = last(&h, "profiles2.set-profiles");
     assert!(
         profiles.is_empty(),
         "aliases over 64 characters get no profile"
@@ -476,7 +487,9 @@ fn adding_a_host_reviews_backs_up_writes_and_compares() {
     let mut a = app();
     a.activate(&mut h).unwrap();
     a.run_action(&mut h, "add-host", None, None).unwrap();
-    assert_eq!(form(&h).len(), 12);
+    // The twelve fields, the history search toggle and the command marks
+    // choice (the two group toggles need a group).
+    assert_eq!(form(&h).len(), 14);
     a.on_ui(
         &mut h,
         submit(
@@ -1101,8 +1114,10 @@ fn a_host_without_ui_calls_degrades_without_failing() {
         "ui.notify",
         "ui.set-status",
         "profiles.set-profiles",
+        "profiles2.set-profiles",
         "palette.set-entries",
         "terminal.open",
+        "terminal3.open-ssh",
         "settings.get-all",
     ]
     .map(str::to_owned)

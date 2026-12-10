@@ -14,11 +14,19 @@
 //!   other than ssh's default is ever passed, and a changed key is removed
 //!   only with `ssh-keygen -R` after an explicit, destructive confirmation;
 //! - private keys are never read; passphrases never pass through the
-//!   plugin.
+//!   plugin;
+//! - command marks go only to hosts the person switched them on for (the
+//!   host or its group), and only when `ssh -G` says the host's settings
+//!   allow a command at login; anything else connects plainly;
+//! - the marks (history search, command marks) are kept in `hosts.meta`
+//!   and saved at once, never through the review of `ssh_config` changes;
+//!   the published host list ([`crate::publish`]) is written after every
+//!   reload and every save of `hosts.meta`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crabitty_plugin_rpc::api::{Command, KeyValue};
+use crabitty_plugin_rpc::hosts::{Profile2, SshLaunch, SshMarks, SshOpen};
 
 use crate::classify::{self, Diagnosis};
 use crate::config::{Document, Kind};
@@ -27,7 +35,7 @@ use crate::host::{Grants, HostApi, HostError, Store};
 use crate::hosts::{self, HostEntry};
 use crate::include::{self, Graph, Problem};
 use crate::keys::{self, AskpassSeam, KeySpec, KeyType, Version};
-use crate::meta::{self, HostMeta, Meta};
+use crate::meta::{self, GroupMark, GroupMarks, HostMeta, MarkMode, Meta};
 use crate::platform::Environment;
 use crate::sessions::{self, Target};
 use crate::ui::{
@@ -116,6 +124,45 @@ enum Intent {
     },
     Filter,
     Effective(String),
+    /// A connection that would send command marks needs `ssh -G`, which
+    /// runs the configuration's `Match exec` lines: (row, placement,
+    /// window). Declined: connected without marks.
+    ConnectMarks(String, Placement, Option<u64>),
+    /// Which group a palette action is for.
+    GroupPick(GroupMark, Option<u64>),
+    /// Switching a group's mark off.
+    GroupOff(GroupMark, String),
+}
+
+/// The row badge of a host in the history search ("in history search"
+/// does not fit the panel's 16 characters).
+pub const BADGE_SEARCH: &str = "history search";
+/// The row badge of a host command marks are sent to.
+pub const BADGE_MARKS: &str = "command marks";
+/// Most hosts whose `ssh -G` runs for the contributed profiles at one
+/// reload (marked hosts only; the rest of them get plain profiles).
+pub const MAX_PROFILE_PROBES: usize = 32;
+
+/// The help text of the history search toggle.
+pub const SEARCH_HELP: &str = "When the history search includes remote systems, this computer is contacted without a password prompt and your search words are sent to it.";
+/// The help text of the command marks choice.
+pub const MARKS_HELP: &str = "When on, a connection opened here asks bash, zsh or fish on the host to mark the start and end of each command, for this login only. Nothing is written on the host, and its startup files run as usual. Every command then gets its own entry in the audit log. At login the host sees one long command line, which its monitoring may record. On zsh, commands typed with a leading space are left out of the host's history for that login.";
+
+/// Whether a group carries `which`.
+fn has(g: GroupMarks, which: GroupMark) -> bool {
+    match which {
+        GroupMark::Search => g.search,
+        GroupMark::Marks => g.marks,
+    }
+}
+
+/// `s` cut to at most `max` bytes on a character boundary.
+fn cut_bytes(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
 }
 
 /// A validated form: alias, options to write (empty values remove), and
@@ -201,6 +248,11 @@ pub struct App<S: Store> {
     pub agents_found: Vec<String>,
     prompts: BTreeMap<u64, Intent>,
     editing: Option<(String, usize)>,
+    /// What `ssh -G` said per alias since the last reload (`None`: it
+    /// could not be run or failed); only marked hosts are asked.
+    effective_cache: BTreeMap<String, Option<Effective>>,
+    /// Hosts set to On whose failed command marks were told once.
+    told_marks_failed: BTreeSet<String>,
 }
 
 impl<S: Store> std::fmt::Debug for App<S> {
@@ -260,6 +312,8 @@ impl<S: Store> App<S> {
             agents_found: Vec::new(),
             prompts: BTreeMap::new(),
             editing: None,
+            effective_cache: BTreeMap::new(),
+            told_marks_failed: BTreeSet::new(),
         }
     }
 
@@ -332,9 +386,10 @@ impl<S: Store> App<S> {
 
     // ---- reading -------------------------------------------------------
 
-    /// Re-reads every source and publishes profiles, palette entries and
-    /// the status segment.
+    /// Re-reads every source and publishes profiles, palette entries, the
+    /// status segment and the host list of the history search.
     pub fn refresh(&mut self, h: &mut dyn HostApi) {
+        self.effective_cache.clear();
         let mut envs = vec![Environment::Native];
         if crate::platform::is_windows() {
             envs.extend(self.settings.wsl.iter().cloned());
@@ -403,16 +458,136 @@ impl<S: Store> App<S> {
         Some((0, id))
     }
 
+    /// The environment of source `si`.
+    fn env_of(&self, si: usize) -> Environment {
+        self.sources
+            .get(si)
+            .and_then(|s| s.env.clone())
+            .unwrap_or(Environment::Native)
+    }
+
+    /// What the person wants sent to `alias` of source `si`. Hosts of a
+    /// WSL distribution never get marks: the plugin cannot run that
+    /// distribution's `ssh -G` (only this computer's own ssh), and a
+    /// connection that would send marks without it is made plainly.
+    pub fn wanted_marks(&self, si: usize, alias: &str) -> SshMarks {
+        if si != 0 {
+            return SshMarks::Plain;
+        }
+        self.meta.marks_for(alias)
+    }
+
+    /// The group a connection carries (the host's own group, cleaned and
+    /// cut to what the host takes).
+    fn launch_group(&self, alias: &str) -> Option<String> {
+        let g = meta::clean_group(&self.meta.hosts.get(alias)?.group)?;
+        Some(cut_bytes(&g, crabitty_plugin_rpc::hosts::MAX_GROUP))
+    }
+
+    /// The facts of a connection to `alias` of source `si`: `wanted`
+    /// marks only when `ssh -G`'s answer is known and allows them; the
+    /// target and jump hosts that answer gave.
+    pub fn launch(
+        &self,
+        si: usize,
+        alias: &str,
+        wanted: SshMarks,
+        eff: Option<&Effective>,
+    ) -> SshLaunch {
+        let marks = match eff {
+            Some(e) if wanted != SshMarks::Plain && effective::plain_reason(e).is_none() => wanted,
+            _ => SshMarks::Plain,
+        };
+        SshLaunch {
+            alias: alias.to_owned(),
+            wsl_distro: self.env_of(si).wsl_distro(),
+            marks,
+            target: eff.and_then(effective::target),
+            jump: eff.and_then(effective::jump),
+            group: self.launch_group(alias),
+        }
+    }
+
+    /// Runs `ssh -G` for `alias` (no question asked: the caller asked
+    /// first when the configuration has `Match exec`) and keeps the
+    /// answer until the next reload.
+    fn probe(&mut self, h: &mut dyn HostApi, alias: &str) -> Option<Effective> {
+        let r = if self.grants.may_spawn("ssh") {
+            self.ssh_g(h, alias).ok()
+        } else {
+            None
+        };
+        self.effective_cache.insert(alias.to_owned(), r.clone());
+        r
+    }
+
+    /// The host list of the history search, one line per alias (the
+    /// first definition; native hosts first), every host marked or not.
+    pub fn search_lines(&self) -> Vec<crate::publish::Line> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for (si, e) in self.aliases() {
+            if !seen.insert(e.alias.clone()) {
+                continue;
+            }
+            let m = self.meta.hosts.get(&e.alias);
+            let own = m
+                .and_then(|m| meta::clean_group(&m.group))
+                .unwrap_or_default();
+            let label = self.env_of(si).label();
+            let group = match (label.is_empty(), own.is_empty()) {
+                (true, _) => own,
+                (false, true) => label,
+                (false, false) => format!("{label}: {own}"),
+            };
+            let mut names = vec![e.alias.clone()];
+            if let Some(hn) = e.get("hostname") {
+                let hn = hn.rsplit('@').next().unwrap_or(hn);
+                names.push(hn.to_owned());
+            }
+            out.push(crate::publish::Line {
+                alias: e.alias.clone(),
+                group: group.chars().take(meta::MAX_GROUP).collect(),
+                env: m.map(|m| m.env.clone()).unwrap_or_default(),
+                tags: m.map(|m| m.tags.clone()).unwrap_or_default(),
+                // A search reaches hosts through this computer's own ssh,
+                // which does not know a WSL distribution's aliases.
+                marked: si == 0 && self.meta.in_search(&e.alias),
+                names,
+            });
+        }
+        out
+    }
+
+    /// Writes the host list of the history search (after a reload and
+    /// after every save of `hosts.meta`; not before the first reload).
+    fn publish_hosts(&mut self) {
+        if self.sources.is_empty() {
+            return;
+        }
+        let bytes = crate::publish::render(
+            &self.search_lines(),
+            self.paths.ssh_config.as_deref().unwrap_or(""),
+        );
+        if let Err(e) = crate::publish::write(&mut self.store, &bytes) {
+            self.say(format!(
+                "Could not save the list of hosts for the history search: {e}"
+            ));
+        }
+    }
+
     fn publish(&mut self, h: &mut dyn HostApi) {
-        let mut profiles = Vec::new();
+        let mut profiles: Vec<Profile2> = Vec::new();
         let mut entries = Vec::new();
         let list: Vec<(usize, HostEntry)> = self
             .aliases()
             .into_iter()
             .map(|(si, e)| (si, e.clone()))
             .collect();
+        let runs_commands = self.evaluation_runs_commands();
+        let mut probes = 0;
         for (si, e) in &list {
-            let env = self.sources[*si].env.clone().unwrap_or(Environment::Native);
+            let env = self.env_of(*si);
             let Ok(argv) = env.connect_argv(&e.alias) else {
                 continue;
             };
@@ -434,13 +609,29 @@ impl<S: Store> App<S> {
                 && !name.contains('/')
                 && profiles.len() < limits::PROFILES
             {
-                profiles.push(ui::Profile {
+                // A profile opens later without the plugin: `ssh -G` is
+                // asked now, for marked hosts only and never when it would
+                // run `Match exec` lines (then the profile is plain).
+                let wanted = self.wanted_marks(*si, &e.alias);
+                let eff = if wanted == SshMarks::Plain || runs_commands {
+                    None
+                } else if let Some(known) = self.effective_cache.get(&e.alias) {
+                    known.clone()
+                } else if probes < MAX_PROFILE_PROBES {
+                    probes += 1;
+                    self.probe(h, &e.alias)
+                } else {
+                    None
+                };
+                let ssh = self.launch(*si, &e.alias, wanted, eff.as_ref());
+                profiles.push(Profile2 {
                     name,
                     argv,
                     cwd: None,
                     env: Vec::new(),
                     keywords: keywords.clone(),
                     theme: None,
+                    ssh: Some(ssh),
                 });
             }
             let arg = self.row_id(*si, &e.alias);
@@ -453,7 +644,24 @@ impl<S: Store> App<S> {
                 });
             }
         }
-        let r = ui::set_profiles(h, profiles);
+        let r = match ui::set_profiles2(h, profiles.clone()) {
+            // A host without API 1.6: the plain profiles.
+            Err(e) if e.is_unsupported() => ui::set_profiles(
+                h,
+                profiles
+                    .into_iter()
+                    .map(|p| ui::Profile {
+                        name: p.name,
+                        argv: p.argv,
+                        cwd: p.cwd,
+                        env: p.env,
+                        keywords: p.keywords,
+                        theme: p.theme,
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
         ok_or_log(&mut self.messages, "profiles", r);
         let r = ui::set_entries(h, entries);
         ok_or_log(&mut self.messages, "palette", r);
@@ -474,6 +682,7 @@ impl<S: Store> App<S> {
             }),
         );
         ok_or_log(&mut self.messages, "status", r);
+        self.publish_hosts();
     }
 
     /// What needs the user's attention in every source: problems reading
@@ -548,6 +757,8 @@ impl<S: Store> App<S> {
             ("new-key", _) => self.show_key_form(h, None),
             ("agent-keys", _) => self.show_agent(h),
             ("check", Some(alias)) => self.check(h, alias),
+            ("search-group", arg) => self.group_action(h, GroupMark::Search, arg, window),
+            ("marks-group", arg) => self.group_action(h, GroupMark::Marks, arg, window),
             ("reload", _) => {
                 self.refresh(h);
                 Ok(())
@@ -556,8 +767,13 @@ impl<S: Store> App<S> {
         }
     }
 
-    /// Opens a pane running `ssh -- <alias>` (or, for a WSL source, `wsl.exe
-    /// -d <distro> -- ssh -- <alias>`).
+    /// Opens a pane connected to the host through `terminal3.open-ssh`:
+    /// the host builds `ssh -- <alias>` (or, for a WSL source, `wsl.exe -d
+    /// <distro> -- ssh -- <alias>`), with the command marks when the
+    /// person switched them on for the host or its group and `ssh -G`
+    /// says its settings allow a command at login. When `ssh -G` would run
+    /// `Match exec` lines the person is asked first; declined, refused or
+    /// failed, the host is connected plainly.
     pub fn connect(
         &mut self,
         h: &mut dyn HostApi,
@@ -566,23 +782,115 @@ impl<S: Store> App<S> {
         window: Option<u64>,
     ) -> Result<(), String> {
         let (si, alias) = self.parse_row_id(row).ok_or(GONE)?;
-        let env = self
-            .sources
-            .get(si)
-            .and_then(|s| s.env.clone())
-            .unwrap_or(Environment::Native);
-        let argv = env.connect_argv(alias).map_err(|e| e.0.to_owned())?;
         let alias = alias.to_owned();
-        match ui::open_pane(
+        crate::alias::validate(&alias).map_err(|e| e.0.to_owned())?;
+        let wanted = self.wanted_marks(si, &alias);
+        if wanted != SshMarks::Plain
+            && self.grants.may_spawn("ssh")
+            && self.evaluation_runs_commands()
+        {
+            let id = ui::open_prompt(
+                h,
+                window,
+                Prompt::Confirm(ui::ConfirmPrompt {
+                    title: "Run the Match exec commands?".into(),
+                    detail: format!(
+                        "Your SSH config has Match exec lines. To check that command marks can be sent to {alias}, ssh -G runs those commands. If you decline, {alias} is connected without command marks."
+                    ),
+                    accept_label: "Run ssh -G".into(),
+                    destructive: false,
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            self.prompts
+                .insert(id, Intent::ConnectMarks(row.to_owned(), placement, window));
+            return Ok(());
+        }
+        let eff = if wanted == SshMarks::Plain {
+            None
+        } else {
+            self.probe(h, &alias)
+        };
+        self.open_connection(h, si, &alias, wanted, eff.as_ref(), placement, window)
+    }
+
+    /// The answer to the `Match exec` question of a connection: `run`
+    /// runs `ssh -G` and connects as it allows; declined, connects
+    /// without command marks.
+    fn connect_answered(
+        &mut self,
+        h: &mut dyn HostApi,
+        row: &str,
+        placement: Placement,
+        window: Option<u64>,
+        run: bool,
+    ) -> Result<(), String> {
+        let (si, alias) = self.parse_row_id(row).ok_or(GONE)?;
+        let alias = alias.to_owned();
+        crate::alias::validate(&alias).map_err(|e| e.0.to_owned())?;
+        let wanted = if run {
+            self.wanted_marks(si, &alias)
+        } else {
+            SshMarks::Plain
+        };
+        let eff = if wanted == SshMarks::Plain {
+            None
+        } else {
+            self.probe(h, &alias)
+        };
+        self.open_connection(h, si, &alias, wanted, eff.as_ref(), placement, window)
+    }
+
+    /// Opens the pane of a connection whose `ssh -G` answer is known (or
+    /// not needed).
+    #[allow(clippy::too_many_arguments)]
+    fn open_connection(
+        &mut self,
+        h: &mut dyn HostApi,
+        si: usize,
+        alias: &str,
+        wanted: SshMarks,
+        eff: Option<&Effective>,
+        placement: Placement,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        let launch = self.launch(si, alias, wanted, eff);
+        if wanted != SshMarks::Plain && launch.marks == SshMarks::Plain {
+            let why = match eff.and_then(effective::plain_reason) {
+                Some(k) => format!("its SSH settings ({k}) do not allow a command at login"),
+                None => "ssh -G could not be run for it".to_owned(),
+            };
+            self.say(format!(
+                "{alias} was connected without command marks, because {why}."
+            ));
+        }
+        let env = self.env_of(si);
+        let alias = alias.to_owned();
+        let opened = match ui::open_ssh(
             h,
-            OpenRequest {
-                profile: None,
-                argv: Some(argv),
-                cwd: None,
-                placement,
+            SshOpen {
+                launch,
+                placement: placement.wire(),
                 window,
             },
         ) {
+            // A host without API 1.6: the plain argv.
+            Err(e) if e.is_unsupported() => {
+                let argv = env.connect_argv(&alias).map_err(|e| e.0.to_owned())?;
+                ui::open_pane(
+                    h,
+                    OpenRequest {
+                        profile: None,
+                        argv: Some(argv),
+                        cwd: None,
+                        placement,
+                        window,
+                    },
+                )
+            }
+            other => other,
+        };
+        match opened {
             Ok(_) => {
                 self.meta
                     .hosts
@@ -629,6 +937,180 @@ impl<S: Store> App<S> {
         self.prompts
             .insert(id, Intent::ConnectPick(placement, window));
         Ok(())
+    }
+
+    // ---- marks ---------------------------------------------------------
+
+    /// Every group name in use: hosts' groups and groups with a mark.
+    pub fn group_names(&self) -> Vec<String> {
+        let mut set: BTreeSet<String> = self
+            .meta
+            .hosts
+            .values()
+            .filter_map(|m| meta::clean_group(&m.group))
+            .collect();
+        set.extend(self.meta.groups.keys().cloned());
+        set.into_iter().collect()
+    }
+
+    /// "SSH: Include a group in history search…" and "SSH: Send command
+    /// marks to a group…": without a group, asks which; on a group that
+    /// already has the mark, asks to switch it off.
+    pub fn group_action(
+        &mut self,
+        h: &mut dyn HostApi,
+        which: GroupMark,
+        group: Option<&str>,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        let Some(group) = group else {
+            let names = self.group_names();
+            if names.is_empty() {
+                return Err(
+                    "No host has a group yet. Give hosts a group in SSH: Manage hosts first."
+                        .into(),
+                );
+            }
+            let items: Vec<PickItem> = names
+                .into_iter()
+                .take(limits::PICK)
+                .map(|g| {
+                    let on = has(self.meta.group(&g), which);
+                    PickItem {
+                        id: g.clone(),
+                        title: ui::clip(&g, 128),
+                        detail: on.then(|| {
+                            let d = match which {
+                                GroupMark::Search => "In history search",
+                                GroupMark::Marks => "Command marks are sent",
+                            };
+                            d.to_owned()
+                        }),
+                        keywords: String::new(),
+                    }
+                })
+                .collect();
+            let id = ui::open_prompt(h, window, Prompt::Pick(items)).map_err(|e| e.to_string())?;
+            self.prompts.insert(id, Intent::GroupPick(which, window));
+            return Ok(());
+        };
+        let g = meta::clean_group(group)
+            .ok_or_else(|| "Enter a group name of 1 to 64 characters.".to_owned())?;
+        if has(self.meta.group(&g), which) {
+            let (title, detail, accept) = match which {
+                GroupMark::Search => (
+                    format!("Take group {g} out of history search?"),
+                    format!(
+                        "Every host in group {g} is in history search now. Hosts you included one by one stay in it."
+                    ),
+                    "Take out",
+                ),
+                GroupMark::Marks => (
+                    format!("Stop sending command marks to group {g}?"),
+                    format!(
+                        "Command marks are sent to every host in group {g} now. Hosts whose Command marks are set to On keep them."
+                    ),
+                    "Stop sending",
+                ),
+            };
+            let id = ui::open_prompt(
+                h,
+                window,
+                Prompt::Confirm(ui::ConfirmPrompt {
+                    title: ui::clip(&title, limits::TITLE),
+                    detail,
+                    accept_label: accept.into(),
+                    destructive: false,
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            self.prompts.insert(id, Intent::GroupOff(which, g));
+            return Ok(());
+        }
+        self.set_group_mark(h, which, &g, true)
+    }
+
+    /// Sets one mark of a group, saves, republishes and says so.
+    fn set_group_mark(
+        &mut self,
+        h: &mut dyn HostApi,
+        which: GroupMark,
+        g: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        if !self.meta.set_group(g, which, on) {
+            return Err(format!(
+                "The SSH manager keeps marks for at most {} groups.",
+                meta::MAX_GROUPS
+            ));
+        }
+        self.save_meta();
+        self.publish(h);
+        let (title, body) = match (which, on) {
+            (GroupMark::Search, true) => (
+                "History search",
+                format!("Every host in group {g} is now in history search."),
+            ),
+            (GroupMark::Search, false) => (
+                "History search",
+                format!(
+                    "Group {g} is no longer in history search. Hosts you included one by one stay in it."
+                ),
+            ),
+            (GroupMark::Marks, true) => (
+                "Command marks",
+                format!(
+                    "Command marks are now sent to every host in group {g} when you connect from the SSH Manager."
+                ),
+            ),
+            (GroupMark::Marks, false) => (
+                "Command marks",
+                format!(
+                    "Command marks are no longer sent to group {g}. Hosts whose Command marks are set to On keep them."
+                ),
+            ),
+        };
+        let r = ui::notify(h, title, &body, ui::Urgency::Low);
+        ok_or_log(&mut self.messages, "notify", r);
+        self.say(body);
+        Ok(())
+    }
+
+    /// `terminal3-guest.on-ssh-marks-failed`: the host's command marks did
+    /// not work on a pane the plugin opened. A host that had them through
+    /// its group (or `auto`) is set to `auto-off` and connects plainly
+    /// from now on; a host set to On (or Windows) keeps its setting and
+    /// the person is told once what to do.
+    pub fn on_ssh_marks_failed(&mut self, h: &mut dyn HostApi, pane: u64, alias: &str) {
+        let _ = pane;
+        if crate::alias::validate(alias).is_err() || self.entry(alias).is_none() {
+            return;
+        }
+        match self.meta.hosts.get(alias).and_then(|m| m.marks) {
+            Some(MarkMode::On | MarkMode::PowerShell) => {
+                if self.told_marks_failed.insert(alias.to_owned()) {
+                    let body = format!(
+                        "Command marks did not work on {alias}. Set Command marks to Off for it to connect without them."
+                    );
+                    let r = ui::notify(h, "Command marks", &body, ui::Urgency::Normal);
+                    ok_or_log(&mut self.messages, "notify", r);
+                    self.say(body);
+                }
+            }
+            Some(MarkMode::Auto) | None => {
+                if self.meta.marks_for(alias) == SshMarks::Plain {
+                    return;
+                }
+                self.meta.hosts.entry(alias.to_owned()).or_default().marks =
+                    Some(MarkMode::AutoOff);
+                self.save_meta();
+                self.publish(h);
+                self.say(format!(
+                    "Command marks did not work on {alias}, so it is connected without them from now on."
+                ));
+            }
+            Some(MarkMode::Off | MarkMode::AutoOff) => {}
+        }
     }
 
     // ---- sessions on a host (remote-sessions spec 10.1) ----------------
@@ -897,14 +1379,21 @@ impl<S: Store> App<S> {
         for (si, e) in shown.iter().take(room) {
             let m = self.meta.hosts.get(&e.alias);
             let mut badges = Vec::new();
+            if e.conditional {
+                badges.push("conditional".to_owned());
+            }
+            // The marks first: the panel shows only four badges.
+            if *si == 0 && self.meta.in_search(&e.alias) {
+                badges.push(BADGE_SEARCH.to_owned());
+            }
+            if self.wanted_marks(*si, &e.alias) != SshMarks::Plain {
+                badges.push(BADGE_MARKS.to_owned());
+            }
             if let Some(m) = m {
                 if !m.env.is_empty() {
                     badges.push(m.env.clone());
                 }
                 badges.extend(m.tags.iter().cloned());
-            }
-            if e.conditional {
-                badges.insert(0, "conditional".into());
             }
             let badges: Vec<String> = badges
                 .into_iter()
@@ -991,6 +1480,20 @@ impl<S: Store> App<S> {
             .cloned()
             .unwrap_or_default();
         let from_entry = |k: &str| e.and_then(|e| e.get(k)).unwrap_or("").to_owned();
+        // The group the two group toggles name: the one in the form.
+        let group_now = meta::clean_group(
+            &values.map_or_else(|| m.group.clone(), |v| v.get("group").to_owned()),
+        );
+        let group_marks = group_now
+            .as_deref()
+            .map(|g| self.meta.group(g))
+            .unwrap_or_default();
+        let marks_value = match m.marks {
+            None | Some(MarkMode::Auto) => "auto",
+            Some(MarkMode::On) => "on",
+            Some(MarkMode::Off | MarkMode::AutoOff) => "off",
+            Some(MarkMode::PowerShell) => "powershell",
+        };
         let initial: BTreeMap<&str, String> = [
             (
                 "alias",
@@ -1011,6 +1514,10 @@ impl<S: Store> App<S> {
             ),
             ("agent", from_entry("identityagent")),
             ("group", m.group.clone()),
+            ("search", m.search.to_string()),
+            ("search_group", group_marks.search.to_string()),
+            ("marks", marks_value.to_owned()),
+            ("marks_group", group_marks.marks.to_string()),
             ("tags", m.tags.join(", ")),
             ("env", m.env.clone()),
             ("notes", m.notes.clone()),
@@ -1053,7 +1560,41 @@ impl<S: Store> App<S> {
             kind,
             error: errors.get(id).cloned(),
         };
-        vec![
+        let marks_choices = vec![
+            ("auto".to_owned(), "As the group".to_owned()),
+            ("on".to_owned(), "On".to_owned()),
+            ("off".to_owned(), "Off".to_owned()),
+            ("powershell".to_owned(), "Windows (PowerShell)".to_owned()),
+        ];
+        let mut marks_fields = vec![f(
+            "search",
+            "Include in history search",
+            Some(SEARCH_HELP),
+            FieldKind::Toggle,
+        )];
+        if let Some(g) = &group_now {
+            marks_fields.push(f(
+                "search_group",
+                &format!("Include every host in group {g} in history search"),
+                None,
+                FieldKind::Toggle,
+            ));
+        }
+        marks_fields.push(f(
+            "marks",
+            "Command marks",
+            Some(MARKS_HELP),
+            FieldKind::Choice(marks_choices),
+        ));
+        if let Some(g) = &group_now {
+            marks_fields.push(f(
+                "marks_group",
+                &format!("Send command marks to every host in group {g}"),
+                None,
+                FieldKind::Toggle,
+            ));
+        }
+        let mut fields = vec![
             f(
                 "alias",
                 "Alias",
@@ -1105,6 +1646,9 @@ impl<S: Store> App<S> {
                 ),
                 FieldKind::Text(false),
             ),
+        ];
+        fields.extend(marks_fields);
+        fields.extend([
             f(
                 "tags",
                 "Tags",
@@ -1113,7 +1657,8 @@ impl<S: Store> App<S> {
             ),
             f("env", "Environment", None, FieldKind::Choice(env_choices)),
             f("notes", "Notes", None, FieldKind::Multiline),
-        ]
+        ]);
+        fields
     }
 
     /// Probes the known agent sockets by path through the broker
@@ -1274,6 +1819,9 @@ impl<S: Store> App<S> {
         if notes.len() > meta::MAX_NOTES {
             err.insert("notes", format!("At most {} characters.", meta::MAX_NOTES));
         }
+        if !matches!(v.get("marks"), "" | "auto" | "on" | "off" | "powershell") {
+            err.insert("marks", "Choose one of the settings offered.".into());
+        }
         if !err.is_empty() {
             return Err(err);
         }
@@ -1296,7 +1844,10 @@ impl<S: Store> App<S> {
         put("IdentitiesOnly", if ids_only { "yes" } else { "" });
         put("IdentityAgent", &agent);
         put("ProxyJump", &jump);
+        let (search, marks) = self.form_marks(v, editing);
         let m = HostMeta {
+            search,
+            marks,
             group: v.get("group").trim().chars().take(64).collect(),
             tags: v
                 .get("tags")
@@ -1314,6 +1865,69 @@ impl<S: Store> App<S> {
                 .and_then(|m| m.last_connected),
         };
         Ok((alias, opts, m))
+    }
+
+    /// A host's own marks as the form gives them: a field the form did
+    /// not send keeps what is set; "As the group" keeps `auto` or nothing;
+    /// "Off" keeps `auto-off` (they did not work once) as it is.
+    fn form_marks(&self, v: &FormEvent, editing: Option<&str>) -> (bool, Option<MarkMode>) {
+        let cur = editing.and_then(|a| self.meta.hosts.get(a));
+        let search = match v.get("search") {
+            "true" => true,
+            "false" => false,
+            _ => cur.is_some_and(|c| c.search),
+        };
+        let cur_marks = cur.and_then(|c| c.marks);
+        let marks = match v.get("marks") {
+            "auto" => cur_marks.filter(|m| *m == MarkMode::Auto),
+            "on" => Some(MarkMode::On),
+            "powershell" => Some(MarkMode::PowerShell),
+            "off" if cur_marks == Some(MarkMode::AutoOff) => cur_marks,
+            "off" => Some(MarkMode::Off),
+            _ => cur_marks,
+        };
+        (search, marks)
+    }
+
+    /// Saves the marks of a submitted form at once, without the review of
+    /// `ssh_config` changes: the host's own (when it exists already: a new
+    /// host gets them with the change that adds it) and the group
+    /// toggles for the group in the form. Returns whether anything
+    /// changed.
+    fn save_form_marks(&mut self, v: &FormEvent, m: &HostMeta) -> bool {
+        let mut changed = false;
+        if let Some((orig, _)) = self.editing.clone()
+            && self.entry(&orig).is_some()
+        {
+            let e = self.meta.hosts.entry(orig.clone()).or_default();
+            if e.search != m.search || e.marks != m.marks {
+                e.search = m.search;
+                e.marks = m.marks;
+                changed = true;
+            }
+            if e.is_empty() {
+                self.meta.hosts.remove(&orig);
+            }
+        }
+        if let Some(g) = meta::clean_group(v.get("group")) {
+            for (id, which) in [
+                ("search_group", GroupMark::Search),
+                ("marks_group", GroupMark::Marks),
+            ] {
+                let want = match v.get(id) {
+                    "true" => true,
+                    "false" => false,
+                    _ => continue,
+                };
+                if has(self.meta.group(&g), which) != want && self.meta.set_group(&g, which, want) {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_meta();
+        }
+        changed
     }
 
     /// Whether some `Include` of the native graph names `path` (literally
@@ -1543,11 +2157,13 @@ impl<S: Store> App<S> {
         .map_err(|e| e.to_string())
     }
 
+    /// Saves `hosts.meta`, then the host list of the history search.
     fn save_meta(&mut self) {
         let b = self.meta.to_bytes();
         if let Err(e) = self.store.save(meta::FILE, &b) {
             self.say(format!("Could not save the host notes: {e}"));
         }
+        self.publish_hosts();
     }
 
     // ---- applying ------------------------------------------------------
@@ -1675,9 +2291,16 @@ impl<S: Store> App<S> {
             if let Some(old) = old {
                 self.meta.rename(old, alias);
             }
-            let last = self.meta.hosts.get(alias).and_then(|x| x.last_connected);
+            let current = self.meta.hosts.get(alias).cloned().unwrap_or_default();
             let mut m = m.clone();
-            m.last_connected = m.last_connected.or(last);
+            m.last_connected = m.last_connected.or(current.last_connected);
+            if old.is_some() {
+                // An edit: its marks were saved when the form was, and may
+                // have changed since (a failed connection); what holds now
+                // stays.
+                m.search = current.search;
+                m.marks = current.marks;
+            }
             if m.is_empty() {
                 self.meta.hosts.remove(alias);
             } else {
@@ -2267,7 +2890,17 @@ impl<S: Store> App<S> {
                 if f.button != "save" {
                     return ui::close_panel(h, panels::EDIT).map_err(|e| e.to_string());
                 }
-                match self.plan_form(&f) {
+                let planned = self.plan_form(&f);
+                // The marks are saved at once, whatever else waits for
+                // review.
+                let marks_changed = match &planned {
+                    Ok(Some(c)) => match &c.meta {
+                        Some((_, m, _)) => self.save_form_marks(&f, m),
+                        None => false,
+                    },
+                    _ => false,
+                };
+                match planned {
                     Ok(Some(c)) if c.files.is_empty() => {
                         if let Some((alias, m, _)) = c.meta.clone() {
                             if m.is_empty() {
@@ -2283,6 +2916,9 @@ impl<S: Store> App<S> {
                         self.show_hosts(h)
                     }
                     Ok(Some(c)) => {
+                        if marks_changed {
+                            self.publish(h);
+                        }
                         let r = ui::close_panel(h, panels::EDIT);
                         ok_or_log(&mut self.messages, "close", r);
                         self.show_review(h, c)
@@ -2365,11 +3001,15 @@ impl<S: Store> App<S> {
                     return Ok(());
                 };
                 if !yes {
-                    // Declining to run ssh -G still shows what is known.
-                    if let Intent::Effective(alias) = intent {
-                        return self.show_effective(h, &alias, false);
-                    }
-                    return Ok(());
+                    return match intent {
+                        // Declining to run ssh -G still shows what is known,
+                        Intent::Effective(alias) => self.show_effective(h, &alias, false),
+                        // and still connects, without command marks.
+                        Intent::ConnectMarks(row, p, w) => {
+                            self.connect_answered(h, &row, p, w, false)
+                        }
+                        _ => Ok(()),
+                    };
                 }
                 match intent {
                     Intent::Delete(alias) => {
@@ -2386,11 +3026,16 @@ impl<S: Store> App<S> {
                             .map_err(|e| e.to_string())
                     }
                     Intent::Effective(alias) => self.show_effective(h, &alias, true),
+                    Intent::ConnectMarks(row, p, w) => self.connect_answered(h, &row, p, w, true),
+                    Intent::GroupOff(which, g) => self.set_group_mark(h, which, &g, false),
                     _ => Ok(()),
                 }
             }
             UiEvent::Picked(id, row) => match self.prompts.remove(&id) {
                 Some(Intent::ConnectPick(p, w)) => self.connect(h, &row, p, w),
+                Some(Intent::GroupPick(which, w)) => {
+                    self.group_action(h, which, Some(row.as_str()), w)
+                }
                 Some(Intent::AttachHostPick(w)) => self.attach_sessions(h, &row, w),
                 Some(Intent::AttachPick(alias, w)) => self.open_session(h, &alias, &row, w),
                 _ => Ok(()),

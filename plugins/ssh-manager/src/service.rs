@@ -1,6 +1,7 @@
 //! The service loop: answers the host's calls of the plugin's exports
 //! (`guest.activate`, `guest.deactivate`, `guest.run-action`,
-//! `guest.on-ui`) over the RPC channel (WIRE.md), calling back into the
+//! `guest.on-ui`, `terminal3-guest.on-ssh-marks-failed`) over the RPC
+//! channel (WIRE.md), calling back into the
 //! host through [`crate::host::RpcHost`] while it handles one.
 
 use crabitty_plugin_rpc::api::{ActivateArgs, GuestResult, RunActionArgs, names};
@@ -53,6 +54,15 @@ fn handle<S: Store>(conn: &mut PluginConn, app: &mut App<S>, name: &str, args: &
             }
             Err(e) => Response::Failed(format!("{name}: {e}")),
         },
+        crabitty_plugin_rpc::hosts::names::ON_SSH_MARKS_FAILED => {
+            match crabitty_plugin_rpc::hosts::OnSshMarksFailedArgs::from_bytes(args) {
+                Ok((pane, alias)) => {
+                    app.on_ssh_marks_failed(&mut host, pane, &alias);
+                    Response::Returned(Vec::new())
+                }
+                Err(e) => Response::Failed(format!("{name}: {e}")),
+            }
+        }
         GUEST_ON_UI => match <(UiEvent,)>::from_bytes(args) {
             Ok((ev,)) => {
                 if let Err(e) = app.on_ui(&mut host, ev) {
