@@ -69,6 +69,8 @@ pub mod session_picker;
 #[cfg(test)]
 mod session_tests;
 mod sessions_ui;
+#[cfg(test)]
+mod ssh_tests;
 mod status_bar;
 #[cfg(test)]
 mod status_bar_tests;
@@ -358,6 +360,9 @@ pub(crate) struct PaneState {
     /// Input kept while a hand-over holds the window's input
     /// (`promote`); `None` when input goes straight to the pane.
     hold: std::sync::Mutex<Option<promote::Wiped>>,
+    /// The connection this window started in the pane, when it is one
+    /// (`events`: its fact, marks mode, flood rule and fast failure).
+    ssh: Option<Box<crate::instance::ViaPane>>,
 }
 
 impl PaneState {
@@ -390,6 +395,9 @@ impl PaneState {
             foreground_due: None,
             marks_seen: false,
             hold: std::sync::Mutex::new(None),
+            ssh: launch
+                .remote
+                .map(|r| Box::new(crate::instance::ViaPane::new(r, Instant::now()))),
         }
     }
 

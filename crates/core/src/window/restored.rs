@@ -279,6 +279,7 @@ impl TerminalWindow {
                     .unwrap_or_else(|| self.new_tab_size()),
                 notes: start.notes,
                 restored_text: text,
+                remote: None,
             };
             let pane = match self.spawn(&req) {
                 Ok(p) => p,

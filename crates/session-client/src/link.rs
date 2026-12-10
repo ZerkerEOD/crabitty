@@ -132,6 +132,7 @@ enum Ask {
 #[derive(Debug)]
 enum Cmd {
     Intent(u64, Intent),
+    IntentSsh(u64, Intent, crabitty_session_proto::remote::RemoteSpawn),
     Area {
         cols: u16,
         rows: u16,
@@ -784,6 +785,22 @@ impl SessionLink for AttachedSession {
             self.shared.cmd(Cmd::Intent(id, i));
         }
         IntentId(id)
+    }
+
+    fn send_intent_ssh(
+        &self,
+        i: Intent,
+        remote: crabitty_session_proto::remote::RemoteSpawn,
+    ) -> Option<IntentId> {
+        {
+            let st = lock(&self.shared.st);
+            if st.closed || st.features & features::REMOTE_MARKS == 0 {
+                return None;
+            }
+        }
+        let id = self.shared.next_intent.fetch_add(1, Ordering::Relaxed);
+        self.shared.cmd(Cmd::IntentSsh(id, i, remote));
+        Some(IntentId(id))
     }
 
     fn take_updates(&self) -> Vec<SessionUpdate> {
@@ -2637,6 +2654,41 @@ impl Link {
     #[allow(clippy::too_many_lines)] // one arm per command
     fn command(&mut self, c: Cmd) {
         match c {
+            Cmd::IntentSsh(id, i, remote) => {
+                let outcome = if self.params.role == Role::ReadOnly {
+                    Some(IntentOutcome::Forbidden)
+                } else if !self.live() {
+                    Some(IntentOutcome::Failed(
+                        "the connection is being restored".into(),
+                    ))
+                } else {
+                    let mapped = lock(&self.ids).intent_to_wire(&i);
+                    match mapped {
+                        Some(i) => {
+                            let m = Message::Control(ControlMsg::IntentSsh {
+                                id,
+                                rev: self.rev,
+                                intent: i,
+                                remote,
+                            });
+                            match crabitty_session_proto::check_message(&m, &self.limits) {
+                                Ok(()) => {
+                                    self.send(m);
+                                    None
+                                }
+                                Err(e) => Some(IntentOutcome::Failed(e.to_string())),
+                            }
+                        }
+                        None => Some(IntentOutcome::Stale),
+                    }
+                };
+                if let Some(outcome) = outcome {
+                    self.shared.update(SessionUpdate::IntentResult {
+                        id: IntentId(id),
+                        outcome,
+                    });
+                }
+            }
             Cmd::Intent(id, i) => {
                 let outcome = if self.params.role == Role::ReadOnly {
                     Some(IntentOutcome::Forbidden)

@@ -340,6 +340,7 @@ impl TerminalWindow {
             size: self.new_tab_size(),
             notes: Vec::new(),
             restored_text: Vec::new(),
+            remote: None,
         };
         let waker = self.pane().waker().clone();
         let pane = match self.spawn(&req) {

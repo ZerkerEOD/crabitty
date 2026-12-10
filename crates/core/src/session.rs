@@ -828,6 +828,19 @@ pub trait SessionLink: Send {
     /// Sends a layout intent. Ids in it are this process's ids; the link
     /// maps them to wire ids.
     fn send_intent(&self, i: Intent) -> IntentId;
+    /// Sends a layout intent that opens a pane (`NewTab` or `Split`) whose
+    /// program the daemon builds from the connection `remote`
+    /// (`IntentSsh`, feature `REMOTE_MARKS`); the answer arrives as for
+    /// [`Self::send_intent`]. `None`: this link cannot (a daemon without
+    /// the feature, a link of another kind), and nothing was sent.
+    fn send_intent_ssh(
+        &self,
+        i: Intent,
+        remote: crabitty_session_proto::remote::RemoteSpawn,
+    ) -> Option<IntentId> {
+        let _ = (i, remote);
+        None
+    }
     /// Everything that happened since the last call, in order.
     fn take_updates(&self) -> Vec<SessionUpdate>;
     /// The window's available area for panes in cells, and its cell size

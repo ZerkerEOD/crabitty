@@ -240,7 +240,20 @@ impl TerminalWindow {
             && let Some(status) = self.state(id).exited
         {
             if ev.kind == KeyEventKind::Press {
-                self.close_exited(host, id, status);
+                // A connection the host refused with its command marks:
+                // Enter connects again without them (`events`).
+                let enter = matches!(
+                    ev.key,
+                    crabitty_vt_core::input::Key::Named(
+                        crabitty_vt_core::input::NamedKey::Enter
+                            | crabitty_vt_core::input::NamedKey::Keypad(
+                                crabitty_vt_core::input::KeypadKey::Enter
+                            )
+                    )
+                );
+                if !self.ssh_retry_key(host, id, enter) {
+                    self.close_exited(host, id, status);
+                }
             }
             return;
         }

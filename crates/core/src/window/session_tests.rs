@@ -68,6 +68,15 @@ pub(super) struct Script {
     /// The panes the window asked to leave the session (`BreakPane`):
     /// the pane, the name and whether a taken name moves on.
     pub(super) pane_breaks: Vec<(PaneId, Option<String>, bool)>,
+    /// The feature bits the daemon granted (`features`).
+    pub(super) features: u64,
+    /// The panes asked for as connections (`IntentSsh`), with their
+    /// facts; their ids count with `intents`.
+    pub(super) ssh: Vec<(
+        IntentId,
+        Intent,
+        crabitty_session_proto::remote::RemoteSpawn,
+    )>,
 }
 
 #[derive(Clone, Default)]
@@ -206,6 +215,24 @@ impl SessionLink for FakeLink {
     }
     fn started_with(&self, pane: PaneId) -> Option<Vec<String>> {
         self.with(|s| s.started.get(&pane).cloned())
+    }
+    fn features(&self) -> u64 {
+        self.with(|s| s.features)
+    }
+    fn send_intent_ssh(
+        &self,
+        i: Intent,
+        remote: crabitty_session_proto::remote::RemoteSpawn,
+    ) -> Option<IntentId> {
+        self.with(|s| {
+            if s.features & crabitty_session_proto::features::REMOTE_MARKS == 0 {
+                return None;
+            }
+            let id = IntentId(s.intents.len() as u64 + 1);
+            s.intents.push((id, i.clone()));
+            s.ssh.push((id, i, remote));
+            Some(id)
+        })
     }
 }
 

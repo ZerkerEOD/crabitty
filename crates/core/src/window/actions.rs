@@ -686,6 +686,7 @@ impl TerminalWindow {
             size,
             notes: Vec::new(),
             restored_text: Vec::new(),
+            remote: request.remote.clone(),
         };
         self.open_tab(host, req)
     }
@@ -858,6 +859,7 @@ impl TerminalWindow {
             size: self.new_tab_size(),
             notes: Vec::new(),
             restored_text: Vec::new(),
+            remote: None,
         };
         self.open_tab(host, req).map(|_| ())
     }
@@ -869,9 +871,14 @@ impl TerminalWindow {
     ) -> Result<TabId, ActionError> {
         if self.is_session() {
             // The daemon starts the pane (remote-sessions 5.6): nothing is
-            // spawned here.
+            // spawned here. A connection (a plugin's, or a profile it
+            // contributed with ssh facts) goes as one.
             let launch = session_launch_of(&req);
-            self.session_intent(Intent::NewTab(launch), Instant::now());
+            let remote = req.remote.clone().or_else(|| self.contributed_remote(&req));
+            match remote.as_deref() {
+                Some(r) => self.session_open_remote(Intent::NewTab(launch), r, Instant::now()),
+                None => self.session_intent(Intent::NewTab(launch), Instant::now()),
+            };
             return Ok(self.active_tab());
         }
         let pane = match self.spawn(&req) {
@@ -931,12 +938,22 @@ impl TerminalWindow {
         }
         self.panes.insert(id, st);
         self.model.set_profile(id, req.profile.clone());
+        // A connection this window started: its fact goes to the plugin
+        // host (`events`).
+        self.ssh_pane_placed(id);
     }
 
     /// Starts a pane: the spawner when one is set, else a local PTY with
     /// the profile's command and shell integration
     /// ([`instance::spawn_request`](crate::instance::spawn_request)).
     pub(super) fn spawn(&mut self, req: &PaneRequest) -> Result<Pane, CoreError> {
+        // A profile a plugin contributed with ssh facts opens as that
+        // connection (plugin API 1.6).
+        let contributed = self.contributed_remote(req).map(|r| PaneRequest {
+            remote: Some(r),
+            ..req.clone()
+        });
+        let req = contributed.as_ref().unwrap_or(req);
         if let Some(f) = self.spawner.as_mut() {
             return f(req);
         }
@@ -959,14 +976,15 @@ impl TerminalWindow {
         axis: Axis,
         profile: Option<String>,
     ) -> Result<(), ActionError> {
-        self.split_with(host, axis, profile, Vec::new(), None)
+        self.split_with(host, axis, profile, Vec::new(), None, None)
             .map(|_| ())
     }
 
     /// Splits the focused pane, running `command` (an argument vector,
     /// never a shell line; empty runs the profile's shell) in `cwd` when
-    /// given. Returns the new pane, or `None` when it did not open (the
-    /// banner says why).
+    /// given, or the connection `remote` (a plugin's, plugin API 1.6).
+    /// Returns the new pane, or `None` when it did not open (the banner
+    /// says why).
     pub(super) fn split_with(
         &mut self,
         host: &mut dyn Host,
@@ -974,11 +992,12 @@ impl TerminalWindow {
         profile: Option<String>,
         command: Vec<std::ffi::OsString>,
         cwd: Option<PathBuf>,
+        remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
     ) -> Result<Option<PaneId>, ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
         if self.is_session() {
             // The daemon starts the pane (remote-sessions 5.6).
-            let req = PaneRequest {
+            let mut req = PaneRequest {
                 working_directory: cwd,
                 profile,
                 config,
@@ -986,13 +1005,20 @@ impl TerminalWindow {
                 size: self.new_tab_size(),
                 notes: Vec::new(),
                 restored_text: Vec::new(),
+                remote,
             };
+            if req.remote.is_none() {
+                req.remote = self.contributed_remote(&req);
+            }
             let split = Intent::Split {
                 pane: wp(self.focused_pane()),
                 axis: wire_axis(axis),
                 launch: session_launch_of(&req),
             };
-            self.session_intent(split, Instant::now());
+            match req.remote.as_deref() {
+                Some(r) => self.session_open_remote(split, r, Instant::now()),
+                None => self.session_intent(split, Instant::now()),
+            };
             return Ok(None);
         }
         let bounds = self.content_bounds();
@@ -1028,6 +1054,7 @@ impl TerminalWindow {
             },
             notes: Vec::new(),
             restored_text: Vec::new(),
+            remote,
         };
         let pane = match self.spawn(&req) {
             Ok(p) => p,
