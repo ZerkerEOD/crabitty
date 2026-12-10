@@ -588,13 +588,7 @@ fn a_search_narrowed_to_a_group_and_the_same_search_without_it_are_asked_apart()
         panic!("not op 11: {reqs:?}");
     };
     assert!(filter.hosts.is_empty(), "{filter:?}");
-    answer_searches(
-        &mut api,
-        &mut w,
-        svc,
-        &mut answered,
-        &[web1.clone(), db9],
-    );
+    answer_searches(&mut api, &mut w, svc, &mut answered, &[web1.clone(), db9]);
     let page = api.search_scope(&mut w, &everything, &f, None, 10);
     assert_eq!(page.rows.len(), 2, "{page:?}");
     // And back: the narrowed search keeps its own answer.
