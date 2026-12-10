@@ -382,7 +382,12 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
         })
         .await;
     }
+    // Esc until the tab is closed, and not once more: a key after that
+    // would go to the pane's shell.
     for _ in 0..3 {
+        if view_tab(shell) == (false, false) {
+            break;
+        }
         key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
         sleep(300).await;
     }
