@@ -568,7 +568,11 @@ mod tests {
         for ok in ["wsl", "ssh"] {
             assert_eq!(g.pane_open(Some(ok)), Check::Granted, "{ok}");
         }
+        // The other spellings: only where names are compared that way.
         for e in windows_ok {
+            if ["wsl", "ssh"].contains(&e) {
+                continue;
+            }
             assert_eq!(g.pane_open(Some(e)) == Check::Granted, cfg!(windows), "{e}");
         }
         for bad in never {
