@@ -105,7 +105,7 @@ fn app() -> App<MemStore> {
     App::new(&granted(), MemStore::default())
 }
 
-fn host(a: &mut App<MemStore>, alias: &str) -> &mut HostMeta {
+fn host<'a>(a: &'a mut App<MemStore>, alias: &str) -> &'a mut HostMeta {
     a.meta.hosts.entry(alias.into()).or_default()
 }
 
