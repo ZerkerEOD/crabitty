@@ -127,6 +127,17 @@ pub fn remote_argv(
     out
 }
 
+/// Whether `argv` holds a command marks word of [`remote_argv`]: the
+/// program of a connection with command marks, as the system reports what
+/// runs in a pane. Such a list is never saved: a pane started again from
+/// saved state connects without marks.
+#[must_use]
+pub fn holds_marks(argv: &[String]) -> bool {
+    let posix = crate::remote_marks::posix_command();
+    let powershell = crate::remote_marks::powershell_command();
+    argv.iter().any(|a| a == posix || a == powershell)
+}
+
 /// The connection a pane of `config` makes for `r`: the marks asked for,
 /// or none when `shell_integration.enabled` is off.
 #[must_use]

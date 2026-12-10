@@ -1413,6 +1413,10 @@ fn saved_window(
                 && let Some(o) = open
                 && o.started_with.is_none()
                 && let Some(command) = o.running.as_ref().filter(|c| !c.is_empty())
+                // A connection with command marks: its marks word is never
+                // written (its profile or its plain program says what it
+                // is).
+                && !crate::env::holds_marks(command)
             {
                 comments.push(WasRunning {
                     window: index,
