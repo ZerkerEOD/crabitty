@@ -1,0 +1,4 @@
+crabitty-search-hosts 1
+web1	acme	prod	web,front	1	web1,web1.acme.example	/home/u/.ssh/config
+db1	acme	prod	db	0	db1,db1.acme.example	
+lab		lab		1	lab,lab.local

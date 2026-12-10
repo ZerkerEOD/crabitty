@@ -104,6 +104,12 @@ impl Host for Fake {
                 self.next_chan += 1;
                 Ok::<u64, WitError>(700 + self.next_chan).to_bytes()
             }
+            "channels4.open-host-quiet" => {
+                let (h, _, _, _) = <(String, String, String, u32)>::from_bytes(args).unwrap();
+                self.opened_hosts.push(Some(h));
+                self.next_chan += 1;
+                Ok::<u64, WitError>(700 + self.next_chan).to_bytes()
+            }
             "channels3.close-detail" => self.close_detail.take().to_bytes(),
             "log.write" => Vec::new(),
             _ => ok(),
@@ -559,13 +565,24 @@ fn a_hostile_server_cannot_make_the_client_misbehave() {
         !m.chars().any(|c| c.is_control() || c == '\u{202e}'),
         "{m:?}"
     );
-    // Only the pin was written, under a name the alias cannot shape.
-    let pins: Vec<String> = std::fs::read_dir(dir.join("remotes"))
+    // Only the pin and the machine name were written, under names the
+    // alias cannot shape, and the name cleaned of what it sent.
+    let mut kept: Vec<String> = std::fs::read_dir(dir.join("remotes"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(pins.len(), 1);
-    assert!(pins[0].len() == 68 && pins[0].ends_with(".pin"), "{pins:?}");
+    kept.sort();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(
+        kept.iter().any(|n| n.len() == 68 && n.ends_with(".pin"))
+            && kept.iter().any(|n| n.len() == 69 && n.ends_with(".name")),
+        "{kept:?}"
+    );
+    let name = crabitty_plugin_audit_log::remote::read_learned(&dir, "prox1").unwrap();
+    assert!(
+        !name.chars().any(|c| c.is_control() || c == '\u{202e}'),
+        "{name:?}"
+    );
     let sources = vec!["host:prox1".to_owned()];
     // Ask a search; find the request id the client used.
     let page = api.search(&mut host, &sources, &Filter::default(), None, 10);
@@ -692,6 +709,7 @@ fn a_hostile_server_cannot_make_the_client_misbehave() {
         seq: 4,
         lines: vec!["{\"not\":\"a record\"}".into()],
         state: ProofState::NotSignedYet,
+        remote: None,
     };
     assert!(crabitty_plugin_audit_log::remote::details_view(&d, Some(&[3; 32]), "x").is_err());
 }
@@ -974,4 +992,219 @@ fn a_records_cursor_not_kept_is_gone_and_another_filter_is_refused() {
     ));
     // The channel goes on answering.
     assert!(host.closed.is_empty());
+}
+
+// ------------------------------------------- names and connections
+
+fn row_with_via(id: &str, alias: &str) -> crabitty_plugin_audit_log::query::Row {
+    use crabitty_plugin_audit_log::query::{Row, RowKind, RowVia};
+    Row {
+        id: id.into(),
+        kind: RowKind::Command,
+        at: 5,
+        ended: Some(6),
+        exit: Some(0),
+        run: String::new(),
+        pane: 1,
+        cmd: 1,
+        state: None,
+        command: Some("make".into()),
+        cwd: Some("/srv".into()),
+        host: Some("web1".into()),
+        user: None,
+        session_name: None,
+        window_title: None,
+        tab_title: None,
+        elevated: None,
+        elevated_by: None,
+        out: None,
+        text: None,
+        excerpt: None,
+        via: Some(RowVia {
+            alias: alias.into(),
+            target: Some("u@web1.example:22".into()),
+            group: Some("acme".into()),
+        }),
+    }
+}
+
+#[test]
+fn search_in_and_the_via_answers_round_trip_within_their_bounds() {
+    // Broken, the names, the connection of a row or a details answer's
+    // `remote` line are lost on the wire, op 2 starts carrying names, or
+    // a request over its bounds is read.
+    let filter = Filter {
+        words: vec!["make".into()],
+        hosts: vec!["web1".into(), "web1.acme.example".into()],
+        via: Some("web1".into()),
+        group: Some("acme".into()),
+        ..Filter::default()
+    };
+    let req = Request::SearchIn {
+        filter: filter.clone(),
+        cursor: Some("c".into()),
+        limit: 50,
+    };
+    let b = proto::encode_request(7, &req);
+    assert_eq!(b[3], proto::op::SEARCH_IN);
+    assert_eq!(proto::decode_request(&b), Ok((7, req)));
+    // Op 2 never carries them: the same filter reads back without.
+    let b = proto::encode_request(
+        8,
+        &Request::Search {
+            filter: filter.clone(),
+            cursor: None,
+            limit: 5,
+        },
+    );
+    assert!(!b.windows(17).any(|w| w == b"web1.acme.example"));
+    let Ok((_, Request::Search { filter: f, .. })) = proto::decode_request(&b) else {
+        panic!("not a search");
+    };
+    assert!(f.hosts.is_empty() && f.via.is_none() && f.group.is_none());
+    // Bounds: 65 names, a name of 256 bytes.
+    for hosts in [
+        (0..65).map(|i| format!("h{i}")).collect::<Vec<_>>(),
+        vec!["h".repeat(256)],
+    ] {
+        let mut w = vec![proto::MAGIC, proto::PROTO];
+        1u32.encode(&mut w);
+        w.push(proto::op::SEARCH_IN);
+        Filter::default().encode(&mut w);
+        hosts.encode(&mut w);
+        None::<String>.encode(&mut w);
+        None::<String>.encode(&mut w);
+        None::<String>.encode(&mut w);
+        5u32.encode(&mut w);
+        assert!(matches!(
+            proto::decode_request(&w),
+            Err(proto::RequestError::Malformed(_))
+        ));
+    }
+    // Answers: rows with their connection; details with the line.
+    let hits = Hits {
+        rows: vec![row_with_via("local|log2|0|5", "web1")],
+        next: None,
+        done: true,
+        note: None,
+    };
+    let b = proto::encode_reply(3, &Reply::HitsVia(hits.clone()));
+    assert_eq!(
+        proto::decode_reply(&b),
+        Ok((3, Reply::HitsVia(hits.clone())))
+    );
+    // Op 2's answer drops the connection.
+    let b = proto::encode_reply(3, &Reply::Hits(hits.clone()));
+    let Ok((_, Reply::Hits(h))) = proto::decode_reply(&b) else {
+        panic!("not hits");
+    };
+    assert_eq!(h.rows[0].via, None);
+    // A connection whose alias breaks the rule does not decode.
+    let bad = Hits {
+        rows: vec![row_with_via("local|log2|0|5", "-oProxyCommand=x")],
+        ..hits.clone()
+    };
+    assert!(proto::decode_reply(&proto::encode_reply(3, &Reply::HitsVia(bad))).is_err());
+    let d = WireDetails {
+        id: "local|log2|0|5".into(),
+        seq: 4,
+        lines: vec!["x".into()],
+        state: ProofState::NotSignedYet,
+        remote: Some("{\"remote\":1}".into()),
+    };
+    let b = proto::encode_reply(4, &Reply::DetailsVia(Box::new(d.clone())));
+    assert_eq!(
+        proto::decode_reply(&b),
+        Ok((4, Reply::DetailsVia(Box::new(d.clone()))))
+    );
+    let b = proto::encode_reply(4, &Reply::Details(Box::new(d.clone())));
+    let Ok((_, Reply::Details(back))) = proto::decode_reply(&b) else {
+        panic!("not details");
+    };
+    assert_eq!(back.remote, None);
+    let tl = crabitty_plugin_audit_log::query::Timeline {
+        rows: hits.rows.clone(),
+        prev: None,
+        next: None,
+    };
+    let b = proto::encode_reply(5, &Reply::TimelineVia(tl.clone()));
+    assert_eq!(proto::decode_reply(&b), Ok((5, Reply::TimelineVia(tl))));
+}
+
+#[test]
+fn the_server_says_search_in_and_narrows_by_names() {
+    // Broken, the server does not announce op 11, answers it in op 2's
+    // form, or ignores its names.
+    let (mut svc, mut host, _dir) = service("ch-search-in", 6, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    ask(&mut svc, &mut host, CHAN, 1, &Request::Hello(vec![1]));
+    pump(&mut svc, &mut host, |h| !h.replies(CHAN).is_empty());
+    let Reply::Hello(h) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("no hello");
+    };
+    for w in [
+        proto::can::SEARCH_IN,
+        proto::can::DETAILS_VIA,
+        proto::can::TIMELINE_VIA,
+    ] {
+        assert!(h.can.contains(&w.to_owned()), "{:?}", h.can);
+    }
+    let search_in = |hosts: Vec<String>| Request::SearchIn {
+        filter: Filter {
+            hosts,
+            ..Filter::default()
+        },
+        cursor: None,
+        limit: 50,
+    };
+    let n = host.replies(CHAN).len();
+    ask(&mut svc, &mut host, CHAN, 2, &search_in(Vec::new()));
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    let Reply::HitsVia(all) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("not the answer of op 11");
+    };
+    assert!(!all.rows.is_empty());
+    let n = host.replies(CHAN).len();
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        3,
+        &search_in(vec!["no-such-name.example".into()]),
+    );
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    let Reply::HitsVia(none) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("not the answer of op 11");
+    };
+    assert!(none.rows.is_empty(), "{none:?}");
+    // Details and timelines in their via form.
+    let id = all.rows[0].id.clone();
+    let n = host.replies(CHAN).len();
+    ask(&mut svc, &mut host, CHAN, 4, &Request::DetailsVia(id));
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    assert!(matches!(
+        host.replies(CHAN).pop().unwrap().1,
+        Reply::DetailsVia(_)
+    ));
+    let r = &all.rows[0];
+    let n = host.replies(CHAN).len();
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        5,
+        &Request::TimelineVia {
+            run: r.run.clone(),
+            pane: r.pane,
+            at: crabitty_plugin_audit_log::query::At::Newest,
+            before: 5,
+            after: 0,
+        },
+    );
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    assert!(matches!(
+        host.replies(CHAN).pop().unwrap().1,
+        Reply::TimelineVia(_)
+    ));
 }

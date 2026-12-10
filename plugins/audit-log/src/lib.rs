@@ -33,6 +33,10 @@
 //! - [`remote`]: reading this log, the session service's and hosts'.
 //! - [`outread`]: stored output read for the questions.
 //! - [`history`]: the history tab (the view's questions, the query words).
+//! - [`directory`]: the SSH Manager's published host list (hostile input).
+//! - [`scope`]: which computers a history search reads.
+//! - [`drive`]: a history search driven to a deadline without a plugin
+//!   host.
 //! - [`winrec`]: "Record This Pane" for a pane of a session window (the
 //!   `record` channel).
 
@@ -42,6 +46,8 @@ pub mod cast;
 pub mod chain;
 pub mod clock;
 pub mod describe;
+pub mod directory;
+pub mod drive;
 pub mod export;
 pub mod folder;
 pub mod frames;
@@ -66,6 +72,7 @@ pub mod redact;
 pub mod redact_stream;
 pub mod remote;
 pub mod runinfo;
+pub mod scope;
 pub mod service;
 pub mod settings;
 pub mod store;

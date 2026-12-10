@@ -65,3 +65,10 @@ path = "fuzz_targets/proto.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "directory"
+path = "fuzz_targets/directory.rs"
+test = false
+doc = false
+bench = false

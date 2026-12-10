@@ -17,7 +17,7 @@ use crate::index;
 use crate::pager::RowId;
 use crate::query::{
     self, At, ChainVerify, ExitFilter, Filter, Hits, OutEvent, OutPage, OutSummary, PaneSummary,
-    ProofState, QueryError, Row, RowKind, Timeline, VerifySummary,
+    ProofState, QueryError, Row, RowKind, RowVia, Timeline, VerifySummary,
 };
 use crate::reader::{Answer, Ask, Ticket};
 use crate::record::{Body, body2};
@@ -60,6 +60,15 @@ pub const MAX_EXCERPT_BYTES: usize = 2048;
 pub const MAX_SENTENCE: usize = 512;
 /// Server tickets have this bit (the local asks of the same reader do not).
 pub const SERVER_TICKET: u64 = 1 << 63;
+/// What `Hello` says a server can do (in its "what it can do" list).
+pub mod can {
+    /// Op 11 `SearchIn`.
+    pub const SEARCH_IN: &str = "search-in";
+    /// Op 12 `DetailsVia`.
+    pub const DETAILS_VIA: &str = "details-via";
+    /// Op 13 `TimelineVia`.
+    pub const TIMELINE_VIA: &str = "timeline-via";
+}
 
 /// Ops.
 pub mod op {
@@ -83,6 +92,14 @@ pub mod op {
     pub const RECORDS: u8 = 9;
     /// `Export`: a page of the serving log's own chain, for an export.
     pub const EXPORT: u8 = 10;
+    /// `SearchIn`: a search narrowed to commands that ran on some names
+    /// (only towards this computer's own session daemon); its rows say the
+    /// connection this terminal opened for them.
+    pub const SEARCH_IN: u8 = 11;
+    /// `DetailsVia`: `Details` with the `remote` record of the command.
+    pub const DETAILS_VIA: u8 = 12;
+    /// `TimelineVia`: `Timeline` whose rows say their connection.
+    pub const TIMELINE_VIA: u8 = 13;
     /// An answer has the request's op with this bit.
     pub const ANSWER: u8 = 0x80;
     /// An error answer.
@@ -209,6 +226,32 @@ pub enum Request {
         /// Most bytes.
         max: u32,
     },
+    /// A search with the whole filter: its names ([`Filter::hosts`]), its
+    /// connection alias and group too. Only towards this computer's own
+    /// session daemon; the names never go to a remote computer.
+    SearchIn {
+        /// Filter.
+        filter: Filter,
+        /// Cursor.
+        cursor: Option<String>,
+        /// Most rows.
+        limit: u32,
+    },
+    /// Details with the `remote` record of the command.
+    DetailsVia(String),
+    /// A timeline page whose rows say their connection.
+    TimelineVia {
+        /// Run.
+        run: String,
+        /// Pane.
+        pane: u64,
+        /// Anchor.
+        at: At,
+        /// Rows before.
+        before: u32,
+        /// Rows after.
+        after: u32,
+    },
 }
 
 impl Request {
@@ -224,6 +267,9 @@ impl Request {
             Self::Cancel(_) => op::CANCEL,
             Self::Records { .. } => op::RECORDS,
             Self::Export { .. } => op::EXPORT,
+            Self::SearchIn { .. } => op::SEARCH_IN,
+            Self::DetailsVia(_) => op::DETAILS_VIA,
+            Self::TimelineVia { .. } => op::TIMELINE_VIA,
         }
     }
 }
@@ -240,6 +286,10 @@ pub struct WireDetails {
     pub lines: Vec<String>,
     /// How far it reaches.
     pub state: ProofState,
+    /// The line of the `remote` record of the command, when this terminal
+    /// opened its connection with ssh (only in a `DetailsVia` answer; the
+    /// reader rebuilds it with [`query::RemoteFact::from_line`]).
+    pub remote: Option<String>,
 }
 
 /// A panes answer.
@@ -274,6 +324,12 @@ pub enum Reply {
     Records(RecordsPage),
     /// To `Export`.
     Export(crate::export::ExportPart),
+    /// To `SearchIn`: hits whose rows carry their connection.
+    HitsVia(Hits),
+    /// To `DetailsVia`.
+    DetailsVia(Box<WireDetails>),
+    /// To `TimelineVia`: a timeline whose rows carry their connection.
+    TimelineVia(Timeline),
     /// An error.
     Error(Code, String),
 }
@@ -291,6 +347,9 @@ impl Reply {
             Self::Cancelled => op::CANCEL | op::ANSWER,
             Self::Records(_) => op::RECORDS | op::ANSWER,
             Self::Export(_) => op::EXPORT | op::ANSWER,
+            Self::HitsVia(_) => op::SEARCH_IN | op::ANSWER,
+            Self::DetailsVia(_) => op::DETAILS_VIA | op::ANSWER,
+            Self::TimelineVia(_) => op::TIMELINE_VIA | op::ANSWER,
             Self::Error(..) => op::ERROR,
         }
     }
@@ -415,12 +474,37 @@ impl Value for Filter {
             pane,
             elevated: r.bool()?,
             running: r.bool()?,
-            // r9: al2 fills this
+            // Op 2's filter carries none of these (`SearchIn` adds them).
             hosts: Vec::new(),
             via: None,
             group: None,
         })
     }
+}
+
+/// What `SearchIn` adds after the filter of op 2: its names (list of at
+/// most [`query::MAX_HOSTS`] strings of at most [`query::MAX_HOST_NAME`]
+/// bytes), the connection alias (string? at most
+/// [`crate::remote::MAX_ALIAS`]) and group (string? at most 64).
+fn encode_filter_in(f: &Filter, w: &mut Vec<u8>) {
+    f.encode(w);
+    let hosts: Vec<String> = f.hosts.iter().take(query::MAX_HOSTS).cloned().collect();
+    hosts.encode(w);
+    f.via.encode(w);
+    f.group.encode(w);
+}
+
+fn decode_filter_in(r: &mut Reader<'_>) -> Result<Filter, ValueError> {
+    let mut f = Filter::decode(r)?;
+    let n = list_len(r, query::MAX_HOSTS)?;
+    let mut hosts = Vec::with_capacity(n);
+    for _ in 0..n {
+        hosts.push(s_max(r, query::MAX_HOST_NAME)?);
+    }
+    f.hosts = hosts;
+    f.via = os_max(r, crate::remote::MAX_ALIAS)?;
+    f.group = os_max(r, crate::record::body2::MAX_GROUP)?;
+    Ok(f)
 }
 
 impl Value for At {
@@ -563,19 +647,123 @@ impl Value for Row {
             out: Option::<OutSummary>::decode(r)?,
             text: os_max(r, index::MAX_FIELD)?,
             excerpt: os_max(r, MAX_EXCERPT_BYTES)?,
-            // r9: al2 fills this
+            // Op 2 and 3 rows carry no connection (11 and 13 add it).
             via: None,
         })
     }
 }
 
-fn rows_decode(r: &mut Reader<'_>) -> Result<Vec<Row>, ValueError> {
+/// A row as ops 11 and 13 answer it: the row of 3.2, then its connection
+/// (option of alias (string, the alias rule), target and group (string?
+/// at most 256 each)).
+fn encode_row_via(row: &Row, w: &mut Vec<u8>) {
+    row.encode(w);
+    match &row.via {
+        None => w.bool(false),
+        Some(v) => {
+            w.bool(true);
+            w.string(&v.alias);
+            v.target.encode(w);
+            v.group.encode(w);
+        }
+    }
+}
+
+fn decode_row_via(r: &mut Reader<'_>) -> Result<Row, ValueError> {
+    let mut row = Row::decode(r)?;
+    row.via = if r.option_tag()? {
+        let alias = s_max(r, crate::remote::MAX_ALIAS)?;
+        if !crate::remote::alias_ok(&alias) {
+            return Err(bad("bad alias"));
+        }
+        Some(RowVia {
+            alias,
+            target: os_max(r, index::MAX_FIELD)?,
+            group: os_max(r, index::MAX_FIELD)?,
+        })
+    } else {
+        None
+    };
+    Ok(row)
+}
+
+fn rows_decode_with(
+    r: &mut Reader<'_>,
+    one: fn(&mut Reader<'_>) -> Result<Row, ValueError>,
+) -> Result<Vec<Row>, ValueError> {
     let n = list_len(r, query::MAX_LIMIT)?;
     let mut v = Vec::with_capacity(n.min(64));
     for _ in 0..n {
-        v.push(Row::decode(r)?);
+        v.push(one(r)?);
     }
     Ok(v)
+}
+
+fn rows_decode(r: &mut Reader<'_>) -> Result<Vec<Row>, ValueError> {
+    rows_decode_with(r, Row::decode)
+}
+
+fn rows_encode_via(rows: &[Row], w: &mut Vec<u8>) {
+    w.len(rows.len());
+    for row in rows {
+        encode_row_via(row, w);
+    }
+}
+
+fn encode_hits_via(h: &Hits, w: &mut Vec<u8>) {
+    rows_encode_via(&h.rows, w);
+    h.next.encode(w);
+    w.bool(h.done);
+    h.note.encode(w);
+}
+
+fn decode_hits_via(r: &mut Reader<'_>) -> Result<Hits, ValueError> {
+    Ok(Hits {
+        rows: rows_decode_with(r, decode_row_via)?,
+        next: os_max(r, query::MAX_CURSOR)?,
+        done: r.bool()?,
+        note: os_max(r, MAX_SENTENCE)?,
+    })
+}
+
+fn encode_timeline_via(t: &Timeline, w: &mut Vec<u8>) {
+    rows_encode_via(&t.rows, w);
+    t.prev.encode(w);
+    t.next.encode(w);
+}
+
+fn timeline_ids(r: &mut Reader<'_>, rows: Vec<Row>) -> Result<Timeline, ValueError> {
+    if rows.len() > 2 * query::MAX_AROUND + 1 {
+        return Err(bad("too many rows"));
+    }
+    let id = |r: &mut Reader<'_>| -> Result<Option<String>, ValueError> {
+        let v = os_max(r, query::MAX_ROW_ID)?;
+        if v.as_deref().is_some_and(|i| !row_id_ok(i)) {
+            return Err(bad("bad row id"));
+        }
+        Ok(v)
+    };
+    Ok(Timeline {
+        rows,
+        prev: id(r)?,
+        next: id(r)?,
+    })
+}
+
+fn decode_timeline_via(r: &mut Reader<'_>) -> Result<Timeline, ValueError> {
+    let rows = rows_decode_with(r, decode_row_via)?;
+    timeline_ids(r, rows)
+}
+
+fn encode_details_via(d: &WireDetails, w: &mut Vec<u8>) {
+    d.encode(w);
+    d.remote.encode(w);
+}
+
+fn decode_details_via(r: &mut Reader<'_>) -> Result<WireDetails, ValueError> {
+    let mut d = WireDetails::decode(r)?;
+    d.remote = os_max(r, crate::record::MAX_LINE)?;
+    Ok(d)
 }
 
 impl Value for Hits {
@@ -603,21 +791,7 @@ impl Value for Timeline {
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
         let rows = rows_decode(r)?;
-        if rows.len() > 2 * query::MAX_AROUND + 1 {
-            return Err(bad("too many rows"));
-        }
-        let id = |r: &mut Reader<'_>| -> Result<Option<String>, ValueError> {
-            let v = os_max(r, query::MAX_ROW_ID)?;
-            if v.as_deref().is_some_and(|i| !row_id_ok(i)) {
-                return Err(bad("bad row id"));
-            }
-            Ok(v)
-        };
-        Ok(Self {
-            rows,
-            prev: id(r)?,
-            next: id(r)?,
-        })
+        timeline_ids(r, rows)
     }
 }
 
@@ -671,6 +845,7 @@ impl Value for WireDetails {
             seq,
             lines,
             state,
+            remote: None,
         })
     }
 }
@@ -981,6 +1156,29 @@ pub fn encode_request(id: u32, req: &Request) -> Vec<u8> {
             cursor.encode(&mut w);
             max.encode(&mut w);
         }
+        Request::SearchIn {
+            filter,
+            cursor,
+            limit,
+        } => {
+            encode_filter_in(filter, &mut w);
+            cursor.encode(&mut w);
+            limit.encode(&mut w);
+        }
+        Request::DetailsVia(row) => w.string(row),
+        Request::TimelineVia {
+            run,
+            pane,
+            at,
+            before,
+            after,
+        } => {
+            w.string(run);
+            pane.encode(&mut w);
+            at.encode(&mut w);
+            before.encode(&mut w);
+            after.encode(&mut w);
+        }
     }
     w
 }
@@ -1023,26 +1221,46 @@ pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
                 cursor: os_max(&mut r, query::MAX_CURSOR)?,
                 limit: r.u32()?,
             },
-            op::TIMELINE => {
+            op::TIMELINE | op::TIMELINE_VIA => {
                 let run = s_max(&mut r, 16)?;
                 if !run_ok(&run) {
                     return Err(bad("bad run"));
                 }
-                Request::Timeline {
-                    run,
-                    pane: r.u64()?,
-                    at: At::decode(&mut r)?,
-                    before: r.u32()?,
-                    after: r.u32()?,
+                let (pane, at, before, after) = (r.u64()?, At::decode(&mut r)?, r.u32()?, r.u32()?);
+                if o == op::TIMELINE {
+                    Request::Timeline {
+                        run,
+                        pane,
+                        at,
+                        before,
+                        after,
+                    }
+                } else {
+                    Request::TimelineVia {
+                        run,
+                        pane,
+                        at,
+                        before,
+                        after,
+                    }
                 }
             }
-            op::DETAILS => {
+            op::DETAILS | op::DETAILS_VIA => {
                 let row = s_max(&mut r, query::MAX_ROW_ID)?;
                 if !row_id_ok(&row) {
                     return Err(bad("bad row id"));
                 }
-                Request::Details(row)
+                if o == op::DETAILS {
+                    Request::Details(row)
+                } else {
+                    Request::DetailsVia(row)
+                }
             }
+            op::SEARCH_IN => Request::SearchIn {
+                filter: decode_filter_in(&mut r)?,
+                cursor: os_max(&mut r, query::MAX_CURSOR)?,
+                limit: r.u32()?,
+            },
             op::OUTPUT => {
                 let row = s_max(&mut r, query::MAX_ROW_ID)?;
                 if !row_id_ok(&row) {
@@ -1094,6 +1312,9 @@ pub fn encode_reply(id: u32, reply: &Reply) -> Vec<u8> {
         Reply::Cancelled => {}
         Reply::Records(p) => p.encode(&mut w),
         Reply::Export(p) => p.encode(&mut w),
+        Reply::HitsVia(h) => encode_hits_via(h, &mut w),
+        Reply::DetailsVia(d) => encode_details_via(d, &mut w),
+        Reply::TimelineVia(t) => encode_timeline_via(t, &mut w),
         Reply::Error(c, s) => {
             w.byte(*c as u8);
             w.string(&crate::record::clip(s, MAX_SENTENCE));
@@ -1128,6 +1349,11 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
         o if o == op::EXPORT | op::ANSWER => {
             Reply::Export(crate::export::ExportPart::decode(&mut r)?)
         }
+        o if o == op::SEARCH_IN | op::ANSWER => Reply::HitsVia(decode_hits_via(&mut r)?),
+        o if o == op::DETAILS_VIA | op::ANSWER => {
+            Reply::DetailsVia(Box::new(decode_details_via(&mut r)?))
+        }
+        o if o == op::TIMELINE_VIA | op::ANSWER => Reply::TimelineVia(decode_timeline_via(&mut r)?),
         op::ERROR => {
             let c = Code::from_u8(r.byte()?).ok_or(bad("unknown error code"))?;
             Reply::Error(c, s_max(&mut r, MAX_SENTENCE)?)
@@ -1138,9 +1364,12 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
     Ok((id, reply))
 }
 
-/// The encoded size of a row (what a page of rows costs).
+/// The encoded size of a row (what a page of rows costs), with its
+/// connection as ops 11 and 13 carry it, so a page fits either answer.
 pub fn row_size(r: &Row) -> usize {
-    r.to_bytes().len()
+    let mut w = Vec::new();
+    encode_row_via(r, &mut w);
+    w.len()
 }
 
 // ----------------------------------------------------------------- server
@@ -1201,6 +1430,8 @@ struct Chan {
 struct Job {
     chan: u64,
     id: u32,
+    /// The request's op (its answer's form follows it).
+    op: u8,
     cancelled: bool,
 }
 
@@ -1435,6 +1666,7 @@ impl Server {
                     return;
                 }
                 c.open.insert(id);
+                let req_op = req.op();
                 let ask = match req {
                     Request::Hello(_) => {
                         let i = io.info();
@@ -1447,8 +1679,17 @@ impl Server {
                             public_key: i.public_key,
                             anchor: i.anchor,
                             can: [
-                                "search", "timeline", "details", "output", "panes", "verify",
-                                "records", "export",
+                                "search",
+                                "timeline",
+                                "details",
+                                "output",
+                                "panes",
+                                "verify",
+                                "records",
+                                "export",
+                                can::SEARCH_IN,
+                                can::DETAILS_VIA,
+                                can::TIMELINE_VIA,
                             ]
                             .iter()
                             .map(|s| (*s).to_owned())
@@ -1458,6 +1699,11 @@ impl Server {
                         return;
                     }
                     Request::Search {
+                        filter,
+                        cursor,
+                        limit,
+                    }
+                    | Request::SearchIn {
                         filter,
                         cursor,
                         limit,
@@ -1473,6 +1719,13 @@ impl Server {
                         at,
                         before,
                         after,
+                    }
+                    | Request::TimelineVia {
+                        run,
+                        pane,
+                        at,
+                        before,
+                        after,
                     } => Ask::Timeline {
                         run,
                         pane,
@@ -1480,7 +1733,7 @@ impl Server {
                         before: (before as usize).min(query::MAX_AROUND),
                         after: (after as usize).min(query::MAX_AROUND),
                     },
-                    Request::Details(row) => Ask::Details { row },
+                    Request::Details(row) | Request::DetailsVia(row) => Ask::Details { row },
                     Request::Output { row, from, max } => Ask::Output {
                         row,
                         from,
@@ -1518,6 +1771,7 @@ impl Server {
                     Job {
                         chan,
                         id,
+                        op: req_op,
                         cancelled: false,
                     },
                 );
@@ -1543,24 +1797,51 @@ impl Server {
             // The engine stopped the page at [`ROWS_BUDGET`]; an answer
             // still too large is refused whole by `reply` (never cut: its
             // cursor would skip what was cut).
+            Answer::Hits(h) if j.op == op::SEARCH_IN => Reply::HitsVia(h),
             Answer::Hits(h) => Reply::Hits(h),
             Answer::Timeline(mut tl) => {
+                let via = j.op == op::TIMELINE_VIA;
+                let wrap = |t: Timeline| {
+                    if via {
+                        Reply::TimelineVia(t)
+                    } else {
+                        Reply::Timeline(t)
+                    }
+                };
                 // Too large: drop rows from the older end; the page then
                 // starts after the newest dropped one.
-                while tl.rows.len() > 1
-                    && encode_reply(j.id, &Reply::Timeline(tl.clone())).len() > MAX_ANSWER
+                while tl.rows.len() > 1 && encode_reply(j.id, &wrap(tl.clone())).len() > MAX_ANSWER
                 {
                     let d = tl.rows.remove(0);
                     tl.prev = Some(d.id);
                 }
-                Reply::Timeline(tl)
+                wrap(tl)
             }
-            Answer::Details(d) => Reply::Details(Box::new(WireDetails {
-                id: d.row.id.clone(),
-                seq: d.seq,
-                lines: d.proof.lines,
-                state: d.proof.state,
-            })),
+            Answer::Details(d) => {
+                let w = WireDetails {
+                    id: d.row.id.clone(),
+                    seq: d.seq,
+                    lines: d.proof.lines,
+                    state: d.proof.state,
+                    remote: None,
+                };
+                if j.op == op::DETAILS_VIA {
+                    let with = WireDetails {
+                        remote: d.remote.map(|f| f.line),
+                        ..w.clone()
+                    };
+                    let r = Reply::DetailsVia(Box::new(with));
+                    // The proof first: without the connection's line when
+                    // both do not fit one answer.
+                    if encode_reply(j.id, &r).len() <= MAX_ANSWER {
+                        r
+                    } else {
+                        Reply::DetailsVia(Box::new(w))
+                    }
+                } else {
+                    Reply::Details(Box::new(w))
+                }
+            }
             Answer::Output(o) => Reply::Output(o),
             Answer::Panes(mut p) => {
                 let mut cut = false;

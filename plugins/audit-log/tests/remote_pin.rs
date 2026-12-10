@@ -38,7 +38,7 @@ impl Host for Fake {
                 self.sent.push((c, b));
                 Ok::<(), WitError>(()).to_bytes()
             }
-            "channels3.open-host" => {
+            "channels3.open-host" | "channels4.open-host-quiet" => {
                 self.next_chan += 1;
                 Ok::<u64, WitError>(500 + self.next_chan).to_bytes()
             }
@@ -182,6 +182,7 @@ fn wire(e: &mut Engine, word: &str) -> WireDetails {
         seq: d.seq,
         lines: d.proof.lines,
         state: d.proof.state,
+        remote: None,
     }
 }
 
