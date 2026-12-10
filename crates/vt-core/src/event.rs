@@ -96,6 +96,12 @@ pub enum Event {
         row: RowId,
         /// Exit status for [`PromptKind::CommandEnd`].
         exit_code: Option<i32>,
+        /// The mark carried the key the embedder set for this terminal
+        /// ([`Terminal::set_mark_key`](crate::Terminal::set_mark_key)):
+        /// it came from the shell the terminal started, not from a
+        /// program that does not know the key. Always `false` without a
+        /// key.
+        signed: bool,
     },
     /// OSC 52 write, allowed by policy. `data` is the decoded payload (any
     /// bytes; usually UTF-8). Empty `data` means the program asked to clear

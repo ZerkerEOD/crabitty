@@ -668,11 +668,14 @@ impl TermState {
     }
 
     /// OSC 133 (freedesktop semantic-prompts proposal): `A` prompt start,
-    /// `B` command start, `C` output start, `D [; exit]` command end. Further
-    /// options are ignored. The mark goes on the cursor row of the primary
-    /// grid; while the alternate screen is active there is no primary
-    /// cursor row, so the mark is ignored (shells do not emit marks from a
-    /// full-screen program).
+    /// `B` command start, `C` output start, `D [; exit]` command end. Of the
+    /// further options only `k=<key>` is read: the mark is signed when the
+    /// terminal has a key and an option carries exactly it
+    /// ([`Terminal::set_mark_key`](crate::Terminal::set_mark_key)); every
+    /// other option is ignored. The mark goes on the cursor row of the
+    /// primary grid; while the alternate screen is active there is no
+    /// primary cursor row, so the mark is ignored (shells do not emit marks
+    /// from a full-screen program).
     fn osc_prompt(&mut self, args: &[u8]) {
         let mut it = args.split(|&b| b == b';');
         let kind = match it.next() {
@@ -685,13 +688,21 @@ impl TermState {
         if self.active != Screen::Primary {
             return;
         }
+        let mut options = it.peekable();
         let exit_code = if kind == PromptKind::CommandEnd {
-            it.next()
+            options
+                .next_if(|v| !v.starts_with(MARK_KEY_OPTION))
                 .and_then(|v| std::str::from_utf8(v).ok())
                 .and_then(|v| v.parse::<i32>().ok())
         } else {
             None
         };
+        let signed = self.mark_key.as_deref().is_some_and(|key| {
+            options
+                .take(MAX_MARK_OPTIONS)
+                .filter_map(|o| o.strip_prefix(MARK_KEY_OPTION))
+                .any(|v| same_key(v, key))
+        });
         let (row, col) = (self.cursor.row, self.cursor.col);
         self.primary.add_prompt_mark(
             row,
@@ -706,9 +717,27 @@ impl TermState {
             kind,
             row,
             exit_code,
+            signed,
         });
-        self.capture.prompt(kind, row, exit_code);
+        self.capture.prompt(kind, row, exit_code, signed);
     }
+}
+
+/// The option of an OSC 133 mark that carries the terminal's key
+/// (`k=<key>`; the proposal lets a mark carry `key=value` options after its
+/// letter, and programs that do not know one ignore it).
+const MARK_KEY_OPTION: &[u8] = b"k=";
+
+/// Options of one mark looked at for the key.
+const MAX_MARK_OPTIONS: usize = 16;
+
+/// Whether `got` is `key`, looking at every byte whatever the first
+/// difference (the time taken says nothing about the key).
+fn same_key(got: &[u8], key: &[u8]) -> bool {
+    if got.len() != key.len() {
+        return false;
+    }
+    got.iter().zip(key).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 // ---------------------------------------------------------------- helpers
