@@ -3934,7 +3934,10 @@ mod host_channel_tests {
             reason,
             message: "m".into(),
         };
-        assert_eq!(dial_kind(&refused(RefuseReason::Version)), ReachKind::TooOld);
+        assert_eq!(
+            dial_kind(&refused(RefuseReason::Version)),
+            ReachKind::TooOld
+        );
         assert_eq!(
             dial_kind(&refused(RefuseReason::Forbidden)),
             ReachKind::Refused
@@ -3956,7 +3959,9 @@ mod host_channel_tests {
             assert_eq!(open_kind(&daemon(m)), ReachKind::Refused, "{m}");
         }
         assert_eq!(
-            open_kind(&daemon("Only a connection from this machine or over ssh can open this.")),
+            open_kind(&daemon(
+                "Only a connection from this machine or over ssh can open this."
+            )),
             ReachKind::Refused
         );
         assert_eq!(open_kind(&daemon("too many channels")), ReachKind::Other);
