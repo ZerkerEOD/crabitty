@@ -32,6 +32,7 @@ use crabitty_plugin_audit_log::query::{self, At, Filter, OutEvent, PaneSummary, 
 use crabitty_plugin_audit_log::remote::{
     self, DetailsView, Got, PartState, QueryApi, Reach, SearchPage, SourceState,
 };
+pub use crabitty_plugin_audit_log::scope::Selector;
 use crabitty_plugin_audit_log::scope::{self, Choice, LocalSource, Scope, SourceWord, Words};
 
 use crate::host::{self, ClientHost, HostOptions, OpenPipe, Target};
@@ -170,14 +171,27 @@ pub enum Remote {
 }
 
 /// Which logs a question reads.
+///
+/// A selector (`on:group:`, `on:tag:`, `on:env:`, as the History tab's
+/// query takes them) narrows this computer's logs to the commands that ran
+/// on the hosts it names (their aliases, `HostName`s, the machine names
+/// they gave, the alias a connection was made to) and, with `contact`,
+/// also reads the marked computers it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choose {
     /// This computer's windows.
     pub here: bool,
     /// The sessions.
     pub sessions: bool,
-    /// Marked computers.
+    /// Marked computers chosen without a selector (`All`, `Hosts`), or the
+    /// tab's remembered choice (`Group`, `Tag`; read only when there is no
+    /// selector).
     pub remote: Remote,
+    /// Selectors.
+    pub selectors: Vec<Selector>,
+    /// Read the marked computers the selectors name (else this computer's
+    /// logs only, narrowed, and nobody is contacted).
+    pub contact: bool,
     /// Computers left out (`skip:`).
     pub skip: Vec<String>,
 }
@@ -188,6 +202,8 @@ impl Default for Choose {
             here: true,
             sessions: true,
             remote: Remote::No,
+            selectors: Vec::new(),
+            contact: true,
             skip: Vec::new(),
         }
     }
@@ -396,6 +412,11 @@ impl Reading {
         self.service_offline || self.host.service_offline()
     }
 
+    /// The host of this session's channels (which computers it dialled).
+    pub fn host(&self) -> &ClientHost {
+        &self.host
+    }
+
     /// The reading side and its host, for a caller that drives the
     /// audit log's history view itself (the text client).
     pub fn parts(&mut self) -> (&mut QueryApi, &mut ClientHost) {
@@ -443,54 +464,70 @@ impl Reading {
         }
     }
 
-    /// The scope of `c`: this computer's logs as asked (the window's only
-    /// when read), and the marked computers by the audit log's rule.
-    pub fn scope(&self, c: &Choose) -> Scope {
-        let mut local = Vec::new();
-        if c.here && self.window.is_some() {
-            local.push(LocalSource::Here);
+    /// The scope of `c`, resolved as the History tab resolves its words
+    /// ([`scope::resolve`]): this computer's logs as asked (the window's
+    /// only when read), narrowed by the selectors, and the marked
+    /// computers chosen.
+    pub fn scope(&mut self, c: &Choose) -> Scope {
+        let learned = self.api.learned_names();
+        let mut sources = Vec::new();
+        match &c.remote {
+            Remote::All => sources.push(SourceWord::Remote),
+            Remote::Hosts(h) => sources.extend(h.iter().map(|a| SourceWord::Host(a.clone()))),
+            _ => {}
         }
-        if c.sessions {
-            local.push(LocalSource::Service);
-        }
-        let (sources, choice) = match &c.remote {
-            Remote::No => {
-                return Scope {
-                    local,
-                    ..Scope::default()
-                };
+        let r = if sources.is_empty() && c.selectors.is_empty() {
+            let choice = match &c.remote {
+                Remote::Group(g) => Choice::Group(g.clone()),
+                Remote::Tag(t) => Choice::Tag(t.clone()),
+                _ => Choice::Nothing,
+            };
+            scope::resolve(
+                &Words {
+                    skip: c.skip.clone(),
+                    ..Words::default()
+                },
+                scope::Switches {
+                    local: c.here || c.sessions,
+                    remote: choice != Choice::Nothing,
+                },
+                &choice,
+                &self.directory,
+                &learned,
+                &BTreeSet::new(),
+            )
+        } else {
+            // Source words decide alone: this computer's logs as asked,
+            // and the marked computers of the selectors when contacted.
+            if c.here {
+                sources.push(SourceWord::Here);
             }
-            Remote::All => (vec![SourceWord::Remote], Choice::Nothing),
-            Remote::Group(g) => (Vec::new(), Choice::Group(g.clone())),
-            Remote::Tag(t) => (Vec::new(), Choice::Tag(t.clone())),
-            Remote::Hosts(h) => (
-                h.iter().map(|a| SourceWord::Host(a.clone())).collect(),
-                Choice::Nothing,
-            ),
+            if c.sessions {
+                sources.push(SourceWord::Service);
+            }
+            if c.contact && !c.selectors.is_empty() && !sources.contains(&SourceWord::Remote) {
+                sources.push(SourceWord::Remote);
+            }
+            scope::resolve(
+                &Words {
+                    sources,
+                    selectors: c.selectors.clone(),
+                    skip: c.skip.clone(),
+                },
+                scope::Switches::default(),
+                &Choice::Nothing,
+                &self.directory,
+                &learned,
+                &BTreeSet::new(),
+            )
         };
-        let words = Words {
-            sources,
-            selectors: Vec::new(),
-            skip: c.skip.clone(),
-        };
-        let r = scope::resolve(
-            &words,
-            scope::Switches {
-                local: false,
-                remote: true,
-            },
-            &choice,
-            &self.directory,
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-        );
-        Scope {
-            local,
-            hosts_filter: Vec::new(),
-            remote: r.remote,
-            left_out: r.left_out,
-            notes: r.notes,
-        }
+        let has_window = self.window.is_some();
+        let mut out = r;
+        out.local.retain(|l| match l {
+            LocalSource::Here => c.here && has_window,
+            LocalSource::Service => c.sessions,
+        });
+        out
     }
 
     /// A search over `scope`: at most `limit` rows (at most [`MAX_ROWS`]),

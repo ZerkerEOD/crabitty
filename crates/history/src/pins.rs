@@ -25,6 +25,8 @@ pub const MAX_PINS: usize = 4096;
 pub const MAX_PIN_BYTES: u64 = 256;
 /// The extension of a pin file.
 pub const PIN_SUFFIX: &str = ".pin";
+/// The extension of the file of the machine name a host gave.
+pub const NAME_SUFFIX: &str = ".name";
 
 /// "{host}'s audit key changed: its records are shown unverified; accept
 /// the new key in the History tab."
@@ -38,7 +40,11 @@ pub fn key_changed(host: &str) -> String {
 /// Whether `name` is a pin's file name (64 hex digits, `.pin`): nothing
 /// else is copied or created.
 pub fn pin_name_ok(name: &str) -> bool {
-    name.strip_suffix(PIN_SUFFIX).is_some_and(|h| {
+    hex_name(name, PIN_SUFFIX)
+}
+
+fn hex_name(name: &str, suffix: &str) -> bool {
+    name.strip_suffix(suffix).is_some_and(|h| {
         h.len() == 64
             && h.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -46,6 +52,10 @@ pub fn pin_name_ok(name: &str) -> bool {
 }
 
 fn pin_names(dir: &Path) -> Vec<String> {
+    names(dir, PIN_SUFFIX)
+}
+
+fn names(dir: &Path, suffix: &str) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -53,7 +63,7 @@ fn pin_names(dir: &Path) -> Vec<String> {
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
-        .filter(|n| pin_name_ok(n))
+        .filter(|n| hex_name(n, suffix))
         .take(MAX_PINS)
         .collect();
     v.sort();
@@ -161,6 +171,13 @@ impl Staged {
                     && std::fs::write(mine.join(&n), b).is_ok()
                 {
                     before.insert(n);
+                }
+            }
+            // The machine names hosts gave (read only: a selector matches
+            // this computer's records by them); never written back.
+            for n in names(&theirs, NAME_SUFFIX) {
+                if let Some(b) = read_small(&theirs.join(&n)) {
+                    let _ = std::fs::write(mine.join(&n), b);
                 }
             }
         }

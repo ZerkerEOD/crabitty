@@ -27,6 +27,7 @@ use crabitty_plugin_audit_log::clock::LocalTime;
 use crabitty_plugin_audit_log::history as words;
 use crabitty_plugin_audit_log::query::{Filter, Row, RowKind};
 use crabitty_plugin_audit_log::remote::{self, Reach};
+use crabitty_plugin_audit_log::scope::{self, Selector, SourceWord, Words};
 use crabitty_plugin_rpc::hosts::ReachKind;
 
 /// The schema of the JSON lines.
@@ -52,6 +53,12 @@ pub(crate) const NOTHING_LEFT: &str =
     "--no-local leaves nothing to read: choose marked computers with --on.";
 /// `-H` with something that is not the host's sessions.
 pub(crate) const ONLY_SESSIONS: &str = "With -H only the sessions of that computer are read.";
+/// `--local-only` with computers to contact.
+pub(crate) const LOCAL_ONLY_ALONE: &str =
+    "--local-only reads this computer only: leave out --remote, --on remote and hosts.";
+/// `--local-only` with `--no-local`.
+pub(crate) const LOCAL_ONLY_NO_LOCAL: &str =
+    "--local-only and --no-local together leave nothing to read.";
 /// More rows than shown.
 pub(crate) const MORE_ROWS: &str = "More commands match: raise --limit or narrow the search.";
 
@@ -73,7 +80,10 @@ pub(crate) fn usage() -> String {
          \x20 search   Commands with every word in their line, folder, host, account or\n\
          \x20          titles. The History tab's words work as well: host:, user:,\n\
          \x20          session:, tab:, window:, exit:ok, exit:fail, exit:N, elevated,\n\
-         \x20          running, out:TEXT, since:2h, before:DATE.\n\
+         \x20          running, out:TEXT, since:2h, before:DATE, via:ALIAS (run over\n\
+         \x20          an ssh connection to ALIAS), group:NAME (over one to a host of\n\
+         \x20          that group). on:WHICH and skip:HOST in the words act as --on\n\
+         \x20          and as leaving HOST out.\n\
          \x20 show     One command: where and when it ran, who ran it and whether the\n\
          \x20          signed log vouches for it. --output adds what it printed, as text\n\
          \x20          (in colour only on a terminal).\n\
@@ -82,8 +92,13 @@ pub(crate) fn usage() -> String {
          \x20 hosts    The marked computers; --check asks each one.\n\
          \n\
          \x20 --remote       Read marked computers too; say which with --on.\n\
-         \x20 --on WHICH     here (the windows), sessions, group:NAME, tag:NAME, a host,\n\
-         \x20                or remote for every marked computer. Repeatable.\n\
+         \x20 --on WHICH     here (the windows), sessions, group:NAME, tag:NAME,\n\
+         \x20                env:NAME, a host, or remote for every marked computer.\n\
+         \x20                A group, tag or environment keeps only the commands this\n\
+         \x20                computer ran on its hosts, and reads its marked computers.\n\
+         \x20                One group, tag, environment or list of hosts at a time.\n\
+         \x20 --local-only   Contact nobody: a group, tag or environment then only\n\
+         \x20                narrows this computer's commands.\n\
          \x20 --no-local     Leave this computer out (with marked computers only).\n\
          \x20 --since WHEN   30m, 2h, 3d or a date such as 2026-12-01; --before alike.\n\
          \x20 --limit N      Rows at most: {DEFAULT_LIMIT} unless given, {MAX_LIMIT} at most.\n\
@@ -128,10 +143,10 @@ pub(crate) struct Args {
     pub id: Option<String>,
     pub remote: bool,
     pub no_local: bool,
-    /// `--on` values and `on:` query words.
+    /// `--on` values.
     pub on: Vec<String>,
-    /// `skip:` query words.
-    pub skip: Vec<String>,
+    /// `--local-only`.
+    pub local_only: bool,
     pub since: Option<String>,
     /// `--before WHEN` (search, panes).
     pub before_when: Option<String>,
@@ -187,7 +202,9 @@ fn takes(sub: Sub, opt: &str) -> bool {
     match opt {
         "--json" => true,
         "-H" => sub != Hosts,
-        "--remote" | "--no-local" | "--on" | "--since" => matches!(sub, Search | Panes),
+        "--remote" | "--no-local" | "--local-only" | "--on" | "--since" => {
+            matches!(sub, Search | Panes)
+        }
         "--before" => matches!(sub, Search | Panes | Pane),
         "--limit" | "--output-text" => sub == Search,
         "--after" => sub == Pane,
@@ -276,7 +293,11 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Args, Bad> {
                 "--json" => a.json = true,
                 "--remote" => a.remote = true,
                 "--no-local" => a.no_local = true,
+                "--on" if v.trim().is_empty() => {
+                    return Err(usage_err(format!("{x} needs a value.")));
+                }
                 "--on" => a.on.push(v),
+                "--local-only" => a.local_only = true,
                 "--since" => a.since = Some(v),
                 "--before" if a.sub == Sub::Pane => a.before_n = Some(number(x, &v, 500)?),
                 "--before" => a.before_when = Some(v),
@@ -292,24 +313,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Args, Bad> {
             continue;
         }
         match a.sub {
-            Sub::Search => {
-                let lower = x.to_ascii_lowercase();
-                if let Some(v) = lower
-                    .strip_prefix("on:")
-                    .map(|_| &x[3..])
-                    .filter(|v| !v.is_empty())
-                {
-                    a.on.push(v.to_owned());
-                } else if let Some(v) = lower
-                    .strip_prefix("skip:")
-                    .map(|_| &x[5..])
-                    .filter(|v| !v.is_empty())
-                {
-                    a.skip.push(v.to_owned());
-                } else {
-                    a.words.push(x.to_owned());
-                }
-            }
+            Sub::Search => a.words.push(x.to_owned()),
             Sub::Show | Sub::Pane if a.id.is_none() => a.id = Some(x.to_owned()),
             _ => {
                 return Err(usage_err(format!(
@@ -338,10 +342,11 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Args, Bad> {
                 print::clean(h, 64)
             )));
         }
-        let only_sessions =
-            a.on.iter()
-                .all(|o| matches!(o.to_ascii_lowercase().as_str(), "sessions" | "service"));
-        if a.remote || a.no_local || !a.skip.is_empty() || !only_sessions {
+        let (sw, _) = scope_words(&a);
+        let only_sessions = sw.sources.iter().all(|s| *s == SourceWord::Service)
+            && sw.selectors.is_empty()
+            && sw.skip.is_empty();
+        if a.remote || a.no_local || a.local_only || !only_sessions {
             return Err(usage_err(ONLY_SESSIONS));
         }
     }
@@ -351,44 +356,56 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Args, Bad> {
     Ok(a)
 }
 
-/// Which logs the words choose.
+/// The scope words of the options and of the query (`on:` and `skip:`,
+/// taken as the History tab takes them), and the query's other words.
+pub(crate) fn scope_words(a: &Args) -> (Words, Vec<String>) {
+    let parts =
+        a.on.iter()
+            .map(|o| (format!("on:{o}"), None))
+            .chain(a.words.iter().map(|w| (w.clone(), None)));
+    let (w, rest) = scope::take_words(parts);
+    (w, rest.into_iter().map(|(p, _)| p).collect())
+}
+
+/// Which logs the words choose (the options and the query's scope words
+/// together, one kind of choice at a time).
 pub(crate) fn choose(a: &Args) -> Result<Choose, Bad> {
+    let (w, _) = scope_words(a);
     let mut c = Choose {
         here: false,
         sessions: false,
         remote: Remote::No,
-        skip: a.skip.clone(),
+        selectors: Vec::new(),
+        contact: !a.local_only,
+        skip: w.skip.clone(),
     };
     let mut local = false;
-    let (mut all, mut groups, mut tags, mut hosts) = (false, Vec::new(), Vec::new(), Vec::new());
-    for o in &a.on {
-        let lower = o.to_ascii_lowercase();
-        match lower.as_str() {
-            "here" | "windows" => {
+    let (mut all, mut hosts) = (false, Vec::<String>::new());
+    for s in &w.sources {
+        match s {
+            SourceWord::Here => {
                 c.here = true;
                 local = true;
             }
-            "sessions" | "service" => {
+            SourceWord::Service => {
                 c.sessions = true;
                 local = true;
             }
-            "local" => {
+            SourceWord::Local => {
                 c.here = true;
                 c.sessions = true;
                 local = true;
             }
-            "remote" => all = true,
-            l if l.starts_with("group:") && o.len() > 6 => groups.push(o[6..].to_owned()),
-            l if l.starts_with("tag:") && o.len() > 4 => tags.push(o[4..].to_owned()),
-            _ => {
-                if !remote::alias_ok(o) {
+            SourceWord::Remote => all = true,
+            SourceWord::Host(h) => {
+                if !remote::alias_ok(h) {
                     return Err(usage_err(format!(
                         "{} is not an SSH alias.",
-                        print::clean(o, 64)
+                        print::clean(h, 64)
                     )));
                 }
-                if !hosts.contains(o) {
-                    hosts.push(o.clone());
+                if !hosts.contains(h) {
+                    hosts.push(h.clone());
                 }
             }
         }
@@ -401,28 +418,45 @@ pub(crate) fn choose(a: &Args) -> Result<Choose, Bad> {
         c.here = false;
         c.sessions = false;
     }
-    let kinds = usize::from(all) + groups.len() + tags.len() + usize::from(!hosts.is_empty());
+    let kinds = usize::from(all) + w.selectors.len() + usize::from(!hosts.is_empty());
     if kinds > 1 {
         return Err(usage_err(ONE_AT_A_TIME));
     }
+    c.selectors.clone_from(&w.selectors);
+    let named = all || !hosts.is_empty();
     c.remote = if all {
         Remote::All
-    } else if let Some(g) = groups.pop() {
-        Remote::Group(g)
-    } else if let Some(t) = tags.pop() {
-        Remote::Tag(t)
     } else if !hosts.is_empty() {
         Remote::Hosts(hosts)
     } else {
         Remote::No
     };
-    if a.remote && c.remote == Remote::No {
+    if a.local_only && (a.remote || named) {
+        return Err(usage_err(LOCAL_ONLY_ALONE));
+    }
+    if a.local_only && a.no_local {
+        return Err(usage_err(LOCAL_ONLY_NO_LOCAL));
+    }
+    if a.remote && !named && c.selectors.is_empty() {
         return Err(usage_err(SAY_WHICH));
     }
-    if a.no_local && c.remote == Remote::No {
+    if a.no_local && !named && c.selectors.is_empty() {
         return Err(usage_err(NOTHING_LEFT));
     }
     Ok(c)
+}
+
+/// The sentence of a selector of `c` that names nothing in the SSH
+/// Manager's list, when the scope says so (the audit log's own notes).
+pub(crate) fn names_nothing(c: &Choose, notes: &[String]) -> Option<String> {
+    c.selectors
+        .iter()
+        .map(|s| match s {
+            Selector::Group(g) => scope::note_no_group(g),
+            Selector::Tag(t) => scope::note_no_tag(t),
+            Selector::Env(e) => scope::note_no_env(e),
+        })
+        .find(|n| notes.contains(n))
 }
 
 /// A shell word as a word of the query line (quoted where it holds
@@ -451,8 +485,32 @@ fn when(opt: &str, v: &str, now_ms: u64, local: &LocalTime) -> Result<u64, Bad> 
 
 /// The filter of a search.
 pub(crate) fn filter(a: &Args, now_ms: u64, local: &LocalTime) -> Result<Filter, Bad> {
-    let q: Vec<String> = a.words.iter().map(String::as_str).map(query_word).collect();
+    let (_, rest) = scope_words(a);
+    let (mut via, mut group) = (None, None);
+    let mut q = Vec::new();
+    for w in &rest {
+        let lower = w.to_ascii_lowercase();
+        let value = |k: &str| {
+            lower
+                .starts_with(k)
+                .then(|| w[k.len()..].trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(v) = value("via:") {
+            via = Some(v);
+        } else if let Some(v) = value("group:") {
+            group = Some(v);
+        } else {
+            q.push(query_word(w));
+        }
+    }
     let mut f = words::parse_query(&q.join(" "), now_ms, local).filter;
+    if via.is_some() {
+        f.via = via;
+    }
+    if group.is_some() {
+        f.group = group;
+    }
     if let Some(s) = &a.since {
         f.from = Some(when("--since", s, now_ms, local)?);
     }
@@ -692,6 +750,17 @@ fn run_search(a: &Args, o: &mut Out<'_>, width: usize, colours: bool) -> u8 {
         Err(e) => return failed(o, &format!("The history could not be read: {e}")),
     };
     let scope = r.scope(&c);
+    // A group, tag or environment that names nothing reads nothing (never
+    // every host).
+    if let Some(n) = names_nothing(&c, &scope.notes) {
+        o.say(&n);
+        if o.json {
+            let l = print::json_end(0, false);
+            o.line(&l);
+        }
+        let _ = r.finish();
+        return exit_code::FAILURE;
+    }
     let deadline = deadline_for(scope.remote.len());
     let found = r.search(&scope, &filter, a.limit.unwrap_or(DEFAULT_LIMIT), deadline);
     let outcome = print_found(o, &r, &found, width, colours);
@@ -943,6 +1012,17 @@ fn run_panes(a: &Args, o: &mut Out<'_>) -> u8 {
         Err(e) => return failed(o, &format!("The history could not be read: {e}")),
     };
     let scope = r.scope(&c);
+    // A group, tag or environment that names nothing reads nothing (never
+    // every host).
+    if let Some(n) = names_nothing(&c, &scope.notes) {
+        o.say(&n);
+        if o.json {
+            let l = print::json_end(0, false);
+            o.line(&l);
+        }
+        let _ = r.finish();
+        return exit_code::FAILURE;
+    }
     let mut ids: Vec<String> = scope.local.iter().map(|l| l.id().to_owned()).collect();
     ids.extend(scope.remote.iter().map(|h| format!("host:{h}")));
     let deadline = deadline_for(scope.remote.len());

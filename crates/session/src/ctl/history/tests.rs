@@ -34,6 +34,33 @@ fn every_usage_error_says_what_is_wrong() {
     );
     assert!(usage_of(&["search", "--on", "-oProxyCommand=x"]).contains("not an SSH alias"));
     assert!(usage_of(&["search", "--on"]).contains("needs a value"));
+    assert!(usage_of(&["search", "--on", ""]).contains("needs a value"));
+    // Inside the query too, one kind of choice at a time.
+    assert_eq!(
+        usage_of(&["search", "on:group:a", "--on", "tag:b"]),
+        ONE_AT_A_TIME
+    );
+    assert_eq!(
+        usage_of(&["search", "--on", "env:a", "on:prox1"]),
+        ONE_AT_A_TIME
+    );
+    assert_eq!(
+        usage_of(&["search", "--local-only", "--on", "prox1"]),
+        LOCAL_ONLY_ALONE
+    );
+    assert_eq!(
+        usage_of(&["search", "--local-only", "--remote", "--on", "group:a"]),
+        LOCAL_ONLY_ALONE
+    );
+    assert_eq!(
+        usage_of(&["search", "--local-only", "--no-local", "--on", "group:a"]),
+        LOCAL_ONLY_NO_LOCAL
+    );
+    assert_eq!(
+        usage_of(&["search", "--local-only", "--no-local"]),
+        LOCAL_ONLY_NO_LOCAL
+    );
+    assert!(usage_of(&["show", "w1.2", "--local-only"]).contains("not an option"));
     assert!(usage_of(&["search", "--limit", "0"]).contains("from 1 to 2000"));
     assert!(usage_of(&["search", "--limit", "2001"]).contains("from 1 to 2000"));
     assert!(usage_of(&["search", "--limit", "x"]).contains("from 1 to 2000"));
@@ -53,6 +80,8 @@ fn every_usage_error_says_what_is_wrong() {
         &["search", "-H", "box", "--no-local"],
         &["search", "-H", "box", "on:prox1"],
         &["search", "-H", "box", "skip:prox1"],
+        &["search", "-H", "box", "on:group:lab"],
+        &["search", "-H", "box", "--local-only"],
     ] {
         assert_eq!(usage_of(w), ONLY_SESSIONS, "{w:?}");
     }
@@ -93,17 +122,30 @@ fn which_logs_the_words_choose() {
     let all = c(&["search", "x"]);
     assert!(all.here && all.sessions);
     assert_eq!(all.remote, Remote::No);
+    // A selector narrows this computer and reads its marked computers.
     let g = c(&["search", "--remote", "--on", "group:lab"]);
-    assert!(g.here && g.sessions);
-    assert_eq!(g.remote, Remote::Group("lab".into()));
+    assert!(g.here && g.sessions && g.contact);
+    assert_eq!(g.remote, Remote::No);
+    assert_eq!(g.selectors, vec![Selector::Group("lab".into())]);
+    assert_eq!(
+        c(&["search", "--on", "group:lab"]),
+        g,
+        "a selector alone is enough"
+    );
+    // The same words inside the query act as the options do.
+    assert_eq!(c(&["search", "on:group:lab", "make"]), g);
     let t = c(&["search", "--on", "tag:gpu", "--no-local"]);
-    assert!(!t.here && !t.sessions);
-    assert_eq!(t.remote, Remote::Tag("gpu".into()));
+    assert!(!t.here && !t.sessions && t.contact);
+    assert_eq!(t.selectors, vec![Selector::Tag("gpu".into())]);
+    let e = c(&["search", "--on", "env:prod", "--local-only"]);
+    assert!(e.here && e.sessions && !e.contact);
+    assert_eq!(e.selectors, vec![Selector::Env("prod".into())]);
     let h = c(&["search", "on:prox1", "--on", "prox2", "skip:prox3"]);
     assert_eq!(
         h.remote,
-        Remote::Hosts(vec!["prox1".into(), "prox2".into()])
+        Remote::Hosts(vec!["prox2".into(), "prox1".into()])
     );
+    assert!(h.selectors.is_empty());
     assert_eq!(h.skip, vec!["prox3".to_owned()]);
     assert_eq!(c(&["search", "--on", "remote"]).remote, Remote::All);
     let here = c(&["search", "--on", "here"]);
@@ -135,8 +177,35 @@ fn query_words_and_times_become_the_filter() {
     assert_eq!(f.from, Some(now - 2 * 3_600_000));
     assert!(f.output);
     assert_ne!(f.exit, Default::default());
+    // `via:` and `group:` keep commands of a connection, as in the tab;
+    // scope words do not reach the filter.
+    let v = parse(&os(&[
+        "search",
+        "via:web1",
+        "GROUP:acme",
+        "on:group:acme",
+        "ls",
+    ]))
+    .unwrap();
+    let f = filter(&v, now, &local).unwrap();
+    assert_eq!(f.via.as_deref(), Some("web1"));
+    assert_eq!(f.group.as_deref(), Some("acme"));
+    assert_eq!(f.words, vec!["ls".to_owned()]);
     let bad = parse(&os(&["search", "--since", "soon"])).unwrap();
     assert!(matches!(filter(&bad, now, &local), Err(Bad::Usage(m)) if m.contains("--since")));
+}
+
+#[test]
+fn a_selector_that_names_nothing_is_said_with_the_audit_logs_sentence() {
+    // Broken, a group that does not exist would read every host, or say
+    // so in a second wording.
+    let c = choose(&parse(&os(&["search", "--on", "group:nope"])).unwrap()).unwrap();
+    let notes = vec![scope::note_no_group("nope")];
+    assert_eq!(
+        names_nothing(&c, &notes),
+        Some(scope::note_no_group("nope"))
+    );
+    assert_eq!(names_nothing(&c, &[]), None);
 }
 
 #[test]

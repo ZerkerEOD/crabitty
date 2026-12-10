@@ -107,3 +107,53 @@ fn nothing_to_read_usage_and_refusals_have_their_statuses() {
     let r = root.ctl(&["features"]);
     assert!(r.stdout.lines().any(|l| l == "history"), "{r}");
 }
+
+#[test]
+fn a_group_contacts_only_its_marked_computers_and_local_only_contacts_none() {
+    // Broken, a group given to the command would contact computers of
+    // another group, `--local-only` would still contact someone, or a
+    // group that names nothing would read every host.
+    needs_tools!();
+    let root = Root::new("");
+    let data = root.dir.join("data").join(crabitty_brand::DIR_NAME);
+    let list = crabitty_plugin_audit_log::directory::path(&data);
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    // The fake ssh's failing aliases, so nothing connects anywhere: acme
+    // holds `down` and `needpw`, the other group `nocrab`.
+    std::fs::write(
+        &list,
+        format!(
+            "{} 1\ndown\tacme\t\t\t1\tdown\t\nneedpw\tacme\t\t\t1\tneedpw\t\nnocrab\tother\t\t\t1\tnocrab\t\n",
+            crabitty_plugin_audit_log::directory::header_word()
+        ),
+    )
+    .unwrap();
+    let ssh_log = root.dir.join("ssh.log");
+    let r = root.ctl(&["history", "search", "--on", "group:acme", "--local-only"]);
+    assert_ne!(r.code, 6, "{r}");
+    assert!(
+        std::fs::read_to_string(&ssh_log)
+            .unwrap_or_default()
+            .is_empty(),
+        "nobody was contacted: {r}"
+    );
+    let r = root.ctl(&["history", "search", "--on", "group:acme"]);
+    assert_eq!(r.code, 6, "{r}");
+    let log = std::fs::read_to_string(&ssh_log).unwrap_or_default();
+    assert!(log.contains("-- down"), "{log}");
+    assert!(log.contains("-- needpw"), "{log}");
+    assert!(!log.contains("nocrab"), "{log}");
+    // The same group typed inside the query.
+    let _ = std::fs::remove_file(&ssh_log);
+    let r = root.ctl(&["history", "search", "on:group:acme", "--local-only"]);
+    assert_ne!(r.code, 6, "{r}");
+    assert!(!ssh_log.exists(), "{r}");
+    let r = root.ctl(&["history", "search", "--on", "group:nope"]);
+    assert_eq!(r.code, 1, "{r}");
+    assert!(
+        r.stderr
+            .contains("No group called nope in the SSH Manager."),
+        "{r}"
+    );
+    assert!(!ssh_log.exists(), "{r}");
+}

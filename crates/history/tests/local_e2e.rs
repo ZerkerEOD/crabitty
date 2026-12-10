@@ -22,21 +22,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod common;
+
+use common::{Cmd, write_log};
 use crabitty_history::offline::Instance;
-use crabitty_history::sources::{Choose, Reading, ReadingOptions, Remote, Service};
-use crabitty_plugin_audit_log::chain::Signer;
-use crabitty_plugin_audit_log::clock::SystemClock;
-use crabitty_plugin_audit_log::folder;
-use crabitty_plugin_audit_log::keys::KeyState;
-use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
-use crabitty_plugin_audit_log::outstore::{self, OutStore};
+use crabitty_history::sources::{Choose, Reading, ReadingOptions, Service};
 use crabitty_plugin_audit_log::query::Filter;
-use crabitty_plugin_audit_log::record::{self, body2};
-use crabitty_plugin_audit_log::recorder::Recorder;
+use crabitty_plugin_audit_log::record;
 use crabitty_plugin_audit_log::remote::PLUGIN_ID;
-use crabitty_plugin_audit_log::settings::Settings;
-use crabitty_plugin_audit_log::store::{DirStore, MemStore};
-use crabitty_plugin_rpc::capture::{CaptureEvent, CommandBegin, CommandEnd, EndState, OutputData};
 use crabitty_sessiond::testing::{TestDaemon, TestOptions, built_binary, private_root, skip};
 
 const SLOW: Duration = Duration::from_secs(120);
@@ -121,90 +114,6 @@ fn records_of(data: &Path, kind: &str) -> usize {
         .sum()
 }
 
-/// Writes `commands` (pane, line, output) into the data folder `data` as
-/// an instance of run `run` does: the main chain when the folder's lock is
-/// free, a chain of its own beside it when its writer holds it.
-fn write_log(data: &Path, run: &str, commands: &[(u64, &str, &[u8])]) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let opened = folder::open(data, run, now).unwrap();
-    let signer = Signer::from_seed(&[7; 32]);
-    let cfg = LogConfig {
-        version: record::V2,
-        ..LogConfig::default()
-    };
-    let (log, recovery) = AuditLog::open_with(
-        Box::new(opened.store),
-        Box::new(SystemClock::default()),
-        cfg,
-        Some(signer.clone()),
-        &opened.link,
-    )
-    .unwrap();
-    let mut r = Recorder::new(
-        log,
-        Box::new(MemStore::new()),
-        Box::new(SystemClock::default()),
-        Settings::default(),
-    );
-    r.set_identity(body2::Identity {
-        run: run.into(),
-        host_kind: "gui".into(),
-        instance: opened.instance.as_str().into(),
-        ..Default::default()
-    });
-    r.start("1.6.0", &recovery, &KeyState::Loaded(signer));
-    let out_dir = data.join(outstore::folder_for(&opened.chain));
-    let id = r.log.chain_id().unwrap().to_owned();
-    let out = OutStore::open(
-        Box::new(DirStore::new(&out_dir).unwrap()),
-        Box::new(DirStore::new(out_dir.join(outstore::SPOOL)).unwrap()),
-        &id,
-    )
-    .unwrap();
-    r.attach_output(out, None, Some("test".into()));
-    r.set_capture_active(true);
-    for (i, (pane, line, bytes)) in commands.iter().enumerate() {
-        let capture = i as u64 + 1;
-        let batch = vec![
-            CaptureEvent::Begin(Box::new(CommandBegin {
-                capture,
-                run: run.into(),
-                pane: *pane,
-                tab: 1,
-                window: 1,
-                cmd: capture,
-                command: Some((*line).into()),
-                cwd: Some("/srv".into()),
-                started: now + capture,
-                cols: 80,
-                rows: 24,
-                ..CommandBegin::default()
-            })),
-            CaptureEvent::Data(OutputData {
-                capture,
-                pane: *pane,
-                ms: 1,
-                bytes: bytes.to_vec(),
-            }),
-            CaptureEvent::End(CommandEnd {
-                capture,
-                pane: *pane,
-                state: EndState::Finished,
-                exit: Some(0),
-                finished: now + capture + 1,
-                total_bytes: bytes.len() as u64,
-                typed_by: vec![],
-            }),
-        ];
-        let _ = r.on_capture(&batch);
-    }
-    r.end("1.6.0", false).unwrap();
-    drop(opened.lock);
-}
-
 fn sandbox_unavailable(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     ["namespace", "sandbox", "landlock", "seccomp"]
@@ -266,9 +175,7 @@ fn this_computers_windows_and_sessions_are_read_and_the_daemon_is_never_written_
     let socket = td.socket.clone();
     let sessions = Choose {
         here: false,
-        sessions: true,
-        remote: Remote::No,
-        skip: Vec::new(),
+        ..Choose::default()
     };
 
     // The first channel starts the daemon's plugin, which makes its log.
@@ -325,18 +232,20 @@ fn this_computers_windows_and_sessions_are_read_and_the_daemon_is_never_written_
     write_log(
         &service_data,
         DAEMON_RUN,
-        &[(5, "e2e-daemon-marker", b"daemon out\r\n")],
+        &[Cmd::new(5, "e2e-daemon-marker", b"daemon out\r\n")],
+        &[],
     );
     let window_data = Instance::Window.folder(&data_root);
     std::fs::create_dir_all(&window_data).unwrap();
     write_log(
         &window_data,
         WINDOW_RUN,
-        &[(
+        &[Cmd::new(
             3,
             "e2e-window-marker",
             b"\x1b]52;c;aGk=\x07\x1b]0;title\x07window \x1b[32mout\x1b[0m\r\n",
         )],
+        &[],
     );
     let window_before = files(&window_data);
     let access_before = records_of(&service_data, "access");
