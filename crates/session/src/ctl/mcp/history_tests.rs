@@ -10,7 +10,7 @@ use crabitty_core::launch::PairedVia;
 use crabitty_core::launch::control::Reach;
 use crabitty_core::views as cv;
 use crabitty_plugin_audit_log::clock::LocalTime;
-use crabitty_plugin_audit_log::query::{Row, RowKind, RowVia};
+use crabitty_plugin_audit_log::query::{Row, RowKind, RowParent, RowVia};
 use crabitty_plugin_audit_log::remote::{DetailsView, Reach as HostReach, Verdict};
 use crabitty_plugin_audit_log::scope::Selector;
 use crabitty_plugin_rpc::hosts::ReachKind;
@@ -49,6 +49,11 @@ pub(crate) fn row(id: &str, text: &str) -> Row {
         out: None,
         text: None,
         excerpt: Some(text.to_owned()),
+        // The command it ran inside: its line is text a pane chose too.
+        parent: Some(RowParent {
+            cmd: 6,
+            command: Some(text.to_owned()),
+        }),
         via: Some(RowVia {
             alias: "prox1".to_owned(),
             target: Some("me@prox1:22".to_owned()),
@@ -470,6 +475,10 @@ fn hostile_command_lines_come_back_cleaned_and_under_terminal_with_the_note() {
     assert_eq!(rows[1]["handle"], "s0.5");
     assert_eq!(rows[0]["id"], "local|local|log2|3|17");
     assert_eq!(rows[0]["via"]["alias"], "prox1");
+    // The command it ran inside, cleaned like every other string.
+    assert_eq!(rows[0]["inside"]["cmd"], 6);
+    let inside = rows[0]["inside"]["command"].as_str().unwrap();
+    assert!(inside.starts_with("rm -rf x"), "{inside}");
     // A line of stored output only with --history-output.
     assert!(rows[0]["excerpt"].is_null());
     let v2 = search_value(&f, &title, true);
