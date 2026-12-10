@@ -29,8 +29,8 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `pty.write` | type or paste into panes **this plugin opened** | `terminal.send-text` | high, indicator |
 | `pty.write:any` | type or paste into any pane | `terminal.send-text` | high, indicator; never for unsigned or signed plugins |
 | `pane.open` | open tabs, splits and windows from profiles | `terminal.open` with a profile | medium |
-| `pane.open:<exe>,...` | also open panes running these programs (by basename), never through a shell | `terminal.open` with `argv` | medium |
-| `profiles` | contribute profiles to the new-tab menu (each profile's program must be on `pane.open:`) | `profiles.set-profiles` | medium |
+| `pane.open:<exe>,...` | also open panes running these programs (by basename), never through a shell; (API 1.6) with `ssh`, panes that connect to a host by its ssh alias, the program built by the terminal (with `wsl` too, from a WSL distribution) | `terminal.open` with `argv`, `terminal3.open-ssh` | medium |
+| `profiles` | contribute profiles to the new-tab menu (each profile's program must be on `pane.open:`; (API 1.6) a profile with ssh facts needs `pane.open:ssh`) | `profiles.set-profiles`, `profiles2.set-profiles` | medium |
 | `secrets` | store secrets in the OS keychain under this plugin's own namespace | `secrets.*` | medium |
 | `net:<pattern>,...` | HTTPS requests to URLs matching the patterns, made by the host | `net.fetch` | medium |
 | `fs.read:<glob>,...` | (service plugins) read matching files, opened by the host; list the matching names of a folder, also (API 1.5) with each entry's kind, size and time, newest first | `fs.open` (read), `fs.stat`, `fs.list-dir`, `fs2.list-dir-timed` | high |
@@ -67,7 +67,21 @@ again by its own idle rule. A host by its ssh alias is only for plugins that com
 terminal (any other plugin is answered `denied`): it makes the terminal connect out, which no
 network capability of the plugin covers. Why such a channel could not be opened or was lost is one sentence:
 `channels3.close-detail` gives it once to the plugin that opened the channel, and the plugin's log
-keeps it. `terminal.capture` covers `capture.set-capture`: while any plugin that holds it asks,
+keeps it. `channels4.open-host-quiet` (API 1.6) opens such a channel to a host by its ssh alias
+without asking the person anything (no password, passphrase or host key window; a host that does
+not answer in the given time, 1 to 30 seconds, is given up), with the same declaration, the same
+limit and the same rule that only plugins that come with the terminal may use it;
+`channels4.close-kind` then gives once why a channel to a host closed, as one of nine kinds
+(`offline`, `needs-sign-in`, `host-key-unknown`, `host-key-changed`, `no-program`, `too-old`,
+`no-plugin`, `refused`, `other`). `shares.read` (API 1.6) reads a file another plugin
+published: both must come with the terminal and declare the share (`[[share]]`, see the
+[manifest](manifest.md)), and the publisher must be switched on; no capability is needed.
+`terminal3.open-ssh` (API 1.6) needs `pane.open:ssh`; command marks sent to the host are
+honoured only for plugins that come with the terminal, any other plugin's pane connects plainly.
+A plugin that holds `terminal.capture` and captures is also told, through
+`capture2-guest.on-pane-via`, what the terminal knows about each pane that connects with ssh
+this way: the alias, the WSL distribution, what `ssh -G` printed, the jump hosts, the group,
+whether command marks were sent, and which plugin opened it. `terminal.capture` covers `capture.set-capture`: while any plugin that holds it asks,
 the host keeps the output of every command of every pane it runs (in the terminal window not the
 panes of a session, which the daemon captures) and delivers it in order through
 `capture-guest.on-capture-events`: a command's `begin`, its output as `data` events of at most
