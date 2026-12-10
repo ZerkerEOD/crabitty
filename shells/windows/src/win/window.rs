@@ -1260,6 +1260,9 @@ impl Shell {
                 // submission already.
                 let presented = sys::qpc_ns();
                 self.device_resets = 0;
+                // What the frame showed, for a test that drives the
+                // program from outside; nothing without its variable.
+                crate::view_report::after_frame(t);
                 if let Some(at) = report.wake_at {
                     sys::set_timer(hwnd, REDRAW_TIMER, timer_ms(at, Instant::now()));
                 }
