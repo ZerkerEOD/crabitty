@@ -56,6 +56,7 @@ pub const WIT_FILES: &[(&str, &str)] = &[
     ("windows.wit", include_str!("../wit/windows.wit")),
     ("views.wit", include_str!("../wit/views.wit")),
     ("capture.wit", include_str!("../wit/capture.wit")),
+    ("hosts.wit", include_str!("../wit/hosts.wit")),
     ("worlds.wit", include_str!("../wit/worlds.wit")),
 ];
 
@@ -65,9 +66,12 @@ pub const WIT_FILES: &[(&str, &str)] = &[
 /// (windows and starting sessions); `plugin-ext3` and `service-ext3` add the
 /// API 1.3 interfaces (views, capture of command output, channels to a
 /// host); `plugin-ext4` and `service-ext4` add the API 1.4 interface (where
-/// a pane runs) and are what the SDKs build for; `service-ext5` adds the
-/// API 1.5 interfaces of services only (folder listings with times,
-/// running programs by name).
+/// a pane runs); `service-ext5` adds the API 1.5 interfaces of services
+/// only (folder listings with times, running programs by name);
+/// `plugin-ext6` and `service-ext6` add the API 1.6 interfaces (files one
+/// plugin publishes for another, quiet channels to a host, ssh panes,
+/// profiles with ssh facts, what the terminal knows about a pane's
+/// connection) and are what the SDKs build for.
 pub mod worlds {
     /// Components, API 1.0.
     pub const PLUGIN: &str = "plugin";
@@ -91,8 +95,12 @@ pub mod worlds {
     pub const SERVICE_EXT4: &str = "service-ext4";
     /// Services, API 1.5.
     pub const SERVICE_EXT5: &str = "service-ext5";
+    /// Components, API 1.6.
+    pub const PLUGIN_EXT6: &str = "plugin-ext6";
+    /// Services, API 1.6.
+    pub const SERVICE_EXT6: &str = "service-ext6";
     /// The newest world for components: what the host serves.
-    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT4;
+    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT6;
 }
 
 #[cfg(test)]
