@@ -904,9 +904,13 @@ impl HostLoop {
                 None => self.add_entry(e),
                 Some(i) => {
                     let s = &self.slots[i];
+                    // Its folder too: the same files in another folder
+                    // (another build of the application) are not the
+                    // files this one runs from.
                     let changed = s.entry.manifest != e.manifest
                         || s.entry.entry_sha256 != e.entry_sha256
-                        || s.entry.trust != e.trust;
+                        || s.entry.trust != e.trust
+                        || s.entry.dir != e.dir;
                     if changed && s.state != SlotState::Idle {
                         let restart = self.replace_running(i, e);
                         replaced.push((id, restart));
@@ -3441,6 +3445,36 @@ mod generation_tests {
         assert_eq!(slot(&h).busy, 1, "worker");
         h.handle(done(CURRENT));
         assert_eq!(slot(&h).busy, 0, "worker");
+    }
+
+    /// Broken, this shows a plugin whose index entry names another folder
+    /// with the very same files (the application updated into another
+    /// folder, or a second copy of it) kept running from the old folder:
+    /// the slot must be replaced so that it runs from the entry's folder.
+    #[test]
+    fn the_same_plugin_in_another_folder_replaces_the_slot() {
+        let (mut h, worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        let mut moved = slot(&h).entry.clone();
+        let old_dir = moved.dir.clone();
+        moved.dir = old_dir.join("of-the-new-build");
+        h.reconcile(ManifestIndex {
+            api_version: crabitty_plugin_api::API_VERSION.into(),
+            entries: vec![moved.clone()],
+        });
+        assert!(
+            matches!(worker.try_recv(), Ok(WorkerMsg::Stop { .. })),
+            "the instance of the old folder is asked to stop"
+        );
+        let s = slot(&h);
+        assert_eq!(s.entry.dir, moved.dir);
+        assert_eq!(s.generation, CURRENT + 1);
+        // The same entry again changes nothing.
+        h.reconcile(ManifestIndex {
+            api_version: crabitty_plugin_api::API_VERSION.into(),
+            entries: vec![moved],
+        });
+        assert_eq!(slot(&h).generation, CURRENT + 1);
     }
 
     /// A slot replaced while its instance runs is Stopping, holds the old
