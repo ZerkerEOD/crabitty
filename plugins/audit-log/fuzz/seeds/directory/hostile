@@ -1,0 +1,6 @@
+crabitty-search-hosts 1
+user@[fe80::1]	Client\tA		a\,b,c	1	x%y,v6.example
+web1	acme			1	web1
+WEB1	other			1	web1
+bad alias	g			1	z
+-x	g			1	z

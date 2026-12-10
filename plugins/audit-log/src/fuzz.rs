@@ -2,7 +2,8 @@
 //! shared with the stable tests (`tests/record_mutation.rs`,
 //! `tests/audit_channel.rs`), which also replay the fuzz project's seeds and
 //! regressions; `frames` and `stream_redact`, replayed by
-//! `tests/output_fuzz.rs`.
+//! `tests/output_fuzz.rs`; `directory` (the SSH Manager's published host
+//! list and the scope resolved over it), replayed by `tests/directory.rs`.
 //!
 //! The first byte selects what the rest is fed to:
 //! 0: lines to the strict parser (a parsed record must re-encode to its
@@ -291,6 +292,83 @@ pub fn proto(data: &[u8]) {
             proto::decode_reply(m).is_ok(),
             "an answer the reading side refuses"
         );
+    }
+}
+
+/// The published host list read from `data`, and a scope resolved over
+/// it with every kind of word: every bound holds.
+pub fn directory(data: &[u8]) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::directory::{self as d, Directory};
+    use crate::scope::{self, Choice, Switches};
+
+    let dir = Directory::parse(data);
+    assert!(dir.hosts.len() < d::MAX_LINES, "more hosts than lines");
+    assert!(dir.marked().count() <= d::MAX_MARKED, "too many marked");
+    let clean = |s: &str| !s.chars().any(char::is_control);
+    for (i, h) in dir.hosts.iter().enumerate() {
+        assert!(d::alias_ok(&h.alias), "an alias the rule refuses");
+        assert!(
+            !dir.hosts[..i]
+                .iter()
+                .any(|o| o.alias.eq_ignore_ascii_case(&h.alias)),
+            "an alias twice"
+        );
+        assert!(h.tags.len() <= d::MAX_TAGS && h.names.len() <= d::MAX_NAMES);
+        assert!(h.tags.iter().all(|t| t.len() <= d::MAX_TAG && clean(t)));
+        assert!(
+            h.names
+                .iter()
+                .all(|n| n.len() <= d::MAX_NAME && clean(n) && !n.contains('%'))
+        );
+        assert!(
+            h.group
+                .as_deref()
+                .is_none_or(|g| g.len() <= d::MAX_GROUP && clean(g))
+        );
+        assert!(
+            h.env
+                .as_deref()
+                .is_none_or(|e| e.len() <= d::MAX_ENV && clean(e))
+        );
+    }
+    // Words named after what the list holds, and the input's own text.
+    let text = String::from_utf8_lossy(&data[..data.len().min(512)]).into_owned();
+    let mut parts: Vec<(String, Option<usize>)> = text
+        .split_whitespace()
+        .take(32)
+        .map(|w| (w.to_owned(), None))
+        .collect();
+    if let Some(h) = dir.hosts.first() {
+        if let Some(g) = &h.group {
+            parts.push((format!("on:group:{g}"), None));
+        }
+        if let Some(t) = h.tags.first() {
+            parts.push((format!("on:tag:{t}"), None));
+        }
+        parts.push((format!("skip:{}", h.alias), None));
+    }
+    parts.push(("on:remote".into(), None));
+    let (words, _) = scope::take_words(parts);
+    for sw in [
+        Switches::default(),
+        Switches {
+            local: false,
+            remote: true,
+        },
+    ] {
+        let s = scope::resolve(
+            &words,
+            sw,
+            &Choice::Nothing,
+            &dir,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        assert!(s.remote.len() <= crate::remote::MAX_SCOPE_HOSTS);
+        assert!(s.hosts_filter.len() <= crate::query::MAX_HOSTS);
+        assert!(s.remote.iter().all(|a| crate::remote::alias_ok(a)));
     }
 }
 
