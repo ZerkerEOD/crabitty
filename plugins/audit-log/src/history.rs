@@ -727,7 +727,7 @@ pub fn host_line(alias: &str, group: Option<&str>, env: Option<&str>, state: &Ho
 /// needs sign-in (on Windows, `windows`, the sentence that only a key
 /// works there in its place), "Accept the new audit key" when its key
 /// changed.
-pub fn host_details(
+pub fn marked_details(
     alias: &str,
     host: Option<&DirHost>,
     state: &HostState,
@@ -1089,7 +1089,7 @@ impl ScopeView {
         if let Some(alias) = block.strip_prefix(line::HOST)
             && remote::alias_ok(alias)
         {
-            return Ok(host_details(
+            return Ok(marked_details(
                 alias,
                 self.dir.get(alias),
                 &self.state_of(alias),

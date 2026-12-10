@@ -1836,7 +1836,7 @@ fn the_windows_sentence_takes_the_place_of_sign_in() {
     let ids =
         |d: &BlockDetails| -> Vec<String> { d.actions.iter().map(|(i, _)| i.clone()).collect() };
     for kind in [ReachKind::NeedsSignIn, ReachKind::HostKeyUnknown] {
-        let other = history::host_details("web1", None, &needs(kind), false);
+        let other = history::marked_details("web1", None, &needs(kind), false);
         assert_eq!(
             ids(&other),
             ["leave", "only", "retry", "signin"],
@@ -1844,7 +1844,7 @@ fn the_windows_sentence_takes_the_place_of_sign_in() {
         );
         assert_eq!(other.actions[3].1, "Sign in to web1\u{2026}");
         assert!(!other.fields.iter().any(|(l, _)| l == "Sign in"));
-        let windows = history::host_details("web1", None, &needs(kind), true);
+        let windows = history::marked_details("web1", None, &needs(kind), true);
         assert_eq!(ids(&windows), ["leave", "only", "retry"], "{kind:?}");
         assert!(
             windows
@@ -1855,10 +1855,10 @@ fn the_windows_sentence_takes_the_place_of_sign_in() {
         );
     }
     // Offline: try again, never a sign-in.
-    let off = history::host_details("web1", None, &needs(ReachKind::Offline), false);
+    let off = history::marked_details("web1", None, &needs(ReachKind::Offline), false);
     assert_eq!(ids(&off), ["leave", "only", "retry"]);
     // A changed key: accept it.
-    let key = history::host_details(
+    let key = history::marked_details(
         "web1",
         None,
         &HostState::In(Reach::KeyChanged(0, "changed".into())),
@@ -1867,11 +1867,11 @@ fn the_windows_sentence_takes_the_place_of_sign_in() {
     assert_eq!(ids(&key), ["leave", "only", "accept"]);
     // Left out or not chosen: include.
     for s in [HostState::LeftOut, HostState::NotChosen] {
-        let d = history::host_details("web1", None, &s, false);
+        let d = history::marked_details("web1", None, &s, false);
         assert_eq!(ids(&d), ["include", "only"]);
         assert_eq!(d.actions[0].1, "Include in this search");
     }
-    let ready = history::host_details("web1", None, &HostState::In(Reach::Ready(2)), false);
+    let ready = history::marked_details("web1", None, &HostState::In(Reach::Ready(2)), false);
     assert_eq!(ready.actions[0].1, "Leave out of this search");
     assert_eq!(ready.actions[1].1, "Search only this computer");
     assert_eq!(ready.fields[0].1, FieldValue::Text("2 results".into()));
@@ -2119,7 +2119,10 @@ fn a_folded_hit_carries_both_badges_and_its_details_say_so() {
     };
     let mut hist = History::default();
     let local = LocalTime::fixed(0);
-    let running = |_: &str, _: u64, _: u64| None;
+    let running = |_: &str,
+                   _: u64,
+                   _: u64|
+     -> Option<Vec<crabitty_plugin_audit_log::query::OutEvent>> { None };
     let ctx = Ctx {
         now_ms: T,
         local: &local,
