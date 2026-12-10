@@ -926,7 +926,7 @@ impl HostLoop {
     /// listens to `commands` for the pane and has the `capture-guest`
     /// export; what the log dropped is a `commands` loss for them.
     pub(super) fn deliver_capture(&mut self, drain: crabitty_core::events::CaptureDrain) {
-        if drain.events.is_empty() && drain.lost == 0 && drain.flood == 0 {
+        if drain.events.is_empty() && drain.lost == 0 && drain.flood == 0 && drain.held_lost == 0 {
             return;
         }
         let run = crabitty_core::instance::run_text(self.env.run);
@@ -953,6 +953,25 @@ impl HostLoop {
                     sh.ext.push_loss(cmd, drain.lost, rr::LossReason::QueueFull);
                 } else {
                     lock(&sh.events).add_lost(drain.lost, cmd);
+                }
+            }
+            // What the log could not keep while it was held for a starting
+            // instance: for that instance, events from before it ran; for
+            // one that was running, a limit of the host.
+            if drain.held_lost > 0 {
+                let reason = if self
+                    .held_for
+                    .iter()
+                    .any(|(p, g)| p == s.id() && *g == sh.generation)
+                {
+                    rr::LossReason::PluginInactive
+                } else {
+                    rr::LossReason::HostLimit
+                };
+                if sh.ext.detailed_loss() {
+                    sh.ext.push_loss(cmd, drain.held_lost, reason);
+                } else {
+                    lock(&sh.events).add_lost(drain.held_lost, cmd);
                 }
             }
             // A flood of marks from a connected pane: the starts not
@@ -1272,6 +1291,7 @@ mod tests {
     use crate::runtime::Limits;
 
     mod capture_tests;
+    mod start_hold_tests;
 
     /// Panes whose recording a test can drive.
     #[derive(Default)]
@@ -2120,6 +2140,7 @@ mod tests {
             ],
             lost: 0,
             flood: 0,
+            held_lost: 0,
         }
     }
 

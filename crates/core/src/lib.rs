@@ -159,7 +159,7 @@ pub use window::{
 pub mod events {
     pub use crate::instance::{
         CaptureDrain, CommandEvent, CommandFacts, CommandLog, CommandOutcome, CommandRecord,
-        EndState, MAX_COMMAND_EVENTS, RunningCommand,
+        EndState, MAX_COMMAND_EVENTS, MAX_HELD_BYTES, MAX_HELD_EVENTS, RunningCommand,
     };
 }
 

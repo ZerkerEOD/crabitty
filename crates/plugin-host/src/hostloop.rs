@@ -83,6 +83,17 @@ pub const STARTING_STATUS_AFTER: Duration = Duration::from_millis(300);
 pub const STARTING_ITEM: &str = "host:starting";
 /// How often the command log is drained while a plugin listens.
 pub const COMMAND_POLL: Duration = Duration::from_millis(50);
+/// Longest time the command log is held for a plugin that is starting and
+/// may listen to commands (it holds `terminal.commands`): a service's
+/// handshake deadline (5 s) and its `activate` deadline (3 s), with room.
+/// Events past it, until the plugin runs, are told to it as a loss.
+pub const HOLD_MAX: Duration = Duration::from_secs(10);
+
+// What the command log keeps while held fits one plugin's empty queue.
+const _: () = assert!(
+    crabitty_core::events::MAX_HELD_EVENTS <= crate::events::MAX_EVENTS
+        && crabitty_core::events::MAX_HELD_BYTES <= crate::events::MAX_BYTES
+);
 
 /// A status value from `ui.set-status`, sanitised.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -452,6 +463,13 @@ struct Slot {
     compiling_since: Option<Instant>,
     /// The "Starting" notice is published.
     starting_shown: bool,
+    /// Starting since then, holding the command log for this instance
+    /// (it holds `terminal.commands`): until it runs or stops.
+    hold_since: Option<Instant>,
+    /// Commands this plugin was not given because it was not running yet
+    /// (the hold ran out, or it failed to start while others listened):
+    /// told to its next instance as a loss when it runs.
+    unstarted: u64,
 }
 
 impl Slot {
@@ -486,6 +504,8 @@ impl Slot {
             timers_in_flight: Vec::new(),
             compiling_since: None,
             starting_shown: false,
+            hold_since: None,
+            unstarted: 0,
             entry,
         }
     }
@@ -594,6 +614,10 @@ pub struct HostLoop {
     sandbox: Option<crate::service::SandboxSupport>,
     commands_attached: bool,
     next_command_poll: Instant,
+    /// The instances (plugin, generation) the command log was held for
+    /// since the last drain: what the log could not keep while held is
+    /// told to them as events from before they ran.
+    held_for: Vec<(String, u64)>,
     shutting_down: Option<Sender<()>>,
     /// API 1.1 state of the thread (channels, hook deadlines,
     /// recordings, the capability summary).
@@ -652,6 +676,7 @@ impl HostLoop {
             sandbox: None,
             commands_attached: false,
             next_command_poll: Instant::now(),
+            held_for: Vec::new(),
             shutting_down: None,
             remote: remote_loop::LoopRemote::new(cfg.published.clone()),
             views: view_loop::LoopViews::default(),
@@ -1093,6 +1118,7 @@ impl HostLoop {
         s.failed = None;
         s.last_call = Instant::now();
         self.dirty = true;
+        self.begin_hold(i);
     }
 
     /// Starts a service plugin's worker (its process starts on that
@@ -1138,6 +1164,72 @@ impl HostLoop {
         s.failed = None;
         s.last_call = Instant::now();
         self.dirty = true;
+        self.begin_hold(i);
+    }
+
+    /// Slot `i` starts an instance that may listen to commands (it holds
+    /// `terminal.commands`, or is asked at first use): the command log is
+    /// attached and held from now until the instance runs or stops (at
+    /// most [`HOLD_MAX`]), so the commands its panes run meanwhile reach
+    /// it whole and in order (within the log's held bounds,
+    /// `crabitty_core::events::MAX_HELD_EVENTS` and `MAX_HELD_BYTES`).
+    fn begin_hold(&mut self, i: usize) {
+        let s = &mut self.slots[i];
+        if s.state != SlotState::Activating
+            || matches!(
+                s.grants.check(&Capability::TerminalCommands),
+                crate::caps::Check::Denied(_)
+            )
+        {
+            return;
+        }
+        s.hold_since = Some(Instant::now());
+        let key = (s.id().to_owned(), s.generation);
+        if !self.held_for.contains(&key) {
+            self.held_for.push(key);
+        }
+        self.update_subscriptions();
+    }
+
+    /// How long the log may be held: [`HOLD_MAX`], or the capture's
+    /// [`WAIT`](crabitty_core::capture::WAIT) while a running instance
+    /// captures output (its output waits that long for a command's
+    /// `begin`).
+    fn hold_limit(&self) -> Duration {
+        let capturing = self.slots.iter().any(|s| {
+            s.state == SlotState::Active && self.remote.capture.asked(s.id(), s.generation)
+        });
+        if capturing {
+            crabitty_core::capture::WAIT
+        } else {
+            HOLD_MAX
+        }
+    }
+
+    /// Whether the command log is held now: an instance that may listen
+    /// to commands is starting, within the hold's limit.
+    fn holding(&self, now: Instant) -> bool {
+        let limit = self.hold_limit();
+        self.slots.iter().any(|s| {
+            s.state == SlotState::Activating
+                && s.retiring.is_none()
+                && s.hold_since
+                    .is_some_and(|t| now.saturating_duration_since(t) < limit)
+        })
+    }
+
+    /// Sets the command log's hold as [`Self::holding`] says (only while it
+    /// is attached; detaching ends a hold).
+    fn sync_hold(&mut self, now: Instant) {
+        if self.commands_attached {
+            let on = self.holding(now);
+            if on != self.commands.is_held() {
+                self.commands.hold(on);
+                if !on {
+                    self.next_command_poll = now;
+                }
+            }
+        }
     }
 
     /// Asks an active instance to end.
@@ -1174,6 +1266,7 @@ impl HostLoop {
         let s = &mut self.slots[i];
         s.worker = None;
         s.busy = 0;
+        s.hold_since = None;
         s.timers_in_flight.clear();
         // Its items leave the tab bar with it (a stopped, failed or
         // unloaded plugin shows nothing there).
@@ -1214,6 +1307,15 @@ impl HostLoop {
 
     fn handle_failure(&mut self, id: &str, failure: Failure) {
         let Some(i) = self.slot_idx(id) else { return };
+        // It failed to start while the command log was held for it: the
+        // commands held go to whoever else listens, not to it.
+        let held =
+            self.slots[i].hold_since.is_some() && self.slots[i].state == SlotState::Activating;
+        let pending = if held {
+            self.commands.pending_commands()
+        } else {
+            0
+        };
         let suspended = {
             let s = &mut self.slots[i];
             s.log.host(&failure.message());
@@ -1235,6 +1337,12 @@ impl HostLoop {
         let _ = suspended;
         self.views_end(id, view_loop::End::Failed(&failure));
         self.teardown(id);
+        // Still attached: others listen and are given what was held, so
+        // the plugin is told of it when it runs. Detached: the log counts
+        // them, and its next instance gets that gap.
+        if self.commands_attached {
+            self.slots[i].unstarted += pending;
+        }
         self.env.requests.push(PluginRequest::Problem {
             plugin: id.to_owned(),
             message,
@@ -1584,10 +1692,15 @@ impl HostLoop {
             self.muxes.remove(&p);
             self.env.panes.subscribe_output(PaneId(p), None);
         }
+        let starting = self
+            .slots
+            .iter()
+            .any(|s| s.state == SlotState::Activating && s.hold_since.is_some());
         let attach = subscribers
             .iter()
             .any(|s| lock(&s.subscription).kinds & cmd != 0)
-            || self.remote.capture.is_on();
+            || self.remote.capture.is_on()
+            || starting;
         if attach != self.commands_attached {
             if attach {
                 self.commands.attach();
@@ -1595,9 +1708,11 @@ impl HostLoop {
             } else {
                 // A gap is recorded from now on (spec 9.5).
                 self.commands.detach();
+                self.held_for.clear();
             }
             self.commands_attached = attach;
         }
+        self.sync_hold(Instant::now());
         self.refresh_recordings();
     }
 
@@ -1605,12 +1720,39 @@ impl HostLoop {
         if !self.commands_attached {
             return;
         }
+        // Held for an instance that is starting: kept for it.
+        self.sync_hold(Instant::now());
+        if self.commands.is_held() {
+            return;
+        }
         // API 1.3 `begin`, `elevated`, `end` (`remote_loop::deliver_capture`).
         let capture = self.commands.drain_capture();
         self.deliver_capture(capture);
+        // What the log could not keep while held was told to them.
+        if !self
+            .slots
+            .iter()
+            .any(|s| s.state == SlotState::Activating && s.hold_since.is_some())
+        {
+            self.held_for.clear();
+        }
         let events = self.commands.drain();
         if events.is_empty() {
             return;
+        }
+        // An instance still starting after the hold ran out is not given
+        // these: it is told how many commands when it runs.
+        let commands: u64 = events
+            .iter()
+            .map(|e| match e {
+                CommandEvent::Finished(_) => 1,
+                CommandEvent::Gap { missed } => *missed,
+            })
+            .sum();
+        for s in &mut self.slots {
+            if s.state == SlotState::Activating && s.hold_since.is_some() {
+                s.unstarted = s.unstarted.saturating_add(commands);
+            }
         }
         let cmd = bit(Kinds::COMMANDS);
         for s in &self.slots {
@@ -1750,6 +1892,25 @@ impl HostLoop {
                 }
                 s.state = SlotState::Active;
                 s.lifecycle.last_used = Some(Instant::now());
+                s.hold_since = None;
+                // Commands it was not given while it was not running yet:
+                // one loss, with that reason.
+                let unstarted = std::mem::take(&mut s.unstarted);
+                if unstarted > 0
+                    && let Some(sh) = &s.shared
+                {
+                    let cmd = bit(Kinds::COMMANDS);
+                    if sh.ext.detailed_loss() {
+                        sh.ext.push_loss(
+                            cmd,
+                            unstarted,
+                            crabitty_plugin_rpc::remote::LossReason::PluginInactive,
+                        );
+                    } else {
+                        lock(&sh.events).add_lost(unstarted, cmd);
+                    }
+                    sh.nudge();
+                }
                 let pending: Vec<Call> = s.pending.drain(..).collect();
                 for c in pending {
                     if let Some(w) = &s.worker {
@@ -1763,6 +1924,9 @@ impl HostLoop {
                     }
                 }
                 self.dirty = true;
+                // The hold for it ends: what was kept goes out at once.
+                self.update_subscriptions();
+                self.next_command_poll = Instant::now();
                 self.window_started(id);
                 self.views_pump(id);
             }
