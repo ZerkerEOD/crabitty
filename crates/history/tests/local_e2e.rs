@@ -30,7 +30,11 @@ use crabitty_history::sources::{Choose, Reading, ReadingOptions, Service};
 use crabitty_plugin_audit_log::query::Filter;
 use crabitty_plugin_audit_log::record;
 use crabitty_plugin_audit_log::remote::PLUGIN_ID;
-use crabitty_sessiond::testing::{TestDaemon, TestOptions, built_binary, private_root, skip};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::ControlMsg;
+use crabitty_sessiond::testing::{
+    TestDaemon, TestOptions, attach_params, built_binary, private_root, skip,
+};
 
 const SLOW: Duration = Duration::from_secs(120);
 const WINDOW_RUN: &str = "00000000000000dd";
@@ -319,4 +323,117 @@ fn this_computers_windows_and_sessions_are_read_and_the_daemon_is_never_written_
         index_before,
         "the daemon's index files are unchanged"
     );
+}
+
+#[test]
+fn a_command_run_as_soon_as_a_new_daemons_session_exists_is_in_its_log() {
+    // Broken, this shows what a release daemon did: the first command of
+    // the first session, run while the daemon's plugin host was still
+    // starting the audit plugin, missing from its log (a gap of one
+    // command in its place).
+    let (Some(tool), Some(exe)) = (
+        built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME),
+        built_binary("audit-log"),
+    ) else {
+        skip(
+            "local_e2e",
+            "the plugin tool or the audit plugin's executable is not built beside the tests \
+             (`cargo build --workspace --all-features --bins`)",
+        );
+        return;
+    };
+    let root = private_root().unwrap();
+    let bundled = root.join("bundled");
+    stage(&bundled, &exe);
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        root: Some(root.clone()),
+        plugin_tool: Some(tool),
+        plugin_service_home: Some(home),
+        plugin_bundled: Some(bundled),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    // A new session, and its shell runs a command at once.
+    let c = td.connect();
+    c.send(ControlMsg::NewSession {
+        name: Some("work".into()),
+        launch: Launch::default(),
+        size: None,
+        attach: Some(attach_params(80, 24)),
+    });
+    let ControlMsg::Attached { panes, .. } =
+        c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    td.scripts().output(
+        panes[0].pane,
+        b"\x1b]133;A\x07$ \x1b]133;B\x07echo e2e-first-command\r\n\x1b]133;C\x07\
+          e2e-first-command\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+    );
+    let sessions = Choose {
+        here: false,
+        ..Choose::default()
+    };
+    let until = Instant::now() + SLOW;
+    loop {
+        assert!(
+            Instant::now() < until,
+            "the first command never came into the daemon's log"
+        );
+        let mut r = Reading::open(options(None, &td.socket)).unwrap();
+        let scope = r.scope(&sessions);
+        let f = r.search(
+            &scope,
+            &Filter::text("e2e-first-command"),
+            10,
+            Instant::now() + Duration::from_secs(30),
+        );
+        let _ = r.finish();
+        let state = f
+            .local
+            .iter()
+            .find(|(s, _)| s == "service")
+            .and_then(|(_, w)| w.clone());
+        match state {
+            Some(m) if cfg!(target_os = "linux") && sandbox_unavailable(&m) => {
+                skip(
+                    "local_e2e",
+                    &format!("the service plugin cannot start here: {m}"),
+                );
+                return;
+            }
+            Some(m) if !(m.contains("switched off") || m.contains("did not answer")) => {
+                panic!("the daemon's log: {m}")
+            }
+            _ => {}
+        }
+        let found = f.rows.iter().any(|(s, r)| {
+            s == "service"
+                && r.command
+                    .as_deref()
+                    .is_some_and(|c| c.contains("e2e-first-command"))
+        });
+        if found {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // And no gap of commands lost in its place.
+    let lost = walk(&root).into_iter().any(|p| {
+        p.is_file()
+            && p.to_string_lossy().contains(PLUGIN_ID)
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("seg-"))
+            && std::fs::read_to_string(&p).is_ok_and(|t| {
+                t.contains("\"reason\":\"queue-full\"")
+                    || t.contains("\"reason\":\"plugin-inactive\"")
+            })
+    });
+    assert!(!lost, "a gap of lost commands in the daemon's log");
 }
