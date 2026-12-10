@@ -3086,10 +3086,14 @@ struct Scheduler {
     guest_log: LogGate,
 }
 
-/// After a failed write, how long the scheduler waits for the reader to
-/// reach the end of the stream before it ends the transport (our number: a
-/// client that closed is read to its end at once; this only bounds a peer
-/// that stopped reading but keeps the connection open).
+/// After a failed write, the least time the scheduler waits for the reader
+/// to reach the end of the stream before it ends the transport (our
+/// number: a client that closed is read to its end at once). It waits
+/// longer when something was received lately: up to the idle limit counted
+/// from the last byte received, so a reader that the system runs late does
+/// not lose what the client sent last (see `Scheduler::drain`). A peer that
+/// stopped reading but keeps the connection open is held no longer than a
+/// silent connection.
 pub const WRITE_FAILED_DRAIN: Duration = Duration::from_secs(2);
 
 /// At a stop, how long [`Connections::close_all`] lets the connections the
@@ -3147,10 +3151,20 @@ impl Scheduler {
     /// unread, and shutting the transport now would lose it: the slot would
     /// then wait for a resume and no `client.detached` would be raised. The
     /// reader goes on to the end of the stream and sends `Close`; this waits
-    /// for that (or the actor's close) at most [`WRITE_FAILED_DRAIN`], then
-    /// ends the transport.
+    /// for that (or the actor's close), then ends the transport.
+    ///
+    /// The wait is [`WRITE_FAILED_DRAIN`] at least, and up to the idle limit
+    /// after the last byte received. A fixed two seconds was not enough: on
+    /// a busy machine the reader may not run for that long, and ending the
+    /// transport then marks the connection closed, so the reader drops the
+    /// `Detach` it reads afterwards. A client that really closed is read to
+    /// its end at once either way; a peer that stops reading and keeps the
+    /// connection open is held at most as long as a silent one.
     fn drain(&mut self, why: String) {
-        let until = Instant::now() + WRITE_FAILED_DRAIN;
+        let now = Instant::now();
+        let last_rx = self.shared.started
+            + Duration::from_millis(self.shared.last_rx_ms.load(Ordering::Acquire));
+        let until = (now + WRITE_FAILED_DRAIN).max(last_rx + self.clock.idle_timeout);
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() || self.shared.closed.load(Ordering::Acquire) {
@@ -4650,6 +4664,81 @@ mod tests {
         // Give a scheduler that shuts at once the time to do it, then let
         // the reader read.
         std::thread::sleep(Duration::from_millis(100));
+        *lock(&gate.0) = true;
+        gate.1.notify_all();
+        let mut seen = Vec::new();
+        loop {
+            match actor.recv_timeout(T).expect("ConnClosed") {
+                ActorMsg::ConnClosed(_, why) => {
+                    seen.push(format!("closed {why:?}"));
+                    break;
+                }
+                ActorMsg::Control(_, m) => seen.push(format!("{m:?}")),
+                m => seen.push(format!("{m:?}")),
+            }
+        }
+        assert_eq!(seen.first().map(String::as_str), Some("Detach"), "{seen:?}");
+    }
+
+    /// If broken, a client that detached and closed while the daemon's
+    /// reader ran late (a busy machine) is taken for a lost one: its slot
+    /// waits two minutes for a resume and no `client.detached` is raised.
+    /// The reader is held at its gate for longer than
+    /// [`WRITE_FAILED_DRAIN`] after the daemon's write failed; the `Detach`
+    /// must still reach the actor first.
+    #[test]
+    fn a_detach_survives_a_reader_that_runs_late_after_a_failed_write() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (tx, actor) = mpsc::channel();
+        let cfg = ConnConfig::new(server(), Arc::new(tx), Connections::default());
+        let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+        let write_errors = Arc::new(AtomicUsize::new(0));
+        let h = spawn(
+            ConnId(1),
+            Box::new(Gated {
+                s: a,
+                peer: local_peer(),
+                gate: gate.clone(),
+                write_errors: write_errors.clone(),
+            }),
+            cfg,
+        )
+        .unwrap();
+        let mut dec = Decoder::new(Limits::default());
+        dec.set_features(features::OFFERED);
+        let mut c = Client {
+            s: b,
+            enc: Encoder::new(DEFAULT_MAX_FRAME, false),
+            dec,
+        };
+        c.send(&hello_msg(0, MAX_MAX_FRAME));
+        assert!(matches!(
+            c.recv(T),
+            Some(Message::Control(ControlMsg::ServerHello { .. }))
+        ));
+        assert!(matches!(
+            actor.recv_timeout(T),
+            Ok(ActorMsg::Accepted(ConnId(1), _))
+        ));
+        // The reader passes one read (a ping), then waits at the gate.
+        *lock(&gate.0) = false;
+        c.control(ControlMsg::Ping { nonce: 1 });
+        assert!(matches!(
+            c.recv(T),
+            Some(Message::Control(ControlMsg::Pong { nonce: 1 }))
+        ));
+        // `Detach`, then gone (closed: see the test above).
+        c.control(ControlMsg::Detach);
+        drop(c);
+        assert!(h.send(Message::Control(ControlMsg::Done)));
+        assert!(
+            wait_for(|| write_errors.load(Ordering::Acquire) > 0),
+            "the daemon's write did not fail"
+        );
+        // The write failed by now: the reader stays held past the least
+        // wait after it, so a scheduler that ends the transport after that
+        // least wait has done so before the reader reads.
+        std::thread::sleep(WRITE_FAILED_DRAIN + Duration::from_millis(500));
         *lock(&gate.0) = true;
         gate.1.notify_all();
         let mut seen = Vec::new();
