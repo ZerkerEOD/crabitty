@@ -917,3 +917,56 @@ include_command = true
         .unwrap();
     assert_eq!(e.data["command"], "make \u{4e2d}\u{6587} all", "{e:?}");
 }
+
+/// Broken, this shows the daemon's notification rules following the marks
+/// of an entry under a running command (a remote shell's own marks after
+/// a typed `ssh`): `command.finished` would come for the remote command,
+/// and the local command's own end, whose start the entry replaced, would
+/// raise nothing.
+#[test]
+fn an_entrys_marks_raise_no_rule_event_and_the_commands_own_end_does() {
+    let td = daemon(
+        r#"
+[notify]
+default_rules = false
+long_command = "1s"
+[[notify.channel]]
+name = "t"
+kind = "test"
+rate_limit = "10000/s"
+burst = 1000
+[[notify.rule]]
+name = "done"
+events = ["command.finished"]
+channels = ["t"]
+include_command = true
+"#,
+    );
+    td.scripts().jobs_next_spawn();
+    let c = td.connect();
+    let (_, p) = session(&c, "nest");
+    let report = td.scripts().jobs_report(p).expect("a secret");
+    let key = report.split(';').nth(2).expect("jobs;<secret>;").to_owned();
+    let sg = |k: &str| format!("\x1b]133;{k};k={key}\x07");
+    let out = |s: String| td.scripts().output(p, s.as_bytes());
+    out(format!("{}$ {}ssh host\r\n{}", sg("A"), sg("B"), sg("C")));
+    std::thread::sleep(Duration::from_millis(1_200));
+    out("\x1b]133;A\x07h$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07".to_owned());
+    std::thread::sleep(Duration::from_millis(1_200));
+    out(format!("\x1b]133;D;5\x07closed\r\n{}", sg("D;7")));
+    eventually("command.finished on the test channel", || {
+        test_channel_lines(&td)
+            .iter()
+            .any(|l| l.contains("command.finished"))
+    });
+    let finished: Vec<crabitty_notify::Event> = test_channel_lines(&td)
+        .iter()
+        .filter_map(|l| {
+            crabitty_notify::Event::from_json(l, &crabitty_notify::EventLimits::default()).ok()
+        })
+        .filter(|e| e.kind == crabitty_notify::EventKind::CommandFinished)
+        .collect();
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["command"], "ssh host", "{finished:?}");
+    assert_eq!(finished[0].data["exit_code"], 7);
+}

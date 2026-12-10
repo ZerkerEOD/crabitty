@@ -61,6 +61,10 @@ pub(super) struct PaneRecords {
     pub(super) via: Option<Box<crabitty_core::instance::ViaPane>>,
     /// Entries under the running command ([`Actor::entry_route`]).
     pub(super) inner: crabitty_core::instance::InnerCommands,
+    /// Where the mark being handled goes, decided once before the
+    /// services hear it ([`Actor::mark_route`]) and taken by
+    /// [`Actor::entry_route`].
+    route: Option<crabitty_core::capture::MarkRoute>,
 }
 
 /// What the start of a command found: its line, its folder, the host the
@@ -299,18 +303,24 @@ impl Actor {
     ) -> bool {
         use crabitty_core::capture::MarkRoute;
         let now = Instant::now();
+        let taken = self
+            .panes
+            .get_mut(&p)
+            .and_then(|st| st.records.route.take());
+        let route = match taken {
+            Some(r) => r,
+            None => {
+                let r = self.mark_route(p, kind, signed);
+                if let Some(st) = self.panes.get_mut(&p) {
+                    st.records.route = None;
+                }
+                r
+            }
+        };
+        let host = self.ports.host.clone();
         let Some(st) = self.panes.get_mut(&p) else {
             return false;
         };
-        if st.records.via.is_some() {
-            return false;
-        }
-        let route = st.records.inner.nest.route(kind, signed, now);
-        let flood = st.records.inner.nest.take_flood(now);
-        let host = self.ports.host.clone();
-        if let (Some(n), Some(h)) = (flood, &host) {
-            h.command_log().note_flood(n);
-        }
         match route {
             MarkRoute::Own => {
                 if signed && kind != PromptKind::CommandStart {
@@ -335,6 +345,34 @@ impl Actor {
                 true
             }
         }
+    }
+
+    /// Where a mark of `kind` of pane `p` goes by the rule of entries
+    /// under a running command, decided once per mark (the flood of
+    /// entries is counted here). A pane the daemon connected with ssh has
+    /// no shell of its own: its marks are its own. Kept for
+    /// [`Self::entry_route`] of the same mark.
+    pub(super) fn mark_route(
+        &mut self,
+        p: PaneId,
+        kind: PromptKind,
+        signed: bool,
+    ) -> crabitty_core::capture::MarkRoute {
+        use crabitty_core::capture::MarkRoute;
+        let now = Instant::now();
+        let Some(st) = self.panes.get_mut(&p) else {
+            return MarkRoute::Own;
+        };
+        if st.records.via.is_some() {
+            return MarkRoute::Own;
+        }
+        let route = st.records.inner.nest.route(kind, signed, now);
+        let flood = st.records.inner.nest.take_flood(now);
+        st.records.route = Some(route);
+        if let (Some(n), Some(h)) = (flood, &self.ports.host) {
+            h.command_log().note_flood(n);
+        }
+        route
     }
 
     /// One mark of an entry under pane `p`'s running command, as a window

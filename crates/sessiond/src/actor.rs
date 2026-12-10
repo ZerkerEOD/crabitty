@@ -3574,7 +3574,16 @@ impl Actor {
         // reports that exit again: held again, but the bus heard it once
         // (from the old daemon).
         let handed_exit = matches!(ev, PaneEvent::Exited(_)) && self.factory.handed_exit(p);
-        if !handed_exit {
+        // The services hear the pane's own marks only, never those of an
+        // entry under its running command (`commands::mark_route`, kept
+        // for the records of the same mark).
+        let own = match &ev {
+            PaneEvent::Engine(Event::PromptMark { kind, signed, .. }) => {
+                self.mark_route(p, *kind, *signed) == crabitty_core::capture::MarkRoute::Own
+            }
+            _ => true,
+        };
+        if !handed_exit && own {
             self.pane_event_to_services(p, &ev);
         }
         if matches!(ev, PaneEvent::Exited(_) | PaneEvent::Failed(_)) {
