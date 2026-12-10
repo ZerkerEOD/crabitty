@@ -459,6 +459,53 @@ most 4096 entries) and sorts by modification time, newest first, before it cuts 
 (`denied` otherwise; an empty list asks for every declared name), answers `limited` beyond 4 calls
 a second, and returns at most 256 processes and 256 KiB.
 
+### 5.9 Functions of API 1.6 (shares, quiet channels to a host, ssh panes)
+
+The world `service-ext6` (`crates/plugin-api/wit/worlds.wit`): everything of 5.8 plus the
+interfaces of `hosts.wit`. Same envelope, same encoding; nothing in sections 2 to 4 changes and
+`protocol` stays 1 (section 8). The Rust shapes are `plugin_rpc::hosts`. No fixtures are pinned
+for them yet.
+
+| Name | Called by | Arguments | Result |
+|---|---|---|---|
+| `shares.read` | plugin | `plugin: string`, `name: string` | `result<list<u8>, error>` |
+| `channels4.open-host-quiet` | plugin | `host: string`, `plugin: string`, `name: string`, `timeout-ms: u32` | `result<u64, error>` |
+| `channels4.close-kind` | plugin | `chan: u64` | `option<reach-kind>` |
+| `terminal3.open-ssh` | plugin | `request: ssh-open` | `result<u64, error>` |
+| `profiles2.set-profiles` | plugin | `profiles: list<profile2>` | `result<_, error>` |
+| `capture2-guest.on-pane-via` | host | `vias: list<pane-via>` | (none) |
+| `terminal3-guest.on-ssh-marks-failed` | host | `pane: u64`, `alias: string` | (none) |
+
+Types (case indices from 0 in declaration order):
+
+| Type | Layout |
+|---|---|
+| `reach-kind` (enum) | 0 `offline`, 1 `needs-sign-in`, 2 `host-key-unknown`, 3 `host-key-changed`, 4 `no-program`, 5 `too-old`, 6 `no-plugin`, 7 `refused`, 8 `other` |
+| `ssh-marks` (enum) | 0 `plain`, 1 `posix`, 2 `powershell` |
+| `placement` (enum) | 0 `new-tab`, 1 `split-right`, 2 `split-down`, 3 `new-window` |
+| `ssh-launch` | `alias: string`, `wsl-distro: option<string>`, `marks: ssh-marks`, `target: option<string>`, `jump: option<string>`, `group: option<string>` |
+| `ssh-open` | `launch: ssh-launch`, `placement: placement`, `window: option<u64>` |
+| `pane-via` | `run: string`, `pane: u64`, `alias: string`, `env: option<string>`, `target: option<string>`, `jump: option<string>`, `group: option<string>`, `marks: string`, `source: string` |
+| `profile2` | `name: string`, `argv: list<string>`, `cwd: option<string>`, `env: list<key-value>`, `keywords: string`, `theme: option<string>`, `ssh: option<ssh-launch>` |
+
+`shares.read` answers the file `shared/<name>` of the publishing plugin's data folder, at most
+256 KiB, as it is. Both plugins must come with the terminal and declare the share (`[[share]]`
+without `plugin` in the publisher's manifest, with it in the reader's); otherwise
+`error.denied`. A publisher that is not installed or is switched off is
+`error.unsupported("unavailable")`; a file that does not exist yet is `error.gone`; a name that is
+not one, a link, a folder or a larger file is `error.invalid`.
+`channels4.open-host-quiet` opens a channel as `channels3.open-host` with a host does, without any
+question to the person; the wait is held to 1000 to 30000 milliseconds; the session daemon answers
+`error.unsupported`. `channels4.close-kind` gives, once, why a channel this plugin opened to a host
+closed, as a kind (`none` when there is none). `terminal3.open-ssh` needs the grant
+`pane.open:ssh` (and `pane.open:wsl` with a WSL distribution); the host checks the alias, refuses
+`target` and `jump` over 300 bytes and `group` over 64 bytes with `error.invalid`, cleans the
+texts, and builds the program and its arguments itself; marks other than `plain` are honoured only
+for plugins that come with the terminal. The host-called functions are optional exports: a
+service that does not implement one answers status 1 (`failed`), and the host stops calling it.
+`on-pane-via` carries at most 256 records and goes only to plugins granted `terminal.capture`;
+`on-ssh-marks-failed` goes only to the plugin that opened the pane.
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -503,7 +550,7 @@ byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
 (call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6, the API 1.4
-ones in 5.7; API 1.5 has none yet),
+ones in 5.7; API 1.5 and API 1.6 have none yet),
 `value-integers`.
 
 ## 8. Versioning

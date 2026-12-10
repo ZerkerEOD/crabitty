@@ -122,6 +122,16 @@ fn values(data: &[u8]) {
     round_trip::<c::OnCaptureEventsArgs>(data);
     // API 1.4 (where a pane runs).
     round_trip::<crate::place::PanePlaceResult>(data);
+    // API 1.6 (shares, quiet channels to a host, ssh panes).
+    use crate::hosts as h;
+    round_trip::<h::SharesReadArgs>(data);
+    round_trip::<h::SharesReadResult>(data);
+    round_trip::<h::OpenHostQuietArgs>(data);
+    round_trip::<h::CloseKindResult>(data);
+    round_trip::<h::OpenSshArgs>(data);
+    round_trip::<h::SetProfiles2Args>(data);
+    round_trip::<h::OnPaneViaArgs>(data);
+    round_trip::<h::OnSshMarksFailedArgs>(data);
 }
 
 /// Frames from the input driven through the call assembler of both sides.
