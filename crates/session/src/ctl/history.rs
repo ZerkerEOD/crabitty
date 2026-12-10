@@ -1174,8 +1174,26 @@ fn run(a: &Args, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write, ter
     }
 }
 
+/// Whether the words ask for the help: no word at all, a first word
+/// `help`, or `--help` or `-h` before any `--` (after it the words are the
+/// search's own).
+pub(crate) fn asks_for_help(args: &[OsString]) -> bool {
+    let mut words = args.iter().map(|a| a.to_str());
+    match words.next() {
+        None | Some(Some("help" | "--help" | "-h")) => true,
+        Some(_) => words
+            .take_while(|w| *w != Some("--"))
+            .any(|w| matches!(w, Some("--help" | "-h"))),
+    }
+}
+
 /// `history …` (the words after it).
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
+    if asks_for_help(args) {
+        // The whole help, on standard output, as a success: asked for.
+        print!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
     let json = args.iter().any(|a| a == "--json");
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr();

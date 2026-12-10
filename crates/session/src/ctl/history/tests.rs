@@ -450,6 +450,31 @@ fn the_json_lines_keep_their_golden_form_and_their_schema() {
 }
 
 #[test]
+fn the_help_is_asked_for_in_the_usual_ways_and_not_by_a_search_word() {
+    // Broken, `history --help` would answer with a usage error and seven
+    // lines (there was no way to read the whole help), or a search for
+    // the word after `--` would print the help instead of searching.
+    for yes in [
+        &[][..],
+        &["help"],
+        &["--help"],
+        &["-h"],
+        &["search", "--help"],
+        &["show", "w3.17", "-h"],
+    ] {
+        assert!(asks_for_help(&os(yes)), "{yes:?}");
+    }
+    for no in [
+        &["search", "make"][..],
+        &["search", "--", "--help"],
+        &["search", "--", "-h"],
+        &["hosts"],
+    ] {
+        assert!(!asks_for_help(&os(no)), "{no:?}");
+    }
+}
+
+#[test]
 fn usage_and_help_name_every_command() {
     // Broken, a command or an option would be missing from the help a
     // person reads.
