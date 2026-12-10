@@ -2644,6 +2644,23 @@ pub enum ControlMsg {
         /// could not read, and that it keeps the settings it had.
         problem: Option<String>,
     },
+    // ------------------------------------------ Panes connected with ssh
+    /// Client → daemon: a layout intent that opens a pane (`NewTab` or
+    /// `Split`; any other is refused) whose program is ssh to a host, built
+    /// by the daemon from `remote` (feature `REMOTE_MARKS`). The intent's
+    /// own launch gives the profile and the folder; its `argv` is not used.
+    /// The daemon keeps the connection's facts with the new pane. Answered
+    /// `IntentResult`, as `Intent` is.
+    IntentSsh {
+        /// Client-chosen id.
+        id: IntentId,
+        /// The layout revision it was made against.
+        rev: u64,
+        /// The intent (`NewTab` or `Split`).
+        intent: Intent,
+        /// The connection (caps in [`crate::remote`]).
+        remote: crate::remote::RemoteSpawn,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2962,6 +2979,7 @@ impl Message {
                 | ControlMsg::StatsUnsubscribe
                 | ControlMsg::HostStats(_) => features::HOST_STATS,
                 ControlMsg::ConfigWatch | ControlMsg::ConfigState { .. } => features::CONFIG_STATE,
+                ControlMsg::IntentSsh { .. } => features::REMOTE_MARKS,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,

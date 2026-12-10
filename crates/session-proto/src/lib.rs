@@ -35,6 +35,7 @@ pub mod move_in;
 pub mod msg;
 pub mod overview;
 pub mod redact;
+pub mod remote;
 pub mod sharing;
 pub mod shown;
 
@@ -343,13 +344,22 @@ pub mod features {
     /// greeting cannot carry it (a struct never changes within a major
     /// version). Never offered to a peer from another account.
     pub const CONFIG_STATE: u64 = 1 << 32;
+    /// Panes the terminal connects to a host with ssh (`remote`):
+    /// `IntentSsh`, a new tab or a split whose program the daemon builds
+    /// from the facts of a connection (the alias and the command marks
+    /// asked for), and keeps with the pane as a window would. Answered
+    /// `IntentResult`. A window without the bit, or a daemon without it,
+    /// opens such a pane with plain ssh. Never offered to a peer from
+    /// another account.
+    pub const REMOTE_MARKS: u64 = 1 << 33;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
     /// window's session requests, accounts by the system's own identifier,
     /// the list the daemon applied in the sharing status, bring here, who
     /// shows a session, the figures of the session's machine, whether the
-    /// daemon could read its config file, on Linux and
+    /// daemon could read its config file, panes connected with ssh, on
+    /// Linux and
     /// macOS the which-pane question and the roster, and on
     /// Linux, macOS and Windows window hand-over and sharing.
     /// `ZSTD` is
@@ -376,7 +386,8 @@ pub mod features {
         | MOVE_IN
         | SHOWN
         | HOST_STATS
-        | CONFIG_STATE;
+        | CONFIG_STATE
+        | REMOTE_MARKS;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

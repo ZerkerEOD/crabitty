@@ -1015,6 +1015,20 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         // CONFIG_STATE).
         C::ConfigWatch => Ok(()),
         C::ConfigState { problem } => opt("config problem", problem.as_ref(), MESSAGE_MAX),
+        // Panes connected with ssh (feature REMOTE_MARKS): an intent that
+        // opens a pane, and the connection's facts within their caps.
+        C::IntentSsh {
+            intent: i, remote, ..
+        } => {
+            if !matches!(i, Intent::NewTab(_) | Intent::Split { .. }) {
+                return Err(ProtoError::Malformed("an ssh intent opens a pane"));
+            }
+            intent(i, l)?;
+            match remote.bounds_error() {
+                Some(what) => Err(ProtoError::Malformed(what)),
+                None => Ok(()),
+            }
+        }
     }
 }
 
