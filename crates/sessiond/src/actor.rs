@@ -3800,7 +3800,8 @@ impl Actor {
                 kind,
                 row,
                 exit_code,
-            } => self.prompt_mark(sid, p, kind, row, exit_code),
+                signed,
+            } => self.prompt_mark(sid, p, (kind, row), exit_code, signed),
             Event::ShellJobs(payload) => {
                 let ok = self
                     .sessions
@@ -3843,12 +3844,17 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        kind: crabitty_vt_core::grid::PromptKind,
-        row: crabitty_vt_core::grid::RowId,
+        (kind, row): (crabitty_vt_core::grid::PromptKind, crabitty_vt_core::grid::RowId),
         exit_code: Option<i32>,
+        signed: bool,
     ) {
         use crabitty_session_proto::layout::TaskStateDoc;
         use crabitty_vt_core::grid::PromptKind;
+        // An entry under the running command, or a mark that is not the
+        // shell's: only its records follow it (`commands::entry_route`).
+        if self.entry_route(sid, p, (kind, row), exit_code, signed) {
+            return;
+        }
         let cp = core_pane(p);
         let input_at = if kind == PromptKind::CommandStart {
             self.h.panes().get(p).and_then(|h| {

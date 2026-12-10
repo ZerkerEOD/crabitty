@@ -1469,6 +1469,92 @@ pub struct CommandFacts {
     /// is one ([`crate::PaneLaunch::remote`]): known from the launch,
     /// never from output, so a host cannot forge it (unlike `host`).
     pub via: Option<Box<RemoteVia>>,
+    /// The command this one is an entry under ([`InnerCommands`]): that
+    /// command's `cmd`. `None` for every command of the pane's own shell.
+    pub parent: Option<u64>,
+}
+
+/// What a window or the session daemon follows of the entries under a
+/// pane's running command (session-control spec 2.3): the rule
+/// ([`crate::capture::MarkNest`], shared with the capture), the entry's
+/// command line start and the entry running now. One per pane.
+#[derive(Clone, Debug, Default)]
+pub struct InnerCommands {
+    /// The rule every mark of the pane goes through.
+    pub nest: crate::capture::MarkNest,
+    /// The row of the entry's command line start (B), when one came since
+    /// its last prompt start and output start.
+    pub typed: Option<crabitty_vt_core::grid::RowId>,
+    /// When that mark came.
+    pub input: Option<Instant>,
+    /// The entry running now.
+    pub running: Option<Box<RunningCommand>>,
+}
+
+/// What one mark of an entry asks of whoever keeps the records
+/// ([`InnerCommands::mark`]).
+#[derive(Debug, Default)]
+pub struct InnerStep {
+    /// The entry that ended, with how it ended.
+    pub ended: Option<(Box<RunningCommand>, EndState)>,
+    /// An entry starts: the row of its command line start, when one came.
+    pub starts: Option<Option<crabitty_vt_core::grid::RowId>>,
+}
+
+impl InnerCommands {
+    /// One mark the rule routed to the entries ([`MarkRoute::Inner`] or
+    /// [`MarkRoute::Flooded`](crate::capture::MarkRoute::Flooded)), as the
+    /// pane's own marks go (an entry running when a prompt or another
+    /// entry starts lost its end mark), except that a start the flood rule
+    /// does not follow starts nothing.
+    ///
+    /// [`MarkRoute::Inner`]: crate::capture::MarkRoute::Inner
+    pub fn mark(
+        &mut self,
+        kind: crabitty_vt_core::grid::PromptKind,
+        row: crabitty_vt_core::grid::RowId,
+        followed: bool,
+        now: Instant,
+    ) -> InnerStep {
+        use crabitty_vt_core::grid::PromptKind;
+        let mut step = InnerStep::default();
+        if !followed {
+            if kind == PromptKind::OutputStart {
+                self.typed = None;
+                step.ended = self.running.take().map(|r| (r, EndState::Superseded));
+            }
+            return step;
+        }
+        match kind {
+            PromptKind::PromptStart => {
+                self.typed = None;
+                self.input = None;
+                step.ended = self.running.take().map(|r| (r, EndState::Superseded));
+            }
+            PromptKind::CommandStart => {
+                self.typed = Some(row);
+                self.input = Some(now);
+            }
+            PromptKind::OutputStart => {
+                step.ended = self.running.take().map(|r| (r, EndState::Superseded));
+                step.starts = Some(self.typed.take());
+            }
+            PromptKind::CommandEnd => {
+                self.typed = None;
+                self.input = None;
+                step.ended = self.running.take().map(|r| (r, EndState::Finished));
+            }
+        }
+        step
+    }
+
+    /// The command the entries were under ended (a mark of the shell, or
+    /// the pane's program): the entry still running, which lost its end.
+    pub fn outer_ended(&mut self) -> Option<Box<RunningCommand>> {
+        self.typed = None;
+        self.input = None;
+        self.running.take()
+    }
 }
 
 /// What the terminal knows of the connection of a command's pane: the

@@ -634,6 +634,7 @@ impl Pane {
                     kind,
                     row,
                     exit_code,
+                    ..
                 } => {
                     if kind == PromptKind::CommandStart {
                         self.b_row = Some(row);

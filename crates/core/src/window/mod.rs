@@ -363,6 +363,8 @@ pub(crate) struct PaneState {
     /// The connection this window started in the pane, when it is one
     /// (`events`: its fact, marks mode, flood rule and fast failure).
     ssh: Option<Box<crate::instance::ViaPane>>,
+    /// Entries under the running command (`events`).
+    inner: crate::instance::InnerCommands,
 }
 
 impl PaneState {
@@ -398,6 +400,7 @@ impl PaneState {
             ssh: launch
                 .remote
                 .map(|r| Box::new(crate::instance::ViaPane::new(r, Instant::now()))),
+            inner: crate::instance::InnerCommands::default(),
         }
     }
 
