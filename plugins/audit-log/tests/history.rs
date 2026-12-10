@@ -1943,6 +1943,7 @@ fn row(id: &str, at: u64, command: &str, host: Option<&str>, via: Option<&str>) 
         out: None,
         text: None,
         excerpt: None,
+        parent: None,
         via: via.map(|a| RowVia {
             alias: a.into(),
             target: None,

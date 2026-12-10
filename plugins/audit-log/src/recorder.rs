@@ -52,6 +52,10 @@ struct Running {
     elevated: Option<(u8, String, Option<String>)>,
     /// Its output so far, while output is stored.
     cap: Option<Capture>,
+    /// A command of its pane that begins while it runs is an entry under
+    /// it ([`Recorder::nested_after_begin`]); false once the host reported
+    /// command events lost, since its end may have been one of them.
+    may_hold: bool,
 }
 
 /// One command's or slice's output while it runs: redacted as it arrives,
@@ -647,6 +651,32 @@ impl Recorder {
         self.vias.len()
     }
 
+    /// The `nested` record of a command right after its `begin` (and its
+    /// `remote`) was written, when it began while another command of its
+    /// pane runs: the terminal ends every command of a pane before the
+    /// next one of the pane's own begins, so a command that begins while
+    /// one runs is an entry the terminal told apart under it (the marks of
+    /// a program the running command ran: the shell of a host reached with
+    /// a typed `ssh`). The plugin interface carries no parent of its own:
+    /// this order is what says it.
+    fn nested_after_begin(&mut self, b: &body2::Begin) {
+        let parent = self
+            .running
+            .values()
+            .filter(|r| {
+                r.may_hold
+                    && r.begin.run == b.run
+                    && r.begin.pane == b.pane
+                    && r.begin.cmd > 0
+                    && r.begin.cmd != b.cmd
+            })
+            .map(|r| r.begin.cmd)
+            .max();
+        if let Some(n) = parent.and_then(|p| body2::Nested::under(b, p)) {
+            self.put(&body2::nested(&n));
+        }
+    }
+
     /// The `remote` record of a command right after its `begin` was
     /// written, when its pane has facts.
     fn remote_after_begin(&mut self, b: &body2::Begin) {
@@ -1038,6 +1068,8 @@ impl Recorder {
                         // What this terminal knows, right after what the
                         // host said.
                         self.remote_after_begin(&begin);
+                        // The command it runs under, when it is an entry.
+                        self.nested_after_begin(&begin);
                     }
                     if self.running.len() >= MAX_RUNNING
                         && let Some((_, old)) = self.running.pop_first()
@@ -1073,6 +1105,7 @@ impl Recorder {
                             begin,
                             elevated: None,
                             cap,
+                            may_hold: true,
                         },
                     ) {
                         // The same id twice (a broken host): the first ends.
@@ -1111,6 +1144,7 @@ impl Recorder {
                             },
                             elevated: None,
                             cap: None,
+                            may_hold: false,
                         }
                     });
                     let end = body2::End {
@@ -1710,6 +1744,7 @@ impl Recorder {
                         begin: *begin,
                         elevated: None,
                         cap: Some(cap),
+                        may_hold: false,
                     };
                     let end = body2::End {
                         state: "interrupted".to_owned(),
@@ -1734,6 +1769,7 @@ impl Recorder {
                         },
                         elevated: None,
                         cap: Some(cap),
+                        may_hold: false,
                     };
                     let end = body2::End {
                         state: "interrupted".to_owned(),
@@ -1875,6 +1911,14 @@ impl Recorder {
     /// `detailed-loss`): a `gap` record naming the kinds and the reason.
     pub fn lost_detail(&mut self, kinds: Vec<String>, count: u64, reason: GapReason) -> Outcome {
         self.stats.lost += count;
+        // A command whose end may be among the lost events is no longer
+        // taken to hold the next command of its pane (a host limit is the
+        // terminal not following marks, not events lost).
+        if reason != GapReason::HostLimit && kinds.iter().any(|k| k == "commands") {
+            for r in self.running.values_mut() {
+                r.may_hold = false;
+            }
+        }
         let detail = match reason {
             GapReason::QueueFull => "the host dropped events: this plugin did not keep up",
             GapReason::PluginInactive => {

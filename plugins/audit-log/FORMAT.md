@@ -11,11 +11,12 @@ Version 2 adds a lock, several chains in one folder, a link from a new chain to 
 it, and more fields about who ran a command and where its output is. Logs written in version 1
 stay as they are: they are read and verified by the version 1 rules, which this page keeps.
 
-This page describes version 2, **revision 2**. A revision adds record kinds and never changes a
+This page describes version 2, **revision 3**. A revision adds record kinds and never changes a
 kind or the `v` field, so no new chain is started. Revision 2 adds the kind `remote` (section
-3.2): what the terminal knows about the ssh connection a command ran in. A verifier of
-revision 1 reads a `remote` record as a kind it does not know: it still checks the record's
-place in the chain (rules 2 and 4) and counts it.
+3.2): what the terminal knows about the ssh connection a command ran in. Revision 3 adds the
+kind `nested` (section 3.2): the command a command ran inside. A verifier of an earlier revision
+reads a record of a later kind as a kind it does not know: it still checks the record's place
+in the chain (rules 2 and 4) and counts it.
 
 ## 1. Files
 
@@ -132,6 +133,20 @@ digits); a type with `?` may also be `null`.
 | `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`), `folder` (string?: null for the chain's own output folder, else the output folder of an ended secondary instance, section 6) |
 | `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string: `admin`, `not-admin` or `unknown`, as far as the writer knows the reader), `admin` (bool), `requests`, `bytes` (u64: requests answered and bytes sent so far), `ended` (string?: null when opened; when closed `normal`, `refused`, `detached`, `plugin-gone`, `limit` or `malformed`) |
 | `remote` (revision 2) | `run` (string), `pane` (u64), `cmd` (u64: the command's count; 0 for a slice), `from` (u64?: the slice's start; null for a command), `via` (`ssh`), `alias` (string), `env` (string?: `wsl:<distribution>` when the ssh ran inside WSL), `target` (string?: `user@hostname:port` as `ssh -G` gave it), `jump` (string?: the jump host), `group` (string?: the host's group in the SSH Manager), `marks` (`injected`, `plain` or `fallback-enter`), `parent_cmd` (u64?: the local command this one ran under), `source` (string: the id of the plugin that opened the pane) |
+| `nested` (revision 3) | `run` (string), `pane` (u64), `cmd` (u64: the command's count, at least 1), `parent_cmd` (u64: the count of the command of the same pane it ran inside, at least 1 and not `cmd`) |
+
+**The `nested` record.** The shell the terminal starts in a pane marks its commands with a secret
+of that pane, which no program started from the shell is given. While a command it marked runs,
+marks without the secret (written by a program that command ran: the shell of a host reached
+with a typed `ssh`, a shell started by hand) are commands of their own **inside** it: they never
+end it, and each gets its own `begin` and `command` records. The writer appends one `nested`
+record right after the `begin` record of such a command (after its `remote` record, if it has
+one), naming the command it ran inside; that command's own record ends after it with its real
+end. The output of a command inside another is stored with it only: the outer command's output
+stops where the first one starts, and what lies between them, and after the last one until the
+outer command ends, is stored as slices (`output` records). Like the rest of `begin`, the
+fields come from the terminal side: the record says which marks the terminal told apart, not
+what the inner commands were.
 
 **The `remote` record.** In a pane the terminal opened itself with ssh (from the SSH Manager), the
 writer appends one `remote` record right after each `begin` record (same `run`, `pane` and
@@ -178,7 +193,8 @@ against `out_hash`; with it, the hash confirms nothing to anyone who cannot read
 outputs hash differently.
 
 The current writer fills `session`, `chain`, `pane`, `begin`, `command`, `output` (slices of
-panes without shell integration), `output-retention`, `settings` and `remote`. `access` is written by the
+panes without shell integration, and what lies between commands inside another), `output-retention`,
+`settings`, `remote` and `nested`. `access` is written by the
 instance whose log another reads over the `audit` channel (PROTOCOL.md): one record when the
 channel opens (also when the reader is refused) and one when it closes.
 
@@ -632,7 +648,7 @@ that a writer, and the removal of a segment by retention, are not blocked by the
 | Bytes | What |
 |---|---|
 | 0..8 | `auditidx` |
-| 8..12 | layout version (u32): 2 (an index of another layout is built again by its owner) |
+| 8..12 | layout version (u32): 3 (an index of another layout is built again by its owner) |
 | 12..16 | row size (u32): 96 |
 | 16..24 | the segment index the index starts at |
 | 24..56 | the SHA-256 of that segment's first line |
@@ -661,7 +677,7 @@ order (an `output` record, a slice, has the kind bits of `command`, flag 16, `cm
 | 0..8 | `started` (ms); a `session` or `gap` record's `t` |
 | 8..16 | `finished` (ms), 0 when not ended |
 | 16..20 | `exit` (i32, clamped) |
-| 20..24 | flags: bits 0-1 the kind (0 `command`, 1 `begin`, 2 `session`, 3 `gap`); 2 exit known; 3 elevated; 4 only `requested`; 5 a `begin` whose command ended; 6 output stored; 7 output cut; 8 `superseded`; 9 `interrupted`; 10 `pane-exited`; 11 run set; 12 a `session` `end`; 13 a version 1 record; 14 a `begin` whose run ended before its `command` came; 15 a `remote` record labels the row (its text has the `via` field); 16 a slice |
+| 20..24 | flags: bits 0-1 the kind (0 `command`, 1 `begin`, 2 `session`, 3 `gap`); 2 exit known; 3 elevated; 4 only `requested`; 5 a `begin` whose command ended; 6 output stored; 7 output cut; 8 `superseded`; 9 `interrupted`; 10 `pane-exited`; 11 run set; 12 a `session` `end`; 13 a version 1 record; 14 a `begin` whose run ended before its `command` came; 15 a `remote` record labels the row (its text has the `via` field); 16 a slice; 17 a `nested` record labels the row (its text has the `parent` field) |
 | 24..32 | `pane` |
 | 32..40 | `run` as a number |
 | 40..48 | `cmd` |
@@ -681,5 +697,10 @@ gap's text is its `reason` and `detail`; a slice's text is seven empty fields. A
 by the byte `0x1F`. The index puts it on the `begin` row the record follows, on the `command`
 row that ends that `begin`, and on the slice's row. When the row was written before the
 `remote` record was read, its text is written again, with the field, at the end of the text
-file, and the row is changed to point at it. Whoever shows a row reads the record at its offset
-and checks the hash prefix; a row that does not match makes the whole index be built again.
+file, and the row is changed to point at it. A row that a `nested` record labels (flag 17) has
+a ninth field, `parent` (the eighth is then empty when no `remote` record labels the row): the
+record's `parent_cmd` in decimal, the byte `0x1F`, and the command line of that command's
+`begin` row (at most 256 bytes; nothing when the index no longer follows that `begin`). It is put
+on the `begin` and `command` rows of the command as `via` is. The words of a search are not
+matched against it. Whoever shows a row reads the record at its offset and checks the hash
+prefix; a row that does not match makes the whole index be built again.

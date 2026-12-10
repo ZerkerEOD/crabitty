@@ -269,13 +269,24 @@ const REMOTE: Fields = &[
     ("source", Ty::S),
 ];
 
+/// `nested` (version 2, revision 3): the command `cmd` of a pane ran under
+/// its command `parent_cmd` (an entry the terminal told apart from the
+/// command it ran in: the marks of a program that command ran, such as the
+/// shell of a host reached with a typed `ssh`).
+const NESTED: Fields = &[
+    ("run", Ty::S),
+    ("pane", Ty::U),
+    ("cmd", Ty::U),
+    ("parent_cmd", Ty::U),
+];
+
 /// The revision of version 2 this code writes and reads (FORMAT.md): a
 /// revision adds kinds and never changes one, so a verifier of an earlier
 /// revision reads a later chain with the new kinds as unknown ones.
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 
 /// Kinds a revision of version 2 added, with the revision.
-const ADDED_IN: &[(&str, u32)] = &[("remote", 2)];
+const ADDED_IN: &[(&str, u32)] = &[("remote", 2), ("nested", 3)];
 
 /// Every kind of version 2 with its fields in order.
 pub const KINDS_V2: &[(&str, Fields)] = &[
@@ -352,6 +363,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
     ("retention", &RETENTION_V2),
     ("recording", RECORDING),
     ("remote", REMOTE),
+    ("nested", NESTED),
 ];
 
 /// The kinds table of a version.
@@ -1606,6 +1618,95 @@ pub mod body2 {
     pub fn remote(r: &Remote) -> Body {
         r.body()
     }
+
+    /// A `nested` record: the command `cmd` of a pane ran under its
+    /// command `parent_cmd` (written right after the entry's `begin`).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Nested {
+        /// The run.
+        pub run: String,
+        /// The pane.
+        pub pane: u64,
+        /// The entry's count (at least 1).
+        pub cmd: u64,
+        /// The count of the command it ran under (at least 1, not `cmd`).
+        pub parent_cmd: u64,
+    }
+
+    /// Why a `nested` record does not decode (the field at fault).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct NestedError(pub &'static str);
+
+    impl std::fmt::Display for NestedError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "not a valid nested record: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for NestedError {}
+
+    impl Nested {
+        /// The record written right after `b`'s `begin`: `b` ran under the
+        /// pane's command `parent_cmd`. `None` when either count is 0 or
+        /// they are the same.
+        pub fn under(b: &Begin, parent_cmd: u64) -> Option<Self> {
+            (b.cmd > 0 && parent_cmd > 0 && parent_cmd != b.cmd).then(|| Self {
+                run: b.run.clone(),
+                pane: b.pane,
+                cmd: b.cmd,
+                parent_cmd,
+            })
+        }
+
+        /// The body to append.
+        pub fn body(&self) -> Body {
+            Body::new_v(
+                V2,
+                "nested",
+                vec![
+                    s(&self.run),
+                    Val::U(self.pane),
+                    Val::U(self.cmd),
+                    Val::U(self.parent_cmd),
+                ],
+            )
+        }
+
+        /// Reads a `nested` record strictly: exactly its fields in their
+        /// order, the run a run id, both counts at least 1 and different.
+        pub fn decode(r: &super::Record) -> Result<Self, NestedError> {
+            let e = NestedError;
+            if r.v != V2 || r.kind != "nested" {
+                return Err(e("kind"));
+            }
+            let names: Vec<&str> = r.fields.iter().map(|(n, _)| n.as_str()).collect();
+            let want: Vec<&str> = super::NESTED.iter().map(|(n, _)| *n).collect();
+            if names != want {
+                return Err(e("fields"));
+            }
+            let run = r
+                .str("run")
+                .filter(|x| crate::runinfo::is_run_id(x))
+                .ok_or(e("run"))?;
+            let pane = r.u64("pane").ok_or(e("pane"))?;
+            let cmd = r.u64("cmd").filter(|c| *c > 0).ok_or(e("cmd"))?;
+            let parent_cmd = r
+                .u64("parent_cmd")
+                .filter(|c| *c > 0 && *c != cmd)
+                .ok_or(e("parent_cmd"))?;
+            Ok(Self {
+                run: run.to_owned(),
+                pane,
+                cmd,
+                parent_cmd,
+            })
+        }
+    }
+
+    /// `nested`.
+    pub fn nested(n: &Nested) -> Body {
+        n.body()
+    }
 }
 
 #[cfg(test)]
@@ -1709,6 +1810,7 @@ mod tests {
                 .expect("valid facts"),
                 None,
             )),
+            body2::nested(&body2::Nested::under(&begin, 7).expect("an entry")),
         ];
         for shared in [
             body::segment(0, "start", None),

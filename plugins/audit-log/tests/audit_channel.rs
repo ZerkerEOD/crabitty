@@ -628,6 +628,7 @@ fn a_hostile_server_cannot_make_the_client_misbehave() {
         out: None,
         text: None,
         excerpt: None,
+        parent: None,
         via: None,
     };
     let enc = |rows: Vec<crabitty_plugin_audit_log::query::Row>| {
@@ -1020,6 +1021,7 @@ fn row_with_via(id: &str, alias: &str) -> crabitty_plugin_audit_log::query::Row 
         out: None,
         text: None,
         excerpt: None,
+        parent: None,
         via: Some(RowVia {
             alias: alias.into(),
             target: Some("u@web1.example:22".into()),

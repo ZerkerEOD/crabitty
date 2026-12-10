@@ -560,9 +560,14 @@ impl<'a> Scanner<'a> {
                 }
                 // A command's start is in its `command` record, and what
                 // this terminal knows of its connection is the row's
-                // badge; only the full list (housekeeping) shows `begin`
-                // and `remote` rows.
-                if kind != "pane" && kind != "begin" && kind != "remote" && self.accepts(&r) {
+                // badge; only the full list (housekeeping) shows `begin`,
+                // `remote` and `nested` rows.
+                if kind != "pane"
+                    && kind != "begin"
+                    && kind != "remote"
+                    && kind != "nested"
+                    && self.accepts(&r)
+                {
                     let row = self.row(&r, None, at);
                     self.state.out.push_back(row);
                 }

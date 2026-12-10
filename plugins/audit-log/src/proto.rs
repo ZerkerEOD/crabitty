@@ -649,6 +649,8 @@ impl Value for Row {
             excerpt: os_max(r, MAX_EXCERPT_BYTES)?,
             // Op 2 and 3 rows carry no connection (11 and 13 add it).
             via: None,
+            // No row on the wire carries the command it ran under.
+            parent: None,
         })
     }
 }

@@ -696,6 +696,13 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
             }
             Err(_) => Text::new("A connection over ssh"),
         },
+        "nested" => match crate::record::body2::Nested::decode(r) {
+            Ok(x) => Text::new(format!(
+                "Command {} of pane {} ran inside command {}",
+                x.cmd, x.pane, x.parent_cmd
+            )),
+            Err(_) => Text::new("A command ran inside another"),
+        },
         "capability" => Text::new(format!(
             "Plugin {} used a permission {}",
             r.str("plugin").unwrap_or(""),

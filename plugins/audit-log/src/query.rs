@@ -186,6 +186,29 @@ pub struct RowVia {
     pub group: Option<String>,
 }
 
+/// The command a row's command ran under (a `nested` record): an entry
+/// the terminal told apart inside it, such as a command on a host reached
+/// with a typed `ssh`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowParent {
+    /// The parent's count in its pane.
+    pub cmd: u64,
+    /// The parent's command line as its own row has it (after redaction;
+    /// none when none was kept).
+    pub command: Option<String>,
+}
+
+impl RowParent {
+    /// From the index's `parent` field.
+    pub fn parse(field: &[u8]) -> Option<Self> {
+        let (cmd, command) = index::parse_parent(field)?;
+        Some(Self {
+            cmd,
+            command: command.map(|c| clean(&c, index::MAX_FIELD)),
+        })
+    }
+}
+
 impl RowVia {
     /// From the facts of a `remote` record.
     pub fn of(v: &record::body2::Via) -> Self {
@@ -523,8 +546,11 @@ impl Matcher {
             }
         }
         let mut found = 0u64;
+        // Not the parent's line: an entry is not found by the words of the
+        // command it ran under.
+        let own = index::searchable(text);
         for (i, re) in self.words.iter().enumerate() {
-            if re.is_match(text) {
+            if re.is_match(own) {
                 found |= 1 << i;
             }
         }
@@ -621,6 +647,8 @@ pub struct Row {
     /// it did (what this terminal knew; the other fields are what the host
     /// reported).
     pub via: Option<RowVia>,
+    /// The command this one ran under, when it is an entry inside it.
+    pub parent: Option<RowParent>,
 }
 
 fn opt(r: &Record, name: &str, max: usize) -> Option<String> {
@@ -690,6 +718,7 @@ impl Row {
             text,
             excerpt: None,
             via: None,
+            parent: None,
         }
     }
 
@@ -1539,6 +1568,15 @@ impl Engine {
                         }),
                     };
                 }
+                if r.has(flag::NESTED) {
+                    row.parent = match &text {
+                        Some(t) => RowParent::parse(index::text_field(t, index::PARENT_FIELD)),
+                        None => ix.parent(&r)?.map(|(cmd, command)| RowParent {
+                            cmd,
+                            command: command.map(|c| clean(&c, index::MAX_FIELD)),
+                        }),
+                    };
+                }
                 let cost = if budget == usize::MAX {
                     0
                 } else {
@@ -1764,6 +1802,10 @@ impl Engine {
         };
         let mut row = Row::from_record(id.to_owned(), &rec, running);
         row.via = remote.as_ref().map(|x| RowVia::of(&x.remote.via));
+        row.parent = ix.parent(&r)?.map(|(cmd, command)| RowParent {
+            cmd,
+            command: command.map(|c| clean(&c, index::MAX_FIELD)),
+        });
         Ok(Details {
             row,
             seq: rec.seq,
@@ -2008,7 +2050,39 @@ impl Engine {
                 .into_iter()
                 .filter(|(idx, r)| r.kind() == kind::SESSION || (*idx > first && *idx < last)),
         );
-        all.sort_by_key(|x| x.0);
+        // An entry is listed right after the command it ran under (its own
+        // record is written before that command's end): ordered by the
+        // parent's place, then its own. The parent is the nearest row of
+        // its count after the entry (its end), else before it (its start,
+        // while it runs): counts start again after a live upgrade.
+        let mut places: HashMap<u64, Vec<u64>> = HashMap::new();
+        for (idx, r) in &all {
+            if (r.kind() == kind::COMMAND || r.kind() == kind::BEGIN) && r.cmd > 0 {
+                places.entry(r.cmd).or_default().push(*idx);
+            }
+        }
+        let parent_place = |p: u64, idx: u64| -> Option<u64> {
+            let v = places.get(&p)?;
+            let i = v.partition_point(|x| *x <= idx);
+            v.get(i).copied().or_else(|| i.checked_sub(1).map(|j| v[j]))
+        };
+        let mut keyed: Vec<((u64, u64), (u64, IRow))> = Vec::with_capacity(all.len());
+        for (idx, r) in all {
+            let under = if r.has(flag::NESTED) {
+                ix.parent(&r)?
+                    .and_then(|(p, _)| parent_place(p, idx))
+                    .filter(|p| *p != idx)
+            } else {
+                None
+            };
+            let key = match under {
+                Some(p) => (p, idx),
+                None => (idx, 0),
+            };
+            keyed.push((key, (idx, r)));
+        }
+        keyed.sort_by_key(|x| x.0);
+        let all: Vec<(u64, IRow)> = keyed.into_iter().map(|(_, x)| x).collect();
         let anchor = match at {
             At::Newest => all.len() - 1,
             At::Row(id) => {
@@ -2039,6 +2113,10 @@ impl Engine {
                 alias,
                 target,
                 group,
+            });
+            row.parent = ix.parent(r)?.map(|(cmd, command)| RowParent {
+                cmd,
+                command: command.map(|c| clean(&c, index::MAX_FIELD)),
             });
             rows.push(row);
         }
@@ -2249,6 +2327,9 @@ pub fn block(r: &Row, body: crabitty_plugin_rpc::views::Body) -> crabitty_plugin
 /// Badges of a row (at most 4, each at most 16 characters).
 pub fn badges(r: &Row) -> Vec<String> {
     let mut b = Vec::new();
+    if let Some(p) = &r.parent {
+        b.push(parent_badge(p));
+    }
     if r.kind == RowKind::Running {
         b.push("running".to_owned());
     }
@@ -2269,6 +2350,25 @@ pub fn badges(r: &Row) -> Vec<String> {
     }
     b.truncate(4);
     b
+}
+
+/// Characters of the parent's command line in an entry's badge: what is
+/// left of a badge's 16 characters (the views' bound) after "inside ".
+pub const PARENT_BADGE_CHARS: usize = 9;
+
+/// The badge of an entry under another command (a command on a host
+/// reached with a typed `ssh`): "inside {command}", the parent's command
+/// line shortened as the plugin shortens command lines ([`clean_chars`]).
+pub fn parent_badge(p: &RowParent) -> String {
+    match p
+        .command
+        .as_deref()
+        .map(|c| clean_chars(c.trim(), PARENT_BADGE_CHARS))
+        .filter(|c| !c.is_empty())
+    {
+        Some(c) => format!("inside {c}"),
+        None => "inside a command".to_owned(),
+    }
 }
 
 /// The tone of a row: failed commands are errors, elevated ones warnings,
