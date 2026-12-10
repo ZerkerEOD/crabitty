@@ -503,6 +503,7 @@ impl Connector {
                 askpass,
                 tool,
                 extra: Vec::new(),
+                connect_timeout: None,
             },
             options: self.ssh.clone(),
             prompts,
@@ -955,6 +956,7 @@ impl Connector {
             askpass,
             tool,
             extra: Vec::new(),
+            connect_timeout: None,
         };
         crabitty_session_client::tmux::attach_tmux(&target, session)
     }

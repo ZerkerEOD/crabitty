@@ -277,6 +277,7 @@ impl Connector for Live {
                     askpass: None,
                     tool: PathBuf::new(),
                     extra: Vec::new(),
+                    connect_timeout: None,
                 };
                 crabitty_session_transport::connect_ssh(&t)
             }
@@ -378,6 +379,7 @@ impl Connector for Live {
                     askpass: None,
                     tool: PathBuf::new(),
                     extra: Vec::new(),
+                    connect_timeout: None,
                 };
                 let t =
                     crabitty_session_transport::connect_ssh(&t).map_err(ClientError::Transport)?;

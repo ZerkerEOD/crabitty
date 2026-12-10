@@ -206,7 +206,22 @@ impl Root {
 
     /// `ssh` on the private `PATH`: checks the arguments of spec 7.2 and
     /// runs the session executable's stdio bridge locally (the "remote"
-    /// host is this root). Alias `down` fails as a refused connection does.
+    /// host is this root). Every run appends one line to `ssh.log` in the
+    /// root holding all its arguments, options included (`-o BatchMode=yes
+    /// -o ConnectTimeout=4 … -- <alias> …`), so a test can see what a
+    /// connection was given. Aliases that fail as real hosts do:
+    ///
+    /// - `down`: a refused connection (exit 255).
+    /// - `needpw`: a host that wants a password, as `ssh` in batch mode
+    ///   reports it ("Permission denied (publickey,password).", exit 255).
+    /// - `nocrab`: a host without the program the connection runs (exit
+    ///   127, as the remote shell ends).
+    /// - `slow`: a host that does not answer: nothing for 20 seconds, then
+    ///   a timed-out connection (exit 255). The fake ignores
+    ///   `ConnectTimeout`, so a caller's own deadline is what ends it first.
+    ///
+    /// A shell script: Linux and macOS (the tests that use it do not run on
+    /// Windows).
     fn write_fake_ssh(&self) {
         let script = format!(
             "#!/bin/sh\n\
@@ -218,6 +233,19 @@ impl Root {
              alias=\"$1\"; shift\n\
              if [ \"$alias\" = down ]; then\n\
              \x20 echo \"ssh: connect to host down port 22: Connection refused\" >&2\n\
+             \x20 exit 255\n\
+             fi\n\
+             if [ \"$alias\" = needpw ]; then\n\
+             \x20 echo \"needpw: Permission denied (publickey,password).\" >&2\n\
+             \x20 exit 255\n\
+             fi\n\
+             if [ \"$alias\" = nocrab ]; then\n\
+             \x20 echo \"sh: 1: $1: not found\" >&2\n\
+             \x20 exit 127\n\
+             fi\n\
+             if [ \"$alias\" = slow ]; then\n\
+             \x20 sleep 20 </dev/null >/dev/null 2>&1\n\
+             \x20 echo \"ssh: connect to host slow port 22: Connection timed out\" >&2\n\
              \x20 exit 255\n\
              fi\n\
              if [ \"$*\" != \"{remote} sessiond --stdio\" ]; then\n\
