@@ -618,6 +618,10 @@ fn a_finished_command_reaches_the_command_log_as_a_window_fills_it() {
     // What the plugin host does for a plugin that holds
     // `terminal.commands`.
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let t = tail(&td, &["shell.command_ended"]);
     let c = td.connect();
     let (sid, p) = session(&c, "work");
@@ -807,6 +811,10 @@ fn daemon_record_has_session_name_and_typed_by() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let c = td.connect();
     let (sid, p) = session(&c, "build-box");
     // Another account the owner shares the session with attaches too.
@@ -867,6 +875,10 @@ fn typing_while_a_command_runs_is_named_in_both_records() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let c = td.connect();
     let (sid, p) = session(&c, "build-box");
     let g = td.connect_guest(ClientKind::Test, Role::ReadWrite, &["build-box"]);
@@ -915,6 +927,10 @@ fn superseded_command_is_logged() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let c = td.connect();
     let (_, p) = session(&c, "work");
     // Closed by the next prompt.
@@ -960,6 +976,10 @@ fn daemon_pane_capture_delivers_frames() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let c = td.connect();
     let (_, p) = session(&c, "cap");
     let view = td.ports().panes_view.clone().expect("the daemon's panes");
@@ -1068,6 +1088,10 @@ fn an_ssh_intent_starts_a_connection_whose_fact_labels_its_commands() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let c = td.connect();
     let (_, first) = session(&c, "remote");
     assert!(matches!(
@@ -1401,6 +1425,10 @@ fn a_remote_shells_marks_are_entries_under_the_ssh_command_in_the_daemon() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     td.scripts().jobs_next_spawn();
     let c = td.connect();
     let (_, p) = session(&c, "work");
@@ -1458,6 +1486,10 @@ fn a_daemon_pane_without_the_secret_follows_every_mark_as_before() {
         .expect("the plugin host")
         .command_log();
     log.attach();
+    // As the plugin host does when it comes up: it takes the log over
+    // from the daemon, which held it for the host's start.
+    log.claim();
+    log.hold(false);
     let c = td.connect();
     let (_, p) = session(&c, "work");
     assert!(td.scripts().jobs_report(p).is_none(), "no secret");
