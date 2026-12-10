@@ -66,6 +66,8 @@ impl Waker for NoWake {
 struct Session {
     pane: Pane,
     marks: Vec<(PromptKind, Option<i32>)>,
+    /// Whether each of `marks` carried the pane's secret.
+    signed: Vec<bool>,
     integrated: bool,
 }
 
@@ -114,6 +116,7 @@ impl Session {
             integrated: launch.integrated,
             pane,
             marks: Vec::new(),
+            signed: Vec::new(),
         }
     }
 
@@ -121,10 +124,14 @@ impl Session {
         std::thread::sleep(wait);
         while let Some(e) = self.pane.try_event() {
             if let PaneEvent::Engine(Event::PromptMark {
-                kind, exit_code, ..
+                kind,
+                exit_code,
+                signed,
+                ..
             }) = e
             {
                 self.marks.push((kind, exit_code));
+                self.signed.push(signed);
             }
         }
     }
@@ -222,6 +229,16 @@ fn powershell_marks(program: &Path, tag: &str) {
             .any(|(k, c)| *k == PromptKind::CommandEnd && *c == Some(3)),
         "D;3 mark: {:?}",
         s.marks
+    );
+    // Broken, this shows PowerShell's marks without the pane's secret: the
+    // terminal could not tell them from those of a program it runs (a
+    // remote shell's own marks would end the local `ssh` command).
+    assert!(s.pane.lock().has_mark_key(), "the pane has its secret");
+    assert!(
+        s.signed.iter().all(|x| *x),
+        "{tag}: every mark is signed: {:?} {:?}",
+        s.marks,
+        s.signed
     );
     let sub = dir.join("osc7-target");
     std::fs::create_dir_all(&sub).unwrap();

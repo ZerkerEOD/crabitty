@@ -32,8 +32,9 @@ pub const INDEX_DIR: &str = "index";
 /// First bytes of a rows file.
 pub const MAGIC: &[u8; 8] = b"auditidx";
 /// Layout version of the rows and text files (2: the `via` text field,
-/// [`flag::VIA`], rows of slices).
-pub const VERSION: u32 = 2;
+/// [`flag::VIA`], rows of slices; 3: the `parent` text field,
+/// [`flag::NESTED`]).
+pub const VERSION: u32 = 3;
 /// The most chain bytes a reader that may not write reads into an index in
 /// memory (the newest segments; older ones are not searched there).
 pub const MAX_MEMORY_CHAIN: u64 = 64 << 20;
@@ -111,6 +112,9 @@ pub mod flag {
     /// say `command`, `cmd` is 0, `started` and `finished` are the slice's
     /// `from` and `to`. Never a search hit or a command of a timeline.
     pub const SLICE: u32 = 1 << 16;
+    /// A `nested` record names the command the row's command ran under:
+    /// the row's text has the `parent` field ([`super::PARENT_FIELD`]).
+    pub const NESTED: u32 = 1 << 17;
 }
 
 /// One row (96 bytes, little-endian; FORMAT.md section 10).
@@ -382,19 +386,74 @@ pub fn parse_via(field: &[u8]) -> Option<ViaParts> {
     Some((alias, target, group))
 }
 
+/// Where the `parent` field is in a row's text (after the `via` field):
+/// the count of the command the row's command ran under, [`VIA_SEP`], and
+/// that command's line as its own row has it ([`parent_text`]). Words of a
+/// search are not matched against it.
+pub const PARENT_FIELD: usize = 8;
+
+/// The `parent` field: `cmd`, then the parent's command line (cut to
+/// [`MAX_FIELD`]; empty when none was kept).
+pub fn parent_text(cmd: u64, command: &[u8]) -> Vec<u8> {
+    let mut out = cmd.to_string().into_bytes();
+    out.push(VIA_SEP);
+    let c = String::from_utf8_lossy(command);
+    out.extend_from_slice(record::clip(&c, MAX_FIELD).as_bytes());
+    out
+}
+
+/// A `parent` field read back: the count and the command line, if any.
+pub fn parse_parent(field: &[u8]) -> Option<(u64, Option<String>)> {
+    let mut parts = field.splitn(2, |&b| b == VIA_SEP);
+    let cmd = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
+    let command = parts
+        .next()
+        .filter(|c| !c.is_empty())
+        .map(|c| String::from_utf8_lossy(c).into_owned());
+    Some((cmd, command))
+}
+
+/// The part of a row's text that the words of a search are matched
+/// against: every field before [`PARENT_FIELD`].
+pub fn searchable(text: &[u8]) -> &[u8] {
+    match text
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == 0)
+        .nth(PARENT_FIELD - 1)
+    {
+        Some((i, _)) => &text[..i],
+        None => text,
+    }
+}
+
+/// Sets field `i` of a row's text, adding empty fields before it as
+/// needed.
+fn set_field(text: &mut Vec<u8>, i: usize, value: &[u8]) {
+    let mut fields: Vec<Vec<u8>> = text.split(|&b| b == 0).map(<[u8]>::to_vec).collect();
+    while fields.len() <= i {
+        fields.push(Vec::new());
+    }
+    fields[i] = value.to_vec();
+    *text = fields.join(&0u8);
+}
+
 /// Adds the `via` field to a row's text (once) and marks the row.
 fn add_via(row: &mut IRow, text: &mut Vec<u8>, via: &[u8]) {
     if row.has(flag::VIA) {
         return;
     }
-    // A text has its seven fields (six separators); the field goes after.
-    let seps = text.iter().filter(|&&b| b == 0).count();
-    for _ in seps..VIA_FIELD - 1 {
-        text.push(0);
-    }
-    text.push(0);
-    text.extend_from_slice(via);
+    set_field(text, VIA_FIELD, via);
     row.flags |= flag::VIA;
+}
+
+/// Adds the `parent` field to a row's text (once) and marks the row.
+fn add_parent(row: &mut IRow, text: &mut Vec<u8>, parent: &[u8]) {
+    if row.has(flag::NESTED) {
+        return;
+    }
+    set_field(text, PARENT_FIELD, parent);
+    row.flags |= flag::NESTED;
 }
 
 /// The text of a record: its searchable fields cut to their bounds, joined
@@ -575,6 +634,14 @@ enum Item {
         cmd: u64,
         from: u64,
         text: Vec<u8>,
+    },
+    /// A `nested` record: the command (by run, pane and count) and the
+    /// count of the command it ran under.
+    Nested {
+        run: u64,
+        pane: u64,
+        cmd: u64,
+        parent: u64,
     },
 }
 
@@ -1086,18 +1153,29 @@ impl ChainIndex {
             .write_all(t)
     }
 
-    /// Adds the `via` field to row `idx` (written before this batch): its
-    /// text again with the field, at the end of the text file.
-    fn label(&mut self, idx: u64, via: &[u8]) -> io::Result<()> {
+    /// Adds the field `i` (the `via` field with [`flag::VIA`], or the
+    /// `parent` field with [`flag::NESTED`]) to row `idx` (written before
+    /// this batch): its text again with the field, at the end of the text
+    /// file.
+    fn label(&mut self, idx: u64, (i, value): (usize, &[u8])) -> io::Result<()> {
         let mut row = self.row(idx)?;
-        if row.has(flag::VIA) {
+        let f = if i == PARENT_FIELD {
+            flag::NESTED
+        } else {
+            flag::VIA
+        };
+        if row.has(f) {
             return Ok(());
         }
         let mut t = self
             .texts(std::slice::from_ref(&row))?
             .pop()
             .unwrap_or_default();
-        add_via(&mut row, &mut t, via);
+        if f == flag::NESTED {
+            add_parent(&mut row, &mut t, value);
+        } else {
+            add_via(&mut row, &mut t, value);
+        }
         row.text_off = self.hdr.text;
         row.text_len = u32::try_from(t.len()).unwrap_or(u32::MAX);
         self.append_text(&t)?;
@@ -1105,21 +1183,27 @@ impl ChainIndex {
         self.put_row(idx, row)
     }
 
-    /// The `via` field of the open `begin` of `key` (written before this
-    /// batch), when a `remote` record labelled it.
-    fn open_via(&self, key: &(u64, u64, u64)) -> io::Result<Option<Vec<u8>>> {
+    /// Field `i` of the open `begin` of `key` (written before this batch),
+    /// when its flag `f` is set.
+    fn open_field(&self, key: &(u64, u64, u64), f: u32, i: usize) -> io::Result<Option<Vec<u8>>> {
         let Some(&idx) = self.open.get(key) else {
             return Ok(None);
         };
         let row = self.row(idx)?;
-        if !row.has(flag::VIA) {
+        if f != 0 && !row.has(f) {
             return Ok(None);
         }
         let t = self
             .texts(std::slice::from_ref(&row))?
             .pop()
             .unwrap_or_default();
-        Ok(Some(text_field(&t, VIA_FIELD).to_vec()))
+        Ok(Some(text_field(&t, i).to_vec()))
+    }
+
+    /// The `via` field of the open `begin` of `key` (written before this
+    /// batch), when a `remote` record labelled it.
+    fn open_via(&self, key: &(u64, u64, u64)) -> io::Result<Option<Vec<u8>>> {
+        self.open_field(key, flag::VIA, VIA_FIELD)
     }
 
     /// Reads the lines the chain gained since the last read: per segment,
@@ -1159,6 +1243,19 @@ impl ChainIndex {
                 let Ok(r) = record::parse_line(line) else {
                     return Ok(());
                 };
+                if r.kind == "nested" {
+                    if let Ok(x) = body2::Nested::decode(&r)
+                        && let Some(run) = run_number(&x.run)
+                    {
+                        items.push(Item::Nested {
+                            run,
+                            pane: x.pane,
+                            cmd: x.cmd,
+                            parent: x.parent_cmd,
+                        });
+                    }
+                    return Ok(());
+                }
                 if r.kind == "remote" {
                     if let Ok(x) = body2::Remote::decode(&r)
                         && let Some(run) = run_number(&x.run)
@@ -1194,8 +1291,10 @@ impl ChainIndex {
             // read's `remote` records, by (run, pane, count).
             let mut begins: HashMap<(u64, u64, u64), usize> = HashMap::new();
             let mut vias: HashMap<(u64, u64, u64), Vec<u8>> = HashMap::new();
-            // Rows of earlier reads to label.
-            let mut later: Vec<(u64, Vec<u8>)> = Vec::new();
+            // The `parent` fields of this read's `nested` records.
+            let mut parents: HashMap<(u64, u64, u64), Vec<u8>> = HashMap::new();
+            // Rows of earlier reads to label: (row, field, value).
+            let mut later: Vec<(u64, usize, Vec<u8>)> = Vec::new();
             for item in items {
                 match item {
                     Item::Row(mut row, mut text) => {
@@ -1212,6 +1311,13 @@ impl ChainIndex {
                             };
                             if let Some(v) = via {
                                 add_via(&mut row, &mut text, &v);
+                            }
+                            let parent = match parents.get(&key) {
+                                Some(v) => Some(v.clone()),
+                                None => self.open_field(&key, flag::NESTED, PARENT_FIELD)?,
+                            };
+                            if let Some(v) = parent {
+                                add_parent(&mut row, &mut text, &v);
                             }
                         }
                         if k == kind::BEGIN && row.has(flag::RUN) {
@@ -1231,9 +1337,32 @@ impl ChainIndex {
                         if let Some(&i) = begins.get(&key) {
                             add_via(&mut new_rows[i], &mut texts[i], &v);
                         } else if let Some(&idx) = self.open.get(&key) {
-                            later.push((idx, v.clone()));
+                            later.push((idx, VIA_FIELD, v.clone()));
                         }
                         vias.insert(key, v);
+                    }
+                    Item::Nested {
+                        run,
+                        pane,
+                        cmd,
+                        parent,
+                    } => {
+                        // The parent's command line, from its `begin` row
+                        // (of this read or an earlier one; empty when the
+                        // index no longer follows it).
+                        let pkey = (run, pane, parent);
+                        let line = match begins.get(&pkey) {
+                            Some(&i) => Some(text_field(&texts[i], 0).to_vec()),
+                            None => self.open_field(&pkey, 0, 0)?,
+                        };
+                        let v = parent_text(parent, &line.unwrap_or_default());
+                        let key = (run, pane, cmd);
+                        if let Some(&i) = begins.get(&key) {
+                            add_parent(&mut new_rows[i], &mut texts[i], &v);
+                        } else if let Some(&idx) = self.open.get(&key) {
+                            later.push((idx, PARENT_FIELD, v.clone()));
+                        }
+                        parents.insert(key, v);
                     }
                     Item::Via {
                         run,
@@ -1260,7 +1389,7 @@ impl ChainIndex {
                             if let Some(k) =
                                 old.iter().rposition(|r| is_slice_of(r, run, pane, from))
                             {
-                                later.push((lo + k as u64, v));
+                                later.push((lo + k as u64, VIA_FIELD, v));
                             }
                         }
                     }
@@ -1280,8 +1409,8 @@ impl ChainIndex {
             for (k, row) in new_rows.iter().enumerate() {
                 self.tail_push(base_rows + k as u64, *row);
             }
-            for (idx, v) in later {
-                self.label(idx, &v)?;
+            for (idx, i, v) in later {
+                self.label(idx, (i, &v))?;
             }
             for (k, row) in new_rows.iter().enumerate() {
                 let idx = base_rows + k as u64;
@@ -1440,6 +1569,19 @@ impl ChainIndex {
             .pop()
             .unwrap_or_default();
         Ok(parse_via(text_field(&t, VIA_FIELD)))
+    }
+
+    /// The `parent` field of a row with [`flag::NESTED`]: the count of the
+    /// command it ran under and that command's line.
+    pub fn parent(&self, r: &IRow) -> io::Result<Option<(u64, Option<String>)>> {
+        if !r.has(flag::NESTED) {
+            return Ok(None);
+        }
+        let t = self
+            .texts(std::slice::from_ref(r))?
+            .pop()
+            .unwrap_or_default();
+        Ok(parse_parent(text_field(&t, PARENT_FIELD)))
     }
 
     /// The first row at or after position `(seg, line)` (rows are in

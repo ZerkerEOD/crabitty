@@ -68,6 +68,8 @@ pub mod can {
     pub const DETAILS_VIA: &str = "details-via";
     /// Op 13 `TimelineVia`.
     pub const TIMELINE_VIA: &str = "timeline-via";
+    /// Ops 11 to 13 with [`super::op::PARENTS`].
+    pub const PARENTS: &str = "parents";
 }
 
 /// Ops.
@@ -100,6 +102,9 @@ pub mod op {
     pub const DETAILS_VIA: u8 = 12;
     /// `TimelineVia`: `Timeline` whose rows say their connection.
     pub const TIMELINE_VIA: u8 = 13;
+    /// Ops 11 to 13 with this bit (the request and its answer): each row,
+    /// and a details answer, also says the command it ran inside.
+    pub const PARENTS: u8 = 0x40;
     /// An answer has the request's op with this bit.
     pub const ANSWER: u8 = 0x80;
     /// An error answer.
@@ -252,11 +257,16 @@ pub enum Request {
         /// Rows after.
         after: u32,
     },
+    /// `SearchIn`, `DetailsVia` or `TimelineVia` whose answer also says
+    /// the command each row ran inside ([`op::PARENTS`]; only towards a
+    /// session daemon that says [`can::PARENTS`]).
+    Parents(Box<Request>),
 }
 
 impl Request {
     fn op(&self) -> u8 {
         match self {
+            Self::Parents(inner) => inner.op() | op::PARENTS,
             Self::Hello(_) => op::HELLO,
             Self::Search { .. } => op::SEARCH,
             Self::Timeline { .. } => op::TIMELINE,
@@ -290,6 +300,9 @@ pub struct WireDetails {
     /// opened its connection with ssh (only in a `DetailsVia` answer; the
     /// reader rebuilds it with [`query::RemoteFact::from_line`]).
     pub remote: Option<String>,
+    /// The command the record's command ran inside (a local read, or a
+    /// [`Reply::Parents`] answer).
+    pub parent: Option<query::RowParent>,
 }
 
 /// A panes answer.
@@ -330,13 +343,26 @@ pub enum Reply {
     DetailsVia(Box<WireDetails>),
     /// To `TimelineVia`: a timeline whose rows carry their connection.
     TimelineVia(Timeline),
+    /// To [`Request::Parents`]: the answer (`HitsVia`, `DetailsVia` or
+    /// `TimelineVia`) whose rows, and details, also carry their parent.
+    Parents(Box<Reply>),
     /// An error.
     Error(Code, String),
 }
 
 impl Reply {
+    /// The answer inside [`Reply::Parents`], or this one.
+    #[must_use]
+    pub fn unwrapped(self) -> Self {
+        match self {
+            Self::Parents(inner) => *inner,
+            other => other,
+        }
+    }
+
     fn op(&self) -> u8 {
         match self {
+            Self::Parents(inner) => inner.op() | op::PARENTS,
             Self::Hello(_) => op::HELLO | op::ANSWER,
             Self::Hits(_) => op::SEARCH | op::ANSWER,
             Self::Timeline(_) => op::TIMELINE | op::ANSWER,
@@ -649,6 +675,8 @@ impl Value for Row {
             excerpt: os_max(r, MAX_EXCERPT_BYTES)?,
             // Op 2 and 3 rows carry no connection (11 and 13 add it).
             via: None,
+            // No row on the wire carries the command it ran under.
+            parent: None,
         })
     }
 }
@@ -667,6 +695,47 @@ fn encode_row_via(row: &Row, w: &mut Vec<u8>) {
             v.group.encode(w);
         }
     }
+}
+
+/// The parent of [`op::PARENTS`] answers: option of its count (u64, at
+/// least 1) and its command line (string?, at most 256 bytes).
+fn encode_parent(p: Option<&query::RowParent>, w: &mut Vec<u8>) {
+    match p {
+        None => w.bool(false),
+        Some(p) => {
+            w.bool(true);
+            p.cmd.encode(w);
+            p.command
+                .as_deref()
+                .map(|c| crate::record::clip(c, index::MAX_FIELD))
+                .encode(w);
+        }
+    }
+}
+
+fn decode_parent(r: &mut Reader<'_>) -> Result<Option<query::RowParent>, ValueError> {
+    if !r.option_tag()? {
+        return Ok(None);
+    }
+    let cmd = r.u64()?;
+    if cmd == 0 {
+        return Err(bad("parent count 0"));
+    }
+    Ok(Some(query::RowParent {
+        cmd,
+        command: os_max(r, index::MAX_FIELD)?,
+    }))
+}
+
+fn encode_row_parents(row: &Row, w: &mut Vec<u8>) {
+    encode_row_via(row, w);
+    encode_parent(row.parent.as_ref(), w);
+}
+
+fn decode_row_parents(r: &mut Reader<'_>) -> Result<Row, ValueError> {
+    let mut row = decode_row_via(r)?;
+    row.parent = decode_parent(r)?;
+    Ok(row)
 }
 
 fn decode_row_via(r: &mut Reader<'_>) -> Result<Row, ValueError> {
@@ -703,31 +772,43 @@ fn rows_decode(r: &mut Reader<'_>) -> Result<Vec<Row>, ValueError> {
     rows_decode_with(r, Row::decode)
 }
 
-fn rows_encode_via(rows: &[Row], w: &mut Vec<u8>) {
+fn rows_encode_via(rows: &[Row], w: &mut Vec<u8>, parents: bool) {
     w.len(rows.len());
     for row in rows {
-        encode_row_via(row, w);
+        if parents {
+            encode_row_parents(row, w);
+        } else {
+            encode_row_via(row, w);
+        }
     }
 }
 
-fn encode_hits_via(h: &Hits, w: &mut Vec<u8>) {
-    rows_encode_via(&h.rows, w);
+fn row_decoder(parents: bool) -> fn(&mut Reader<'_>) -> Result<Row, ValueError> {
+    if parents {
+        decode_row_parents
+    } else {
+        decode_row_via
+    }
+}
+
+fn encode_hits_via(h: &Hits, w: &mut Vec<u8>, parents: bool) {
+    rows_encode_via(&h.rows, w, parents);
     h.next.encode(w);
     w.bool(h.done);
     h.note.encode(w);
 }
 
-fn decode_hits_via(r: &mut Reader<'_>) -> Result<Hits, ValueError> {
+fn decode_hits_via(r: &mut Reader<'_>, parents: bool) -> Result<Hits, ValueError> {
     Ok(Hits {
-        rows: rows_decode_with(r, decode_row_via)?,
+        rows: rows_decode_with(r, row_decoder(parents))?,
         next: os_max(r, query::MAX_CURSOR)?,
         done: r.bool()?,
         note: os_max(r, MAX_SENTENCE)?,
     })
 }
 
-fn encode_timeline_via(t: &Timeline, w: &mut Vec<u8>) {
-    rows_encode_via(&t.rows, w);
+fn encode_timeline_via(t: &Timeline, w: &mut Vec<u8>, parents: bool) {
+    rows_encode_via(&t.rows, w, parents);
     t.prev.encode(w);
     t.next.encode(w);
 }
@@ -750,19 +831,25 @@ fn timeline_ids(r: &mut Reader<'_>, rows: Vec<Row>) -> Result<Timeline, ValueErr
     })
 }
 
-fn decode_timeline_via(r: &mut Reader<'_>) -> Result<Timeline, ValueError> {
-    let rows = rows_decode_with(r, decode_row_via)?;
+fn decode_timeline_via(r: &mut Reader<'_>, parents: bool) -> Result<Timeline, ValueError> {
+    let rows = rows_decode_with(r, row_decoder(parents))?;
     timeline_ids(r, rows)
 }
 
-fn encode_details_via(d: &WireDetails, w: &mut Vec<u8>) {
+fn encode_details_via(d: &WireDetails, w: &mut Vec<u8>, parents: bool) {
     d.encode(w);
     d.remote.encode(w);
+    if parents {
+        encode_parent(d.parent.as_ref(), w);
+    }
 }
 
-fn decode_details_via(r: &mut Reader<'_>) -> Result<WireDetails, ValueError> {
+fn decode_details_via(r: &mut Reader<'_>, parents: bool) -> Result<WireDetails, ValueError> {
     let mut d = WireDetails::decode(r)?;
     d.remote = os_max(r, crate::record::MAX_LINE)?;
+    if parents {
+        d.parent = decode_parent(r)?;
+    }
     Ok(d)
 }
 
@@ -846,6 +933,7 @@ impl Value for WireDetails {
             lines,
             state,
             remote: None,
+            parent: None,
         })
     }
 }
@@ -1107,7 +1195,13 @@ fn header(w: &mut Vec<u8>, id: u32, op: u8) {
 pub fn encode_request(id: u32, req: &Request) -> Vec<u8> {
     let mut w = Vec::new();
     header(&mut w, id, req.op());
+    // The bit is in the op; the body is the inner request's.
+    let req = match req {
+        Request::Parents(inner) => inner.as_ref(),
+        other => other,
+    };
     match req {
+        Request::Parents(_) => {}
         Request::Hello(v) => w.bytes(v),
         Request::Search {
             filter,
@@ -1207,6 +1301,13 @@ pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
     let Ok((id, o)) = head else {
         return Err(RequestError::Malformed(None));
     };
+    // Ops 11 to 13 may carry the bit that asks for parents; no other op.
+    let parents = o & op::PARENTS != 0
+        && matches!(
+            o & !op::PARENTS,
+            op::SEARCH_IN | op::DETAILS_VIA | op::TIMELINE_VIA
+        );
+    let o = if parents { o & !op::PARENTS } else { o };
     let body = (|| -> Result<Option<Request>, ValueError> {
         Ok(Some(match o {
             op::HELLO => {
@@ -1291,7 +1392,14 @@ pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
         }))
     })();
     match body {
-        Ok(Some(req)) if r.finish().is_ok() => Ok((id, req)),
+        Ok(Some(req)) if r.finish().is_ok() => Ok((
+            id,
+            if parents {
+                Request::Parents(Box::new(req))
+            } else {
+                req
+            },
+        )),
         Ok(None) => Err(RequestError::Unsupported(id)),
         _ => Err(RequestError::Malformed(Some(id))),
     }
@@ -1301,7 +1409,12 @@ pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
 pub fn encode_reply(id: u32, reply: &Reply) -> Vec<u8> {
     let mut w = Vec::new();
     header(&mut w, id, reply.op());
+    let (reply, parents) = match reply {
+        Reply::Parents(inner) => (inner.as_ref(), true),
+        other => (other, false),
+    };
     match reply {
+        Reply::Parents(_) => {}
         Reply::Hello(h) => h.encode(&mut w),
         Reply::Hits(h) => h.encode(&mut w),
         Reply::Timeline(t) => t.encode(&mut w),
@@ -1312,9 +1425,9 @@ pub fn encode_reply(id: u32, reply: &Reply) -> Vec<u8> {
         Reply::Cancelled => {}
         Reply::Records(p) => p.encode(&mut w),
         Reply::Export(p) => p.encode(&mut w),
-        Reply::HitsVia(h) => encode_hits_via(h, &mut w),
-        Reply::DetailsVia(d) => encode_details_via(d, &mut w),
-        Reply::TimelineVia(t) => encode_timeline_via(t, &mut w),
+        Reply::HitsVia(h) => encode_hits_via(h, &mut w, parents),
+        Reply::DetailsVia(d) => encode_details_via(d, &mut w, parents),
+        Reply::TimelineVia(t) => encode_timeline_via(t, &mut w, parents),
         Reply::Error(c, s) => {
             w.byte(*c as u8);
             w.string(&crate::record::clip(s, MAX_SENTENCE));
@@ -1334,7 +1447,16 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
         return Err(bad("not an audit message"));
     }
     let id = r.u32()?;
-    let reply = match r.byte()? {
+    let o = r.byte()?;
+    // The parents bit, on the answers of ops 11 to 13 only.
+    let parents = o != op::ERROR
+        && o & op::PARENTS != 0
+        && matches!(
+            o & !(op::PARENTS | op::ANSWER),
+            op::SEARCH_IN | op::DETAILS_VIA | op::TIMELINE_VIA
+        );
+    let o = if parents { o & !op::PARENTS } else { o };
+    let reply = match o {
         o if o == op::HELLO | op::ANSWER => Reply::Hello(HelloInfo::decode(&mut r)?),
         o if o == op::SEARCH | op::ANSWER => Reply::Hits(Hits::decode(&mut r)?),
         o if o == op::TIMELINE | op::ANSWER => Reply::Timeline(Timeline::decode(&mut r)?),
@@ -1349,11 +1471,13 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
         o if o == op::EXPORT | op::ANSWER => {
             Reply::Export(crate::export::ExportPart::decode(&mut r)?)
         }
-        o if o == op::SEARCH_IN | op::ANSWER => Reply::HitsVia(decode_hits_via(&mut r)?),
+        o if o == op::SEARCH_IN | op::ANSWER => Reply::HitsVia(decode_hits_via(&mut r, parents)?),
         o if o == op::DETAILS_VIA | op::ANSWER => {
-            Reply::DetailsVia(Box::new(decode_details_via(&mut r)?))
+            Reply::DetailsVia(Box::new(decode_details_via(&mut r, parents)?))
         }
-        o if o == op::TIMELINE_VIA | op::ANSWER => Reply::TimelineVia(decode_timeline_via(&mut r)?),
+        o if o == op::TIMELINE_VIA | op::ANSWER => {
+            Reply::TimelineVia(decode_timeline_via(&mut r, parents)?)
+        }
         op::ERROR => {
             let c = Code::from_u8(r.byte()?).ok_or(bad("unknown error code"))?;
             Reply::Error(c, s_max(&mut r, MAX_SENTENCE)?)
@@ -1361,14 +1485,31 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
         _ => return Err(bad("unknown answer")),
     };
     r.finish()?;
-    Ok((id, reply))
+    Ok((
+        id,
+        if parents {
+            Reply::Parents(Box::new(reply))
+        } else {
+            reply
+        },
+    ))
+}
+
+/// `r` as the answer to a request that asked for parents, when it did.
+fn with_parents(r: Reply, parents: bool) -> Reply {
+    if parents {
+        Reply::Parents(Box::new(r))
+    } else {
+        r
+    }
 }
 
 /// The encoded size of a row (what a page of rows costs), with its
-/// connection as ops 11 and 13 carry it, so a page fits either answer.
+/// connection and its parent as ops 11 and 13 carry them, so a page fits
+/// every answer.
 pub fn row_size(r: &Row) -> usize {
     let mut w = Vec::new();
-    encode_row_via(r, &mut w);
+    encode_row_parents(r, &mut w);
     w.len()
 }
 
@@ -1430,8 +1571,11 @@ struct Chan {
 struct Job {
     chan: u64,
     id: u32,
-    /// The request's op (its answer's form follows it).
+    /// The request's op (its answer's form follows it), without the
+    /// parents bit.
     op: u8,
+    /// The request asked for parents ([`op::PARENTS`]).
+    parents: bool,
     cancelled: bool,
 }
 
@@ -1666,8 +1810,21 @@ impl Server {
                     return;
                 }
                 c.open.insert(id);
+                let (req, parents) = match req {
+                    Request::Parents(inner) => (*inner, true),
+                    other => (other, false),
+                };
                 let req_op = req.op();
                 let ask = match req {
+                    // Never decoded inside another (`decode_request`).
+                    Request::Parents(_) => {
+                        self.reply(
+                            chan,
+                            Some(id),
+                            &Reply::Error(Code::Unsupported, "Not an answerable request.".into()),
+                        );
+                        return;
+                    }
                     Request::Hello(_) => {
                         let i = io.info();
                         let h = HelloInfo {
@@ -1690,6 +1847,7 @@ impl Server {
                                 can::SEARCH_IN,
                                 can::DETAILS_VIA,
                                 can::TIMELINE_VIA,
+                                can::PARENTS,
                             ]
                             .iter()
                             .map(|s| (*s).to_owned())
@@ -1772,6 +1930,7 @@ impl Server {
                         chan,
                         id,
                         op: req_op,
+                        parents,
                         cancelled: false,
                     },
                 );
@@ -1797,13 +1956,14 @@ impl Server {
             // The engine stopped the page at [`ROWS_BUDGET`]; an answer
             // still too large is refused whole by `reply` (never cut: its
             // cursor would skip what was cut).
-            Answer::Hits(h) if j.op == op::SEARCH_IN => Reply::HitsVia(h),
+            Answer::Hits(h) if j.op == op::SEARCH_IN => with_parents(Reply::HitsVia(h), j.parents),
             Answer::Hits(h) => Reply::Hits(h),
             Answer::Timeline(mut tl) => {
                 let via = j.op == op::TIMELINE_VIA;
+                let parents = j.parents;
                 let wrap = |t: Timeline| {
                     if via {
-                        Reply::TimelineVia(t)
+                        with_parents(Reply::TimelineVia(t), parents)
                     } else {
                         Reply::Timeline(t)
                     }
@@ -1824,19 +1984,24 @@ impl Server {
                     lines: d.proof.lines,
                     state: d.proof.state,
                     remote: None,
+                    parent: None,
                 };
                 if j.op == op::DETAILS_VIA {
+                    let w = WireDetails {
+                        parent: d.row.parent.clone().filter(|_| j.parents),
+                        ..w
+                    };
                     let with = WireDetails {
                         remote: d.remote.map(|f| f.line),
                         ..w.clone()
                     };
-                    let r = Reply::DetailsVia(Box::new(with));
+                    let r = with_parents(Reply::DetailsVia(Box::new(with)), j.parents);
                     // The proof first: without the connection's line when
                     // both do not fit one answer.
                     if encode_reply(j.id, &r).len() <= MAX_ANSWER {
                         r
                     } else {
-                        Reply::DetailsVia(Box::new(w))
+                        with_parents(Reply::DetailsVia(Box::new(w)), j.parents)
                     }
                 } else {
                     Reply::Details(Box::new(w))

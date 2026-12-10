@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crabitty_plugin_audit_log::clock::ManualClock;
 use crabitty_plugin_audit_log::directory::{self, Directory, header_word};
 use crabitty_plugin_audit_log::proto::{self, HelloInfo, Reply, Request};
-use crabitty_plugin_audit_log::query::{Filter, Hits, Row, RowKind, RowVia};
+use crabitty_plugin_audit_log::query::{Filter, Hits, Row, RowKind, RowParent, RowVia};
 use crabitty_plugin_audit_log::remote::{
     self, DIAL_CONCURRENCY, MAX_OPEN_HOSTS, NOTE_FILTERED_HERE, PER_SOURCE_CACHE, QueryApi, Reach,
     SearchPage,
@@ -176,6 +176,9 @@ fn answer_searches(
         let reply = match req {
             Request::Search { .. } => Reply::Hits(hits),
             Request::SearchIn { .. } => Reply::HitsVia(hits),
+            Request::Parents(inner) if matches!(*inner, Request::SearchIn { .. }) => {
+                Reply::Parents(Box::new(Reply::HitsVia(hits)))
+            }
             _ => continue,
         };
         api.on_channel(
@@ -208,6 +211,7 @@ fn row(id: &str, at: u64, command: &str, host: Option<&str>, via: Option<&str>) 
         out: None,
         text: None,
         excerpt: None,
+        parent: None,
         via: via.map(|a| RowVia {
             alias: a.into(),
             target: None,
@@ -409,6 +413,80 @@ fn a_failure_is_remembered_for_two_minutes_unless_tried_again() {
     clock.advance(remote::FAILURE_MEMORY_MS);
     api.search_scope(&mut w, &scope, &Filter::default(), None, 10);
     assert_eq!(w.quiet.len(), 3);
+}
+
+#[test]
+fn parents_are_asked_only_of_a_daemon_that_says_it_and_kept_only_from_it() {
+    // Broken, an older daemon (one that does not say `parents`) gets a
+    // request with the parents bit it cannot read, a daemon that says it
+    // is not asked, the parent of a row read from the daemon is lost, or
+    // a host is asked for parents.
+    let scope = Scope {
+        local: vec![LocalSource::Service],
+        hosts_filter: vec!["web1".into()],
+        ..Scope::default()
+    };
+    let f = Filter::text("uname");
+    let mut entry = row("local|log2|0|1", 10, "uname", Some("web1"), None);
+    entry.parent = Some(RowParent {
+        cmd: 1,
+        command: Some("ssh web1".into()),
+    });
+    for (can, asked) in [
+        (&[proto::can::SEARCH_IN][..], false),
+        (&[proto::can::SEARCH_IN, proto::can::PARENTS][..], true),
+    ] {
+        let (mut api, mut w, _clock, _dir) = api(&format!("scope-parents-{asked}"));
+        api.set_rest_ms(0);
+        api.search_scope(&mut w, &scope, &f, None, 10);
+        let svc = *w.chans.keys().next().unwrap();
+        greet(&mut api, &mut w, svc, "here", can);
+        let reqs = w.requests(svc);
+        match reqs.last() {
+            Some((_, Request::SearchIn { .. })) => assert!(!asked, "{reqs:?}"),
+            Some((_, Request::Parents(inner))) => {
+                assert!(asked, "{reqs:?}");
+                assert!(matches!(**inner, Request::SearchIn { .. }), "{reqs:?}");
+            }
+            other => panic!("not op 11: {other:?}"),
+        }
+        let mut answered = BTreeSet::new();
+        answer_searches(
+            &mut api,
+            &mut w,
+            svc,
+            &mut answered,
+            std::slice::from_ref(&entry),
+        );
+        let page = api.search_scope(&mut w, &scope, &f, None, 10);
+        assert_eq!(page.rows.len(), 1, "{page:?}");
+        // Op 11 without the bit carries no parent; with it, the parent.
+        let want = if asked { entry.parent.clone() } else { None };
+        assert_eq!(page.rows[0].1.parent, want);
+    }
+    // A host that says `parents` is still asked op 2.
+    let (mut api, mut w, _clock, _dir) = api("scope-parents-host");
+    api.add_host(&mut w, "web1").unwrap();
+    let c = w.chan_of("web1").unwrap();
+    greet(
+        &mut api,
+        &mut w,
+        c,
+        "web1",
+        &[proto::can::SEARCH_IN, proto::can::PARENTS],
+    );
+    api.search(&mut w, &["host:web1".to_owned()], &f, None, 10);
+    let reqs = w.requests(c);
+    assert!(
+        reqs.iter()
+            .all(|(_, r)| !matches!(r, Request::Parents(_) | Request::SearchIn { .. })),
+        "{reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|(_, r)| matches!(r, Request::Search { .. })),
+        "{reqs:?}"
+    );
 }
 
 #[test]

@@ -66,12 +66,14 @@ answer came.
 | 11 | `SearchIn`: filter (3.1) followed by its names (list ≤ 64 of strings ≤ 255), connection alias (string? ≤ 255) and group (string? ≤ 64) (3.9), cursor (string? ≤ 512), limit (u32, 1 to 500) | as `Search`, each row followed by its connection (3.9) |
 | 12 | `DetailsVia`: row id (string ≤ 128) | as `Details`, followed by the line of the command's `remote` record (string? ≤ 65 536) |
 | 13 | `TimelineVia`: as `Timeline` | as `Timeline`, each row followed by its connection (3.9) |
+| 75, 76, 77 | ops 11, 12 and 13 with the bit `0x40`: the same request | the same answer, each row's connection followed by its parent, and a `DetailsVia` answer's `remote` line followed by the record's parent (3.10); the answer's op carries the bit too |
 
 `Hello`'s "what it can do" names the requests the server knows besides `Hello` and `Cancel`:
 `search`, `timeline`, `details`, `output`, `panes`, `verify`, and `records`, `export`,
-`search-in`, `details-via` and `timeline-via` from the version of the plugin that added each. A
-reader sends ops 11 to 13 only to a server that names them, and only to the session service of
-its own machine (section 3.9). A server that does not know a request answers `unsupported` (section 4)
+`search-in`, `details-via`, `timeline-via` and `parents` from the version of the plugin that
+added each. A reader sends ops 11 to 13 only to a server that names them, and only to the session
+service of its own machine (section 3.9), and sets the bit `0x40` on them only when the server
+also names `parents` (section 3.10). A server that does not know a request answers `unsupported` (section 4)
 and keeps the channel open, so a reader can ask an older server and say what it cannot do.
 
 A search page is newest first; `next` continues below its last row, and the same cursor gives
@@ -172,6 +174,18 @@ only from its own machine's session service; from any other server it drops it. 
 answer adds the line of the `remote` record (FORMAT.md) of the command; the reader uses it only
 when it parses as such a record of the same run, pane and command, and leaves it out of the
 proof. A server whose `DetailsVia` answer would not fit 48 KiB leaves that line out.
+
+### 3.10 Parents (ops 11 to 13 with the bit `0x40`)
+
+A command can have run inside another command of its pane (FORMAT.md, the `nested` record: the
+shell of a host reached with a typed `ssh`, for instance). Its parent is an option of: the parent's
+command count in the pane (u64, at least 1) and its command line as its own row has it (string? ≤
+256). In an answer to a request with the bit, every row's connection (3.9) is followed by its
+parent, and a `DetailsVia` answer's `remote` line by the record's parent. The answer's op is the
+request's with the bit, so an answer without it is read as before. A reader sets the bit only on a
+request to a server that names `parents` in `Hello`; an older server is asked ops 11 to 13 as
+before and its rows have no parent. Like the connection, a reader keeps the parent only from its
+own machine's session service, and cleans its command line as every other text of a row.
 
 ## 4. Errors and limits
 

@@ -15,12 +15,24 @@
 #   OSC 6133 ; jobs ; token ; entries   the job table (precmd;
 #                      docs/specs/background-tasks.md section 7)
 #
+# With the pane's secret, every OSC 133 mark carries the option
+# `k=<secret>` after its letter (after D's status), so the terminal tells
+# this shell's marks from those of programs it runs. Programs that do not
+# know the option ignore it.
+#
 # Nothing here evaluates data, writes files or uses the network.
 
 # The job-report secret moves into an unexported shell variable and leaves
 # the environment before any startup file runs.
 typeset -g __@NAME@_jobs_token="${@PREFIX@_JOBS_TOKEN-}"
 builtin unset @PREFIX@_JOBS_TOKEN
+
+# The option that signs a mark: `;k=<secret>`, or empty without a secret
+# of the right shape (32 lower-case hex digits).
+typeset -g __@NAME@_mk=
+if [[ ${#__@NAME@_jobs_token} -eq 32 && "$__@NAME@_jobs_token" != *[^0-9a-f]* ]]; then
+    __@NAME@_mk=";k=$__@NAME@_jobs_token"
+fi
 
 if [[ -n "${@PREFIX@_ZSH_ZDOTDIR+set}" ]]; then
     ZDOTDIR="${@PREFIX@_ZSH_ZDOTDIR}"
@@ -116,19 +128,20 @@ if [[ -o interactive && -z "${__@NAME@_installed-}" ]]; then
     __@NAME@_precmd() {
         builtin emulate -L zsh
         if (( __@NAME@_state == 2 )); then
-            builtin printf '\e]133;D;%s\a' "$__@NAME@_status"
+            builtin printf '\e]133;D;%s%s\a' "$__@NAME@_status" "$__@NAME@_mk"
         fi
         __@NAME@_state=1
         __@NAME@_osc7
         __@NAME@_jobs
-        if [[ "$PS1" != *$'\e]133;A'* ]]; then
-            PS1=$'%{\e]133;A\a%}'"$PS1"$'%{\e]133;B\a%}'
+        # Signed marks: a theme's own unsigned ones do not stand for them.
+        if [[ "$PS1" != *$'\e]133;A'"$__@NAME@_mk"* ]]; then
+            PS1=$'%{\e]133;A'"$__@NAME@_mk"$'\a%}'"$PS1"$'%{\e]133;B'"$__@NAME@_mk"$'\a%}'
         fi
     }
 
     __@NAME@_preexec() {
         __@NAME@_state=2
-        builtin printf '\e]133;C\a'
+        builtin printf '\e]133;C%s\a' "$__@NAME@_mk"
     }
 
     builtin autoload -Uz add-zsh-hook

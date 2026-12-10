@@ -354,6 +354,7 @@ fn sample_row() -> Row {
         }),
         text: None,
         excerpt: None,
+        parent: None,
         via: Some(RowVia {
             alias: "prox1".into(),
             target: None,
@@ -378,8 +379,27 @@ fn the_json_lines_keep_their_golden_form_and_their_schema() {
             r#""window":null,"tab":null,"elevated":null,"elevated_by":null,"#,
             r#""output":{"state":"stored","bytes":10,"stored":10,"cut":null,"lost":null},"#,
             r#""excerpt":null,"text":null,"via":{"alias":"prox1","target":null,"group":"lab"},"#,
-            r#""untrusted":["command","cwd","host","user","session","window","tab","excerpt","text"]}"#
+            r#""inside":null,"#,
+            r#""untrusted":["command","cwd","host","user","session","window","tab","excerpt","text","inside"]}"#
         )
+    );
+    valid(&line);
+    // An entry under another command says which one: its count and its
+    // line, cleaned.
+    let mut entry = sample_row();
+    entry.parent = Some(crabitty_plugin_audit_log::query::RowParent {
+        cmd: 3,
+        command: Some("ssh -J bastion \u{1b}[31mbox".to_owned()),
+    });
+    let line = print::json_row(
+        "service",
+        "Sessions on this computer",
+        Some("s3.17"),
+        &entry,
+    );
+    assert!(
+        line.contains(r#""inside":{"cmd":3,"command":"ssh -J bastion [31mbox"},"#),
+        "{line}"
     );
     valid(&line);
     valid(&print::json_source(

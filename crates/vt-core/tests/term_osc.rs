@@ -913,6 +913,7 @@ fn osc133_marks_on_cursor_row_of_primary() {
                     kind,
                     row: g.active_row_id(row),
                     exit_code: code,
+                    signed: false,
                 }
             );
         }

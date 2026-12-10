@@ -15,6 +15,11 @@
 #   OSC 6133 ; jobs ; token ; entries   the job table (PROMPT_COMMAND;
 #                      docs/specs/background-tasks.md section 7)
 #
+# With the pane's secret, every OSC 133 mark carries the option
+# `k=<secret>` after its letter (after D's status), so the terminal tells
+# this shell's marks from those of programs it runs. Programs that do not
+# know the option ignore it.
+#
 # Nothing here evaluates data, writes files or uses the network. Every
 # expansion is quoted.
 
@@ -25,6 +30,14 @@
 # this shell (the user's startup files included) inherits it.
 __@NAME@_jobs_token="${@PREFIX@_JOBS_TOKEN-}"
 builtin unset @PREFIX@_JOBS_TOKEN
+
+# The option that signs a mark: `;k=<secret>`, or empty without a secret
+# of the right shape (32 lower-case hex digits). The prompts below refer
+# to it by name, so even an exported PS1 never holds the secret.
+__@NAME@_mk=
+if [[ ${#__@NAME@_jobs_token} -eq 32 && "$__@NAME@_jobs_token" != *[!0-9a-f]* ]]; then
+    __@NAME@_mk=";k=$__@NAME@_jobs_token"
+fi
 
 # ---------------------------------------------------------------- startup files
 
@@ -145,7 +158,7 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
         builtin local status=$?
         __@NAME@_waiting=
         if [[ -n "$__@NAME@_prompted" ]]; then
-            builtin printf '\e]133;D;%s\a' "$status"
+            builtin printf '\e]133;D;%s%s\a' "$status" "$__@NAME@_mk"
         fi
         __@NAME@_prompted=1
         __@NAME@_osc7
@@ -155,14 +168,28 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
 
     # Last in PROMPT_COMMAND: the prompt may have been rebuilt by then
     # (prompt themes set PS1 from PROMPT_COMMAND), so the marks are added
-    # again whenever they are missing.
+    # again whenever they are missing. Signed marks name the option
+    # variable, which the prompt expands when it is shown; a theme's own
+    # unsigned marks do not stand for them.
     __@NAME@_prompt() {
         builtin local status=$?
-        if [[ "$PS1" != *'\e]133;A\a'* ]]; then
-            PS1='\[\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
-        fi
-        if [[ -n "$__@NAME@_ps0" && "${PS0-}" != *'\e]133;C\a'* ]]; then
-            PS0="${PS0-}"'\e]133;C\a'
+        # The option variable is named, not expanded, here (the prompt
+        # expands it when shown).
+        # shellcheck disable=SC2016
+        if [[ -n "$__@NAME@_mk" ]]; then
+            if [[ "$PS1" != *'\e]133;A${__@NAME@_mk}\a'* ]]; then
+                PS1='\[\e]133;A${__@NAME@_mk}\a\]'"$PS1"'\[\e]133;B${__@NAME@_mk}\a\]'
+            fi
+            if [[ -n "$__@NAME@_ps0" && "${PS0-}" != *'\e]133;C${__@NAME@_mk}\a'* ]]; then
+                PS0="${PS0-}"'\e]133;C${__@NAME@_mk}\a'
+            fi
+        else
+            if [[ "$PS1" != *'\e]133;A\a'* ]]; then
+                PS1='\[\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
+            fi
+            if [[ -n "$__@NAME@_ps0" && "${PS0-}" != *'\e]133;C\a'* ]]; then
+                PS0="${PS0-}"'\e]133;C\a'
+            fi
         fi
         __@NAME@_waiting=1
         return "$status"
@@ -180,7 +207,7 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
             __@NAME@_precmd* | __@NAME@_prompt*) return 0 ;;
         esac
         __@NAME@_waiting=
-        builtin printf '\e]133;C\a'
+        builtin printf '\e]133;C%s\a' "$__@NAME@_mk"
     }
     # A DEBUG trap set already is seen by `trap -p` (in a command
     # substitution bash prints the shell's own traps), and bash-preexec's

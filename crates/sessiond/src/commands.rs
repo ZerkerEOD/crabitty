@@ -654,6 +654,7 @@ pub fn fuzz_command_marks(data: &[u8]) {
                     kind,
                     row,
                     exit_code,
+                    ..
                 } => {
                     if kind == crabitty_vt_core::grid::PromptKind::CommandStart {
                         b_row = Some(row);

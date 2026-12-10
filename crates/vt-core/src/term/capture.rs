@@ -28,6 +28,8 @@ pub enum CaptureMark {
         row: RowId,
         /// Exit status of a command end.
         exit_code: Option<i32>,
+        /// The mark carried the terminal's key (as the event's `signed`).
+        signed: bool,
         /// The last offset before the mark's sequence at which the parser
         /// was in its ground state; `None` when that was in an earlier
         /// call.
@@ -81,12 +83,13 @@ impl CaptureLog {
     }
 
     /// A prompt mark was emitted.
-    pub fn prompt(&mut self, kind: PromptKind, row: RowId, exit_code: Option<i32>) {
+    pub fn prompt(&mut self, kind: PromptKind, row: RowId, exit_code: Option<i32>, signed: bool) {
         if self.on {
             self.push(CaptureMark::Prompt {
                 kind,
                 row,
                 exit_code,
+                signed,
                 before: self.before(),
                 after: self.after,
             });

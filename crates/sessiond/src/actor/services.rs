@@ -755,6 +755,7 @@ impl Actor {
             kind: PromptKind::OutputStart,
             row,
             exit_code,
+            ..
         }) = ev
         {
             let command = self.command_text(p, *row);

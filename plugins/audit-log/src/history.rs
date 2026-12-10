@@ -66,6 +66,11 @@ pub const NOTE_EMPTY: &str = "Type to search. Narrow with host:, user:, exit:fai
 /// The source of the first hit of a search and of the page it opens: what
 /// is searched.
 pub const SCOPE: &str = "scope";
+/// The Details field of an entry under another command: that command's
+/// line.
+pub const RAN_INSIDE: &str = "Ran inside";
+/// Its value when the line of that command was not kept.
+pub const ANOTHER_COMMAND: &str = "A command whose line was not kept";
 /// The title of the page [`SCOPE`] opens.
 pub const SCOPE_PAGE_TITLE: &str = "What is searched";
 /// The detail of the first hit of a search.

@@ -105,6 +105,7 @@ fn feed(pc: &PaneCapture, chunk: &[u8], row: u64, marks: &[(PromptKind, usize, u
             kind,
             row: RowId(row),
             exit_code: None,
+            signed: false,
             before: Some(before),
             after,
         })

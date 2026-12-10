@@ -162,6 +162,9 @@ pub(crate) struct TermState {
     /// Offsets for an output capture (`term/capture.rs`). Not snapshot
     /// state.
     pub capture: capture::CaptureLog,
+    /// The key an OSC 133 mark carries when the shell the embedder started
+    /// wrote it ([`Terminal::set_mark_key`]). Not snapshot state.
+    pub mark_key: Option<Box<[u8]>>,
 }
 
 impl TermState {
@@ -219,6 +222,7 @@ impl TermState {
             pins: pins::PinTable::default(),
             stats: Stats::default(),
             capture: capture::CaptureLog::default(),
+            mark_key: None,
             config,
         }
     }
@@ -485,6 +489,22 @@ impl Terminal {
     pub fn set_capture(&mut self, on: bool) {
         self.state.capture.on = on;
         self.state.capture.begin();
+    }
+
+    /// Sets the key that tells the marks of the shell the embedder started
+    /// from those of any other program: an OSC 133 mark that carries the
+    /// option `k=<key>` after its letter (and after a command end's exit
+    /// status) is reported as signed ([`crate::Event::PromptMark`]'s
+    /// `signed`).
+    /// `None`, or an empty key, reports every mark unsigned (the default).
+    /// The key never appears in an event, a reply or a snapshot.
+    pub fn set_mark_key(&mut self, key: Option<&[u8]>) {
+        self.state.mark_key = key.filter(|k| !k.is_empty()).map(Box::from);
+    }
+
+    /// Whether a mark key is set ([`set_mark_key`](Self::set_mark_key)).
+    pub fn has_mark_key(&self) -> bool {
+        self.state.mark_key.is_some()
     }
 
     /// What the last [`advance`](Self::advance) call recorded while

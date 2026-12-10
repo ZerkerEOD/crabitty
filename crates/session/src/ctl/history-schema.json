@@ -59,6 +59,15 @@
         "group": { "type": ["string", "null"] }
       }
     },
+    "inside": {
+      "type": ["object", "null"],
+      "description": "The command this one ran inside in the same pane (a command typed in the shell of a host reached with ssh, for instance): its cmd count and its command line shortened to 128 characters, or null for a line that was not kept.",
+      "required": ["cmd", "command"],
+      "properties": {
+        "cmd": { "type": "integer", "minimum": 1 },
+        "command": { "type": ["string", "null"] }
+      }
+    },
     "seq": { "type": "integer", "minimum": 0 },
     "verified": { "enum": ["verified", "not-signed-yet", "failed"] },
     "verdict": { "type": "string" },

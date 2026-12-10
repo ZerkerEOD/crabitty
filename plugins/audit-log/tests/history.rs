@@ -20,7 +20,7 @@ use crabitty_plugin_audit_log::history::{
     self, Ctx, History, HostState, ScopeView, Tab, line, parse_query,
 };
 use crabitty_plugin_audit_log::proto::{self, HelloInfo, Reply, Request, WireDetails};
-use crabitty_plugin_audit_log::query::{ExitFilter, Row, RowKind, RowVia};
+use crabitty_plugin_audit_log::query::{ExitFilter, Row, RowKind, RowParent, RowVia};
 use crabitty_plugin_audit_log::record::{Record, body2};
 use crabitty_plugin_audit_log::remote::{self, QueryApi, Reach};
 use crabitty_plugin_audit_log::scope::{
@@ -1943,6 +1943,7 @@ fn row(id: &str, at: u64, command: &str, host: Option<&str>, via: Option<&str>) 
         out: None,
         text: None,
         excerpt: None,
+        parent: None,
         via: via.map(|a| RowVia {
             alias: a.into(),
             target: None,
@@ -2086,6 +2087,10 @@ fn answer(
             done: true,
             note: None,
         };
+        let (req, parents) = match req {
+            Request::Parents(inner) => (*inner, true),
+            other => (other, false),
+        };
         let reply = match req {
             Request::Search { .. } => Reply::Hits(hits()),
             Request::SearchIn { .. } => Reply::HitsVia(hits()),
@@ -2093,13 +2098,144 @@ fn answer(
                 Some(d) => Reply::Details(Box::new(d.clone())),
                 None => continue,
             },
+            Request::DetailsVia(_) => match details {
+                Some(d) => Reply::DetailsVia(Box::new(d.clone())),
+                None => continue,
+            },
             _ => continue,
+        };
+        let reply = if parents {
+            Reply::Parents(Box::new(reply))
+        } else {
+            reply
         };
         api.on_channel(
             n,
             &ChannelEvent::Data(chan, proto::encode_reply(rid, &reply)),
         );
     }
+}
+
+#[test]
+fn an_entry_read_from_the_daemon_shows_its_badge_and_its_details_say_ran_inside() {
+    // Broken, a command typed in a remote shell after `ssh` and read from
+    // this computer's session daemon shows in the History tab as if typed
+    // at the local prompt: no "inside" badge, and no "Ran inside" in its
+    // details (the parent lost on the wire, or not asked for).
+    let dir = temp_dir("hist-parent-wire");
+    let mut api = QueryApi::new(&dir);
+    api.set_clock(Box::new(ManualClock::new(T0)));
+    api.set_rest_ms(0);
+    let mut n = Net::default();
+    let mut hist = History::default();
+    let local = LocalTime::fixed(0);
+    let running = |_: &str,
+                   _: u64,
+                   _: u64|
+     -> Option<Vec<crabitty_plugin_audit_log::query::OutEvent>> { None };
+    let ctx = Ctx {
+        now_ms: T,
+        local: &local,
+        running: &running,
+    };
+    let q = "uname on:service";
+    let (first, _) = hist.search(&mut api, &mut n, q, None, 50, &ctx);
+    assert!(first.unwrap().pending);
+    let svc = n.chan_of(None);
+    greet(
+        &mut api,
+        &mut n,
+        svc,
+        "box1",
+        &[
+            proto::can::SEARCH_IN,
+            proto::can::DETAILS_VIA,
+            proto::can::TIMELINE_VIA,
+            proto::can::PARENTS,
+        ],
+    );
+    assert!(
+        matches!(
+            n.requests(svc).last(),
+            Some((_, Request::Parents(inner))) if matches!(**inner, Request::SearchIn { .. })
+        ),
+        "{:?}",
+        n.requests(svc)
+    );
+    let t = 1_000_000;
+    let mut entry = row("local|log2|0|3", t, "uname", Some("box2"), None);
+    entry.run = "00000000000000aa".into();
+    entry.cmd = 2;
+    entry.parent = Some(RowParent {
+        cmd: 1,
+        command: Some("ssh box2".into()),
+    });
+    let mut done = BTreeSet::new();
+    answer(&mut api, &mut n, svc, &mut done, &[entry.clone()], None);
+    let (hits, _) = hist.search(&mut api, &mut n, q, None, 50, &ctx);
+    let hits = hits.unwrap();
+    assert!(!hits.pending, "{hits:?}");
+    let hit = hits
+        .hits
+        .iter()
+        .find(|h| h.block.as_deref() == Some("local|log2|0|3"))
+        .unwrap_or_else(|| panic!("{hits:?}"));
+    assert!(hit.badges.iter().any(|b| b == "inside ssh box2"), "{hit:?}");
+    // Its details, asked with parents too, say the command it ran inside.
+    let (d, _) = hist.details(&mut api, &mut n, &hit.source, "local|log2|0|3");
+    assert_eq!(d, Err(history::DETAILS_LOADING.to_owned()));
+    assert!(
+        matches!(
+            n.requests(svc).last(),
+            Some((_, Request::Parents(inner))) if matches!(**inner, Request::DetailsVia(_))
+        ),
+        "{:?}",
+        n.requests(svc)
+    );
+    let begin = body2::Begin {
+        run: "00000000000000aa".into(),
+        pane: 1,
+        tab: 1,
+        window: 1,
+        cmd: 2,
+        command: Some("uname".into()),
+        host: Some("box2".into()),
+        started: t,
+        ..Default::default()
+    };
+    let end = body2::End {
+        state: "finished".into(),
+        exit: Some(0),
+        finished: t + 1,
+        duration_ms: Some(1),
+        ..Default::default()
+    };
+    let rec = Record::new(
+        9,
+        t + 1,
+        [0; 32],
+        &body2::command(&begin, &end, &body2::OutRef::off()),
+    );
+    let wire = WireDetails {
+        id: "local|log2|0|3".into(),
+        seq: 9,
+        lines: vec![rec.to_line()],
+        state: crabitty_plugin_audit_log::query::ProofState::NotSignedYet,
+        remote: None,
+        parent: entry.parent.clone(),
+    };
+    answer(&mut api, &mut n, svc, &mut done, &[], Some(&wire));
+    let (d, _) = hist.details(&mut api, &mut n, &hit.source, "local|log2|0|3");
+    let d = d.unwrap();
+    assert!(
+        d.fields.contains(&(
+            history::RAN_INSIDE.to_owned(),
+            FieldValue::Text("ssh box2".to_owned())
+        )),
+        "{:?}",
+        d.fields
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2209,6 +2345,7 @@ fn a_folded_hit_carries_both_badges_and_its_details_say_so() {
         lines: vec![rec.to_line()],
         state: crabitty_plugin_audit_log::query::ProofState::NotSignedYet,
         remote: None,
+        parent: None,
     };
     answer(&mut api, &mut n, web1, &mut done, &[], Some(&wire));
     let (d, _) = hist.details(&mut api, &mut n, &hit.source, &block);
@@ -2280,6 +2417,7 @@ fn the_daemons_record_in_the_list_shows_what_this_terminal_knew() {
         lines: vec![cmd.to_line()],
         state: crabitty_plugin_audit_log::query::ProofState::NotSignedYet,
         remote,
+        parent: None,
     };
     let local = LocalTime::fixed(0);
     let text = |w: &WireDetails| {

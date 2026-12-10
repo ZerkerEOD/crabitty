@@ -3574,7 +3574,16 @@ impl Actor {
         // reports that exit again: held again, but the bus heard it once
         // (from the old daemon).
         let handed_exit = matches!(ev, PaneEvent::Exited(_)) && self.factory.handed_exit(p);
-        if !handed_exit {
+        // The services hear the pane's own marks only, never those of an
+        // entry under its running command (`commands::mark_route`, kept
+        // for the records of the same mark).
+        let own = match &ev {
+            PaneEvent::Engine(Event::PromptMark { kind, signed, .. }) => {
+                self.mark_route(p, *kind, *signed) == crabitty_core::capture::MarkRoute::Own
+            }
+            _ => true,
+        };
+        if !handed_exit && own {
             self.pane_event_to_services(p, &ev);
         }
         if matches!(ev, PaneEvent::Exited(_) | PaneEvent::Failed(_)) {
@@ -3800,7 +3809,8 @@ impl Actor {
                 kind,
                 row,
                 exit_code,
-            } => self.prompt_mark(sid, p, kind, row, exit_code),
+                signed,
+            } => self.prompt_mark(sid, p, (kind, row), exit_code, signed),
             Event::ShellJobs(payload) => {
                 let ok = self
                     .sessions
@@ -3843,12 +3853,20 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        kind: crabitty_vt_core::grid::PromptKind,
-        row: crabitty_vt_core::grid::RowId,
+        (kind, row): (
+            crabitty_vt_core::grid::PromptKind,
+            crabitty_vt_core::grid::RowId,
+        ),
         exit_code: Option<i32>,
+        signed: bool,
     ) {
         use crabitty_session_proto::layout::TaskStateDoc;
         use crabitty_vt_core::grid::PromptKind;
+        // An entry under the running command, or a mark that is not the
+        // shell's: only its records follow it (`commands::entry_route`).
+        if self.entry_route(sid, p, (kind, row), exit_code, signed) {
+            return;
+        }
         let cp = core_pane(p);
         let input_at = if kind == PromptKind::CommandStart {
             self.h.panes().get(p).and_then(|h| {

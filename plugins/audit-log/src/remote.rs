@@ -465,6 +465,9 @@ pub fn clean_row(mut r: Row) -> Row {
     if let Some(o) = &mut r.out {
         o.state = query::clean(&o.state, 16);
     }
+    if let Some(p) = &mut r.parent {
+        c(&mut p.command, MAX_FIELD);
+    }
     r.via = r.via.take().filter(|v| alias_ok(&v.alias)).map(|mut v| {
         c(&mut v.target, MAX_FIELD);
         c(&mut v.group, MAX_FIELD);
@@ -1543,11 +1546,22 @@ impl QueryApi {
         // connection facts; a host never gets the names (op 2 has none).
         let service = r.alias.is_none();
         let can = |w: &str| service && hello.can.iter().any(|c| c == w);
-        let (search_in, details_via, timeline_via) = (
+        let (search_in, details_via, timeline_via, parents) = (
             can(proto::can::SEARCH_IN),
             can(proto::can::DETAILS_VIA),
             can(proto::can::TIMELINE_VIA),
+            can(proto::can::PARENTS),
         );
+        // Ops 11 to 13 also ask for the command each row ran inside when
+        // the daemon says it can answer that (an older one is asked as
+        // before).
+        let ask = |w: Request| -> Request {
+            if parents {
+                Request::Parents(Box::new(w))
+            } else {
+                w
+            }
+        };
         while r.open.len() < proto::MAX_OPEN {
             let Some((key, req)) = r.waiting.front().cloned() else {
                 break;
@@ -1558,11 +1572,11 @@ impl QueryApi {
                     cursor,
                     limit,
                 } if search_in => (
-                    Request::SearchIn {
+                    ask(Request::SearchIn {
                         filter,
                         cursor,
                         limit,
-                    },
+                    }),
                     None,
                 ),
                 Request::Search {
@@ -1582,7 +1596,7 @@ impl QueryApi {
                         here,
                     )
                 }
-                Request::Details(row) if details_via => (Request::DetailsVia(row), None),
+                Request::Details(row) if details_via => (ask(Request::DetailsVia(row)), None),
                 Request::Timeline {
                     run,
                     pane,
@@ -1590,13 +1604,13 @@ impl QueryApi {
                     before,
                     after,
                 } if timeline_via => (
-                    Request::TimelineVia {
+                    ask(Request::TimelineVia {
                         run,
                         pane,
                         at,
                         before,
                         after,
-                    },
+                    }),
                     None,
                 ),
                 other => (other, None),
@@ -1687,6 +1701,7 @@ impl QueryApi {
                 lines: d.proof.lines,
                 state: d.proof.state,
                 remote: d.remote.map(|f| f.line),
+                parent: d.row.parent,
             })),
             Answer::Output(o) => Done::Output(o),
             Answer::Panes(p) => Done::Panes(p),
@@ -1860,10 +1875,13 @@ impl QueryApi {
         let row = |mut x: Row| {
             if is_host {
                 x.via = None;
+                x.parent = None;
             }
             clean_row(x)
         };
-        let d = match reply {
+        let d = match reply.unwrapped() {
+            // `unwrapped` leaves none inside another.
+            Reply::Parents(_) => Done::Failed("The answer could not be read.".to_owned()),
             Reply::Hits(mut h) | Reply::HitsVia(mut h) => {
                 h.rows = h.rows.into_iter().map(row).collect();
                 h.note = h.note.map(|n| query::clean(&n, 256));
@@ -1883,6 +1901,7 @@ impl QueryApi {
             Reply::Details(mut d) | Reply::DetailsVia(mut d) => {
                 if is_host {
                     d.remote = None;
+                    d.parent = None;
                 }
                 Done::Details(d)
             }
@@ -2564,6 +2583,7 @@ fn ask_of(req: Request) -> Option<Ask> {
         },
         Request::Panes { from, to } => Ask::Panes { from, to },
         Request::Verify => Ask::Verify,
+        Request::Parents(inner) => return ask_of(*inner),
         // This window's own list reads its log directly.
         Request::Hello(_)
         | Request::Cancel(_)
@@ -2603,9 +2623,21 @@ pub fn details_view(
         });
     let mut row = Row::from_record(d.id.clone(), &rec, false);
     row.via = remote.as_ref().map(|f| RowVia::of(&f.remote.via));
+    row.parent.clone_from(&d.parent);
     let row = clean_row(row);
+    let mut fields = query::fields_with(&rec, remote.as_ref().map(|f| &f.remote));
+    // The command it ran inside, for the tab's Details and `history show`.
+    if let Some(p) = &row.parent {
+        fields.push((
+            crate::history::RAN_INSIDE.to_owned(),
+            crabitty_plugin_rpc::views::FieldValue::Text(p.command.as_deref().map_or_else(
+                || crate::history::ANOTHER_COMMAND.to_owned(),
+                |c| query::clean_chars(c, 128),
+            )),
+        ));
+    }
     Ok(DetailsView {
-        fields: query::fields_with(&rec, remote.as_ref().map(|f| &f.remote)),
+        fields,
         row,
         seq: rec.seq,
         verdict_text: verdict_text(&verdict, owner),

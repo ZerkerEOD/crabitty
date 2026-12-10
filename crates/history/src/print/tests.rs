@@ -70,6 +70,7 @@ pub(super) fn row(command: &str) -> Row {
         }),
         text: None,
         excerpt: Some("ex\u{7}cerpt".into()),
+        parent: None,
         via: Some(RowVia {
             alias: "prox1".into(),
             target: Some("me@prox1.lan:22".into()),
@@ -125,6 +126,69 @@ fn every_printed_string_is_cleaned_in_the_table() {
     let coloured = table(&lines, &local, r.at, PIPE_WIDTH, true, "\n");
     assert!(cv::replay::only_text_and_sgr(coloured.as_bytes()));
     assert!(coloured.contains("\x1b[31m"), "a failed command in red");
+}
+
+#[test]
+fn an_entry_under_a_command_shows_the_tabs_badge_and_says_its_parent_in_json() {
+    // Broken, a command typed in a remote shell after `ssh` would print
+    // as if typed at this computer's prompt, or the command line it ran
+    // inside (text a program chose) would reach the terminal or a script
+    // uncleaned.
+    let mut r = row("ls");
+    r.parent = Some(crabitty_plugin_audit_log::query::RowParent {
+        cmd: 3,
+        command: Some("ssh -J bastion\u{1b}]0;t\u{7} box".into()),
+    });
+    let lines = [Line {
+        handle: "w3.17".into(),
+        source: LOCAL,
+        row: &r,
+    }];
+    let local = LocalTime::fixed(0);
+    let plain = table(&lines, &local, r.at, PIPE_WIDTH, false, "\n");
+    let badge = query::parent_badge(r.parent.as_ref().unwrap());
+    assert_eq!(badge, "inside ssh -J ba");
+    assert!(plain.contains("[inside ssh -J ba] ls"), "{plain}");
+    assert!(no_bidi_or_controls(&plain, false));
+    // A row of its own prints as before.
+    let own = row("ls");
+    let lines = [Line {
+        handle: "w3.18".into(),
+        source: LOCAL,
+        row: &own,
+    }];
+    let plain = table(&lines, &local, own.at, PIPE_WIDTH, false, "\n");
+    assert!(!plain.contains("inside"), "{plain}");
+    let line = json_row(LOCAL, "Windows on this computer", Some("w3.17"), &r);
+    assert!(!line.contains('\x1b'));
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v["inside"]["cmd"], 3);
+    assert_eq!(v["inside"]["command"], "ssh -J bastion]0;t box");
+    assert!(ROW_UNTRUSTED.contains(&"inside"));
+    // Without a line of its parent: the count only.
+    r.parent = Some(crabitty_plugin_audit_log::query::RowParent {
+        cmd: 3,
+        command: None,
+    });
+    let v: serde_json::Value = serde_json::from_str(&json_row(LOCAL, "t", None, &r)).unwrap();
+    assert!(v["inside"]["command"].is_null());
+    assert!(
+        table(
+            &[Line {
+                handle: "w3.17".into(),
+                source: LOCAL,
+                row: &r,
+            }],
+            &local,
+            r.at,
+            PIPE_WIDTH,
+            false,
+            "\n"
+        )
+        .contains("[inside a command] ls")
+    );
+    let v: serde_json::Value = serde_json::from_str(&json_row(LOCAL, "t", None, &own)).unwrap();
+    assert!(v["inside"].is_null());
 }
 
 #[test]

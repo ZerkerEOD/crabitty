@@ -13,6 +13,12 @@
 //! never looked at for elevated rights (the local program is ssh), a flood
 //! of its marks is not followed, and a launch with marks that the host
 //! refused at once holds with the offer to connect without them.
+//!
+//! In a pane whose shell signs its marks with the pane's secret, marks
+//! without it that come while a command the shell signed runs are entries
+//! under that command ([`Actor::entry_route`], the rule the window and the
+//! capture apply too): they never end it, and neither the record ring, the
+//! job gate nor the pane's task state follow them.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
@@ -53,6 +59,12 @@ pub(super) struct PaneRecords {
     typed_at_start: Vec<String>,
     /// The connection the daemon started in the pane, when it is one.
     pub(super) via: Option<Box<crabitty_core::instance::ViaPane>>,
+    /// Entries under the running command ([`Actor::entry_route`]).
+    pub(super) inner: crabitty_core::instance::InnerCommands,
+    /// Where the mark being handled goes, decided once before the
+    /// services hear it ([`Actor::mark_route`]) and taken by
+    /// [`Actor::entry_route`].
+    route: Option<crabitty_core::capture::MarkRoute>,
 }
 
 /// What the start of a command found: its line, its folder, the host the
@@ -271,6 +283,222 @@ impl Actor {
         self.via_tell(p, now);
     }
 
+    /// Routes one prompt mark of pane `p` by the rule of entries under a
+    /// running command ([`crabitty_core::capture::MarkNest`], the same the
+    /// window and the capture apply), before anything else follows it.
+    /// Returns `true` when the mark is not the pane's own (an entry's, or
+    /// one that is not followed): it is handled here, and the record ring,
+    /// the job gate, the task state and the control calls do not follow
+    /// it. A mark of the shell that ends the command entries were under
+    /// first ends the entry still running (it lost its end), so its record
+    /// comes before the command's. A pane the daemon connected with ssh has
+    /// no shell of its own: its marks are its own.
+    pub(super) fn entry_route(
+        &mut self,
+        sid: SessionId,
+        p: PaneId,
+        (kind, row): (PromptKind, RowId),
+        exit_code: Option<i32>,
+        signed: bool,
+    ) -> bool {
+        use crabitty_core::capture::MarkRoute;
+        let now = Instant::now();
+        let taken = self
+            .panes
+            .get_mut(&p)
+            .and_then(|st| st.records.route.take());
+        let route = match taken {
+            Some(r) => r,
+            None => {
+                let r = self.mark_route(p, kind, signed);
+                if let Some(st) = self.panes.get_mut(&p) {
+                    st.records.route = None;
+                }
+                r
+            }
+        };
+        let host = self.ports.host.clone();
+        let Some(st) = self.panes.get_mut(&p) else {
+            return false;
+        };
+        match route {
+            MarkRoute::Own => {
+                if signed && kind != PromptKind::CommandStart {
+                    let ended = st.records.inner.outer_ended();
+                    if let (Some(r), Some(h)) = (ended, &host) {
+                        let record = r.close(EndState::Superseded, None, now, Vec::new());
+                        h.capture(CaptureEvent::End(Box::new(record)));
+                    }
+                }
+                false
+            }
+            MarkRoute::Skip => true,
+            MarkRoute::Inner | MarkRoute::Flooded => {
+                self.entry_mark(
+                    sid,
+                    p,
+                    (kind, row),
+                    exit_code,
+                    route == MarkRoute::Inner,
+                    now,
+                );
+                true
+            }
+        }
+    }
+
+    /// Where a mark of `kind` of pane `p` goes by the rule of entries
+    /// under a running command, decided once per mark (the flood of
+    /// entries is counted here). A pane the daemon connected with ssh has
+    /// no shell of its own: its marks are its own. Kept for
+    /// [`Self::entry_route`] of the same mark.
+    pub(super) fn mark_route(
+        &mut self,
+        p: PaneId,
+        kind: PromptKind,
+        signed: bool,
+    ) -> crabitty_core::capture::MarkRoute {
+        use crabitty_core::capture::MarkRoute;
+        let now = Instant::now();
+        let Some(st) = self.panes.get_mut(&p) else {
+            return MarkRoute::Own;
+        };
+        if st.records.via.is_some() {
+            return MarkRoute::Own;
+        }
+        let route = st.records.inner.nest.route(kind, signed, now);
+        let flood = st.records.inner.nest.take_flood(now);
+        st.records.route = Some(route);
+        if let (Some(n), Some(h)) = (flood, &self.ports.host) {
+            h.command_log().note_flood(n);
+        }
+        route
+    }
+
+    /// One mark of an entry under pane `p`'s running command, as a window
+    /// handles it (`window::events::entry_mark`): an entry that ends gets
+    /// its record, a start opens one whose parent is the running command,
+    /// with the facts a command of the pane gets; its rights are never
+    /// looked at (it runs on the other side of that command), only its own
+    /// line's `requested` mark.
+    fn entry_mark(
+        &mut self,
+        sid: SessionId,
+        p: PaneId,
+        (kind, row): (PromptKind, RowId),
+        exit_code: Option<i32>,
+        followed: bool,
+        now: Instant,
+    ) {
+        let host = self.ports.host.clone();
+        let session = self.sessions.get(&sid);
+        let tab = session.and_then(|s| s.layout.tab_of(core_pane(p)));
+        let handle = self.h.panes().get(p);
+        let Some(st) = self.panes.get_mut(&p) else {
+            return;
+        };
+        let step = st.records.inner.mark(kind, row, followed, now);
+        let mut events = Vec::new();
+        if let Some((r, state)) = step.ended {
+            let record = r.close(state, exit_code, now, Vec::new());
+            if let Some(h) = &host {
+                if state == EndState::Finished {
+                    h.command_finished(record.clone());
+                }
+                events.push(CaptureEvent::End(Box::new(record)));
+            }
+        }
+        // The command the entry goes under, as plugins saw it start.
+        let parent = st.records.running.as_ref().map(|r| r.start.facts.cmd);
+        if let (Some(typed), Some(h), Some(tab), Some(parent), Some(handle)) =
+            (step.starts, &host, tab, parent, handle)
+        {
+            let (command, reported, size) = {
+                let pane = handle.pane();
+                let t = pane.lock();
+                (
+                    typed
+                        .and_then(|b| crabitty_core::pane_access::command_line(&t, b, row))
+                        .filter(|line| !line.is_empty())
+                        .map(|line| {
+                            text::sanitize(&line, crabitty_core::instance::MAX_COMMAND_LINE)
+                        }),
+                    t.working_directory()
+                        .map(|w| (w.host.clone(), w.path.clone())),
+                    t.size(),
+                )
+            };
+            let tab_title = session
+                .and_then(|s| s.layout.tab(tab))
+                .and_then(|t| t.name())
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| (!st.title.is_empty()).then(|| st.title.clone()));
+            let log = h.command_log();
+            let facts = CommandFacts {
+                capture: log.next_capture(),
+                cmd: log.next_cmd(core_pane(p)),
+                host: reported
+                    .as_ref()
+                    .and_then(|(h, _)| h.as_deref())
+                    .and_then(|h| clean_fact(h, MAX_HOST)),
+                profile: st
+                    .launch
+                    .profile
+                    .as_deref()
+                    .and_then(|x| clean_fact(x, MAX_FACT)),
+                session: Some(sid.0),
+                session_name: session.and_then(|s| clean_fact(&s.name, MAX_FACT)),
+                window_title: None,
+                tab_title: tab_title.as_deref().and_then(|t| clean_fact(t, MAX_FACT)),
+                user: crabitty_core::elevation::local_account(),
+                cols: size.cols,
+                rows: size.rows,
+                via: None,
+                parent: Some(parent),
+            };
+            // The output captured from this mark is the entry's.
+            handle.pane().bind_capture(row, facts.capture);
+            let start = CommandStart {
+                window: WindowId(sid.0),
+                tab: CoreTab(tab.0),
+                pane: core_pane(p),
+                command_line: command,
+                // A folder of another machine is not this computer's (as
+                // the pane's own records say).
+                cwd: reported
+                    .filter(|(h, _)| !commands::host_is_foreign(h.as_deref(), local_host()))
+                    .map(|(_, path)| path),
+                started_at: SystemTime::now(),
+                facts,
+            };
+            let (elevation, requested) = crabitty_core::elevation::Sampler::requested_only(
+                now,
+                start.command_line.as_deref(),
+            );
+            events.push(CaptureEvent::Begin(Box::new(start.clone())));
+            if let Some(m) = requested {
+                events.push(CaptureEvent::Elevated(CommandElevated {
+                    capture: start.facts.capture,
+                    pane: start.pane,
+                    how: m.how,
+                    by: m.by,
+                }));
+            }
+            st.records.inner.running = Some(Box::new(crabitty_core::events::RunningCommand {
+                start,
+                input_started: st.records.inner.input.take(),
+                output_started: now,
+                elevation,
+            }));
+        }
+        if let Some(h) = &host {
+            for e in events {
+                h.capture(e);
+            }
+        }
+    }
+
     /// The running command of pane `p` for plugins (plugins spec 24): a
     /// start opens it (`begin`, and `requested` when the line asks for
     /// another user) and closes the one before as `superseded`, as a
@@ -341,6 +569,7 @@ impl Actor {
                 rows: size.rows,
                 // Known from the launch, never from output.
                 via: rec.via.as_ref().map(|v| v.via(unmarked)),
+                parent: None,
             };
             // The output captured from this mark is this command's
             // (plugins spec 26.4).
@@ -565,7 +794,14 @@ impl Actor {
             let mut t = pane.lock();
             rows::exited(&mut st.records.ring, &mut t, at)
         };
-        // Plugins: a command still running ends with its pane.
+        // Plugins: an entry still running under the command, then the
+        // command, end with their pane.
+        st.records.inner.nest.exited();
+        let entry = st
+            .records
+            .inner
+            .outer_ended()
+            .map(|r| r.close(EndState::PaneExited, None, Instant::now(), Vec::new()));
         let ended = st.records.running.take().map(|r| {
             let typed = st
                 .records
@@ -574,8 +810,10 @@ impl Actor {
             r.close(EndState::PaneExited, None, Instant::now(), typed)
         });
         self.record_events(p, out);
-        if let (Some(record), Some(host)) = (ended, &self.ports.host) {
-            host.capture(CaptureEvent::End(Box::new(record)));
+        if let Some(host) = &self.ports.host {
+            for record in [entry, ended].into_iter().flatten() {
+                host.capture(CaptureEvent::End(Box::new(record)));
+            }
         }
         // A flood that was going on is told now.
         self.via_tell(p, Instant::now());

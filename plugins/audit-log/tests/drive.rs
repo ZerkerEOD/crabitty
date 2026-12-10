@@ -98,6 +98,7 @@ fn row() -> Row {
         out: None,
         text: None,
         excerpt: None,
+        parent: None,
         via: None,
     }
 }

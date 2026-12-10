@@ -36,6 +36,9 @@ pub const MIN_WIDTH: usize = 40;
 pub const WHERE_CHARS: usize = 28;
 /// Characters of one value printed at most.
 pub const MAX_VALUE_CHARS: usize = 4096;
+/// Characters of the command line of the command a row ran inside, in
+/// JSON at most (as the History tab's Details shows it).
+pub const INSIDE_CHARS: usize = 128;
 /// The width stored output is replayed at when its width is unknown.
 pub const DEFAULT_COLS: u16 = 80;
 
@@ -389,6 +392,23 @@ pub fn where_of(source: &str, r: &Row) -> String {
     p.join(" \u{203a} ")
 }
 
+/// The command column: the badge of the command the row ran inside
+/// (`query::parent_badge`, as the History tab shows it) in brackets
+/// first, then the command line.
+fn command_cell(r: &Row) -> String {
+    let line = clean(
+        r.command
+            .as_deref()
+            .or(r.text.as_deref())
+            .unwrap_or("(command text not stored)"),
+        MAX_VALUE_CHARS,
+    );
+    match &r.parent {
+        Some(p) => format!("[{}] {line}", clean(&query::parent_badge(p), 32)),
+        None => line,
+    }
+}
+
 fn exit_word(r: &Row) -> String {
     match (r.kind, r.exit) {
         (RowKind::Running, _) => "running".to_owned(),
@@ -443,14 +463,7 @@ pub fn table(
                 clean(&where_of(l.source, l.row), WHERE_CHARS),
                 exit_word(l.row),
                 duration_word(l.row),
-                clean(
-                    l.row
-                        .command
-                        .as_deref()
-                        .or(l.row.text.as_deref())
-                        .unwrap_or("(command text not stored)"),
-                    MAX_VALUE_CHARS,
-                ),
+                command_cell(l.row),
             ]
         })
         .collect();
@@ -631,7 +644,7 @@ fn kind_word(k: RowKind) -> &'static str {
 
 /// The keys of a row a program in a pane or a host can choose.
 pub const ROW_UNTRUSTED: &[&str] = &[
-    "command", "cwd", "host", "user", "session", "window", "tab", "excerpt", "text",
+    "command", "cwd", "host", "user", "session", "window", "tab", "excerpt", "text", "inside",
 ];
 
 /// A row's fields as a JSON object, in their fixed order.
@@ -685,6 +698,26 @@ fn row_fields(o: &mut Obj, source: &str, title: &str, handle: Option<&str>, r: &
         }
         None => {
             o.raw("via", "null");
+        }
+    }
+    // The command this one ran inside: its count in the pane and its
+    // command line, shortened and cleaned.
+    match &r.parent {
+        Some(p) => {
+            let j = Obj::new()
+                .num("cmd", Some(p.cmd))
+                .opt(
+                    "command",
+                    p.command
+                        .as_deref()
+                        .map(|c| clean(c, INSIDE_CHARS))
+                        .as_deref(),
+                )
+                .done();
+            o.raw("inside", &j);
+        }
+        None => {
+            o.raw("inside", "null");
         }
     }
 }

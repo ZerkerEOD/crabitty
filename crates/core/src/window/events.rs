@@ -480,9 +480,19 @@ impl TerminalWindow {
                 kind,
                 exit_code,
                 row,
+                signed,
             } => {
-                let trigger = st.clock.mark(kind, exit_code, now);
                 st.marks_seen = true;
+                // An entry under the running command, or a mark that is not
+                // the shell's: neither the pane's timing, its job gate nor
+                // its title follow it (session-control spec 2.3).
+                if self.entry_route(id, kind, row, exit_code, signed, now) {
+                    return false;
+                }
+                let Some(st) = self.panes.get_mut(&id) else {
+                    return false;
+                };
+                let trigger = st.clock.mark(kind, exit_code, now);
                 // `command.finished` (spec 12.2) with the command line read
                 // at C (sent only by rules with `include_command`); the bus
                 // applies `notify.long_command`. Parked panes too, as the
@@ -732,6 +742,7 @@ impl TerminalWindow {
                             rows: size.rows,
                             // Known from the launch, never from output.
                             via: st.ssh.as_ref().map(|v| v.via(unmarked)),
+                            parent: None,
                         }
                     }
                     None => CommandFacts::default(),
@@ -831,19 +842,187 @@ impl TerminalWindow {
         self.ssh_tell(id, now);
     }
 
-    /// The program of pane `id` ended: a command still running in it ends
-    /// as `pane-exited` (session-control spec 2.3).
+    /// The program of pane `id` ended: an entry still running under its
+    /// command, then the command, end as `pane-exited` (session-control
+    /// spec 2.3).
     fn command_pane_exited(&mut self, id: PaneId, now: Instant) {
-        let Some(r) = self
-            .panes
-            .get_mut(&id)
-            .and_then(|st| st.prompt.running.take())
-        else {
+        let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
-        let record = r.close(EndState::PaneExited, None, now, Vec::new());
-        self.commands
-            .push_capture(CaptureEvent::End(Box::new(record)));
+        st.inner.nest.exited();
+        let inner = st.inner.outer_ended();
+        let outer = st.prompt.running.take();
+        for r in [inner, outer].into_iter().flatten() {
+            let record = r.close(EndState::PaneExited, None, now, Vec::new());
+            self.commands
+                .push_capture(CaptureEvent::End(Box::new(record)));
+        }
+    }
+
+    /// Routes one prompt mark of pane `id` by the rule of entries under a
+    /// running command ([`crate::capture::MarkNest`], the same the capture
+    /// and the session daemon apply). Returns `true` when the mark is not
+    /// the pane's own (an entry's, or one that is not followed): it is
+    /// handled here and nothing else follows it. A mark of the shell that
+    /// ends the command entries were under first ends the entry still
+    /// running (it lost its end), so its record comes before the
+    /// command's. A pane the window connected with ssh has no shell of its
+    /// own: its marks are its own, under the rules of that connection.
+    fn entry_route(
+        &mut self,
+        id: PaneId,
+        kind: PromptKind,
+        row: crabitty_vt_core::grid::RowId,
+        exit_code: Option<i32>,
+        signed: bool,
+        now: Instant,
+    ) -> bool {
+        use crate::capture::MarkRoute;
+        let Some(st) = self.panes.get_mut(&id) else {
+            return false;
+        };
+        if st.ssh.is_some() {
+            return false;
+        }
+        let route = st.inner.nest.route(kind, signed, now);
+        let flood = st.inner.nest.take_flood(now);
+        if let Some(n) = flood {
+            self.commands.note_flood(n);
+        }
+        match route {
+            MarkRoute::Own => {
+                if signed && kind != PromptKind::CommandStart {
+                    let ended = self
+                        .panes
+                        .get_mut(&id)
+                        .and_then(|st| st.inner.outer_ended());
+                    if let Some(r) = ended.filter(|_| self.plugin_capture_hooks()) {
+                        let record = r.close(EndState::Superseded, None, now, Vec::new());
+                        self.commands
+                            .push_capture(CaptureEvent::End(Box::new(record)));
+                    }
+                }
+                false
+            }
+            MarkRoute::Skip => true,
+            MarkRoute::Inner | MarkRoute::Flooded => {
+                self.entry_mark(id, kind, row, exit_code, route == MarkRoute::Inner, now);
+                true
+            }
+        }
+    }
+
+    /// One mark of an entry under pane `id`'s running command: an entry
+    /// that ends gets its record (`finished` at its end mark, else
+    /// `superseded`), a start opens one whose parent is the running
+    /// command, with the facts a command of the pane gets. The entry runs
+    /// on the other side of that command (a host reached with ssh, a shell
+    /// started by hand): its rights are never looked at, only its own
+    /// line's `requested` mark. Records only while plugins follow
+    /// commands here (not in a session window: the daemon logs those).
+    fn entry_mark(
+        &mut self,
+        id: PaneId,
+        kind: PromptKind,
+        row: crabitty_vt_core::grid::RowId,
+        exit_code: Option<i32>,
+        followed: bool,
+        now: Instant,
+    ) {
+        let tab = self
+            .tab_index_of_pane(id)
+            .map(|i| self.model.tabs()[i].id())
+            .or_else(|| self.tray.get(id).map(|t| t.from_tab));
+        let capture = self.plugin_capture_hooks();
+        let titles = (capture && kind == PromptKind::OutputStart)
+            .then(|| tab.map(|t| (self.title.clone(), self.tab_title(t))))
+            .flatten();
+        let window = self.id;
+        let log = std::sync::Arc::clone(&self.commands);
+        let Some(st) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let step = st.inner.mark(kind, row, followed, now);
+        let mut events: Vec<CaptureEvent> = Vec::new();
+        let mut started = None;
+        if let Some((r, state)) = step.ended {
+            let record = r.close(state, exit_code, now, Vec::new());
+            if capture {
+                events.push(CaptureEvent::End(Box::new(record.clone())));
+                if state == EndState::Finished {
+                    log.push(record);
+                }
+            }
+        }
+        // The command the entry goes under, as plugins saw it start.
+        let parent = st.prompt.running.as_ref().map(|r| r.start.facts.cmd);
+        if let (Some(typed), Some((window_title, tab_title)), Some(tab), Some(parent)) =
+            (step.starts, titles, tab, parent)
+        {
+            let cwd = st.cwd.as_ref().map(|w| w.path.clone());
+            let (command_line, size) = {
+                let t = st.pane.lock();
+                (
+                    typed.and_then(|b| crate::pane_access::command_line(&t, b, row)),
+                    t.size(),
+                )
+            };
+            let facts = CommandFacts {
+                capture: log.next_capture(),
+                cmd: log.next_cmd(id),
+                host: st
+                    .cwd
+                    .as_ref()
+                    .and_then(|w| w.host.as_deref())
+                    .and_then(|h| clean_fact(h, MAX_HOST)),
+                profile: st.profile.as_deref().and_then(|p| clean_fact(p, MAX_FACT)),
+                session: None,
+                session_name: None,
+                window_title: clean_fact(&window_title, MAX_FACT),
+                tab_title: tab_title.as_deref().and_then(|t| clean_fact(t, MAX_FACT)),
+                user: crate::elevation::local_account(),
+                cols: size.cols,
+                rows: size.rows,
+                via: None,
+                parent: Some(parent),
+            };
+            // The output captured from this mark is the entry's.
+            st.pane.bind_capture(row, facts.capture);
+            let start = crate::plugins::CommandStart {
+                window,
+                tab,
+                pane: id,
+                command_line,
+                cwd,
+                started_at: SystemTime::now(),
+                facts,
+            };
+            let (elevation, requested) =
+                crate::elevation::Sampler::requested_only(now, start.command_line.as_deref());
+            events.push(CaptureEvent::Begin(Box::new(start.clone())));
+            if let Some(m) = requested {
+                events.push(CaptureEvent::Elevated(CommandElevated {
+                    capture: start.facts.capture,
+                    pane: id,
+                    how: m.how,
+                    by: m.by,
+                }));
+            }
+            st.inner.running = Some(Box::new(RunningCommand {
+                start: start.clone(),
+                input_started: st.inner.input.take(),
+                output_started: now,
+                elevation,
+            }));
+            started = Some(start);
+        }
+        for e in events {
+            log.push_capture(e);
+        }
+        if let Some(start) = started {
+            self.process
+                .with_plugin_bridge(|b| b.command_started(start));
+        }
     }
 
     /// One look for elevated rights at pane `id`'s running command, when
