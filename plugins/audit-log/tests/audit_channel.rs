@@ -711,6 +711,7 @@ fn a_hostile_server_cannot_make_the_client_misbehave() {
         lines: vec!["{\"not\":\"a record\"}".into()],
         state: ProofState::NotSignedYet,
         remote: None,
+        parent: None,
     };
     assert!(crabitty_plugin_audit_log::remote::details_view(&d, Some(&[3; 32]), "x").is_err());
 }
@@ -1113,6 +1114,7 @@ fn search_in_and_the_via_answers_round_trip_within_their_bounds() {
         lines: vec!["x".into()],
         state: ProofState::NotSignedYet,
         remote: Some("{\"remote\":1}".into()),
+        parent: None,
     };
     let b = proto::encode_reply(4, &Reply::DetailsVia(Box::new(d.clone())));
     assert_eq!(
@@ -1209,4 +1211,199 @@ fn the_server_says_search_in_and_narrows_by_names() {
         host.replies(CHAN).pop().unwrap().1,
         Reply::TimelineVia(_)
     ));
+}
+
+#[test]
+fn parents_round_trip_on_ops_11_to_13_within_their_bounds() {
+    // Broken, the command a row ran inside is lost on the wire, an answer
+    // without the parents bit carries one (an older reader could not
+    // decode it), the bit is read on another op, or a parent over its
+    // bounds is read.
+    use crabitty_plugin_audit_log::query::{RowParent, Timeline};
+    let parent = RowParent {
+        cmd: 3,
+        command: Some("ssh web1".into()),
+    };
+    let mut entry = row_with_via("local|log2|0|5", "web1");
+    entry.parent = Some(parent.clone());
+    // Requests: ops 11 to 13 with the bit read back as asked.
+    let search = Request::SearchIn {
+        filter: Filter::text("make"),
+        cursor: None,
+        limit: 10,
+    };
+    for (inner, op) in [
+        (search.clone(), proto::op::SEARCH_IN),
+        (
+            Request::DetailsVia("local|log2|0|5".into()),
+            proto::op::DETAILS_VIA,
+        ),
+        (
+            Request::TimelineVia {
+                run: String::new(),
+                pane: 1,
+                at: crabitty_plugin_audit_log::query::At::Newest,
+                before: 5,
+                after: 0,
+            },
+            proto::op::TIMELINE_VIA,
+        ),
+    ] {
+        let req = Request::Parents(Box::new(inner));
+        let b = proto::encode_request(9, &req);
+        assert_eq!(b[3], op | proto::op::PARENTS);
+        assert_eq!(proto::decode_request(&b), Ok((9, req)));
+    }
+    // The bit on op 2 is an op this version does not know.
+    let b = proto::encode_request(
+        9,
+        &Request::Parents(Box::new(Request::Search {
+            filter: Filter::text("make"),
+            cursor: None,
+            limit: 10,
+        })),
+    );
+    assert_eq!(
+        proto::decode_request(&b),
+        Err(proto::RequestError::Unsupported(9))
+    );
+    // Answers with the bit carry the parent of each row and of a details.
+    let hits = Hits {
+        rows: vec![entry.clone()],
+        next: None,
+        done: true,
+        note: None,
+    };
+    let r = Reply::Parents(Box::new(Reply::HitsVia(hits.clone())));
+    let b = proto::encode_reply(3, &r);
+    assert_eq!(
+        b[3],
+        proto::op::SEARCH_IN | proto::op::ANSWER | proto::op::PARENTS
+    );
+    assert_eq!(proto::decode_reply(&b), Ok((3, r)));
+    let tl = Timeline {
+        rows: vec![entry.clone()],
+        prev: None,
+        next: None,
+    };
+    let r = Reply::Parents(Box::new(Reply::TimelineVia(tl)));
+    assert_eq!(proto::decode_reply(&proto::encode_reply(5, &r)), Ok((5, r)));
+    let d = WireDetails {
+        id: "local|log2|0|5".into(),
+        seq: 4,
+        lines: vec!["x".into()],
+        state: ProofState::NotSignedYet,
+        remote: None,
+        parent: Some(parent.clone()),
+    };
+    let r = Reply::Parents(Box::new(Reply::DetailsVia(Box::new(d.clone()))));
+    assert_eq!(proto::decode_reply(&proto::encode_reply(4, &r)), Ok((4, r)));
+    // Without the bit: the answer an older reader reads, no parent.
+    let Ok((_, Reply::HitsVia(h))) =
+        proto::decode_reply(&proto::encode_reply(3, &Reply::HitsVia(hits.clone())))
+    else {
+        panic!("not hits");
+    };
+    assert_eq!(h.rows[0].parent, None);
+    assert_eq!(h.rows[0].via, entry.via);
+    let Ok((_, Reply::DetailsVia(back))) =
+        proto::decode_reply(&proto::encode_reply(4, &Reply::DetailsVia(Box::new(d))))
+    else {
+        panic!("not details");
+    };
+    assert_eq!(back.parent, None);
+    // A long line is cut to its bound when written.
+    let mut long = entry.clone();
+    long.parent = Some(RowParent {
+        cmd: 3,
+        command: Some("x".repeat(1000)),
+    });
+    let r = Reply::Parents(Box::new(Reply::HitsVia(Hits {
+        rows: vec![long],
+        ..hits.clone()
+    })));
+    let Ok((_, Reply::Parents(inner))) = proto::decode_reply(&proto::encode_reply(3, &r)) else {
+        panic!("not parents");
+    };
+    let Reply::HitsVia(h) = *inner else {
+        panic!("not hits");
+    };
+    let got = h.rows[0].parent.as_ref().unwrap().command.as_ref().unwrap();
+    assert!(got.len() <= 256, "{}", got.len());
+    // Bounds when read: a count of 0, a line over 256 bytes.
+    let bad = |cmd: u64, line: &str| {
+        let mut w = vec![proto::MAGIC, proto::PROTO];
+        3u32.encode(&mut w);
+        w.push(proto::op::SEARCH_IN | proto::op::ANSWER | proto::op::PARENTS);
+        1u32.encode(&mut w);
+        let mut plain = entry.clone();
+        plain.via = None;
+        plain.encode(&mut w);
+        false.encode(&mut w);
+        true.encode(&mut w);
+        cmd.encode(&mut w);
+        Some(line.to_owned()).encode(&mut w);
+        None::<String>.encode(&mut w);
+        true.encode(&mut w);
+        None::<String>.encode(&mut w);
+        w
+    };
+    assert!(proto::decode_reply(&bad(1, "ssh web1")).is_ok());
+    assert!(proto::decode_reply(&bad(0, "ssh web1")).is_err());
+    assert!(proto::decode_reply(&bad(1, &"h".repeat(257))).is_err());
+}
+
+#[test]
+fn the_server_says_parents_and_answers_with_them_when_asked() {
+    // Broken, the server does not announce parents (a reader never asks),
+    // or answers a request with the bit in the form without it (the reader
+    // would read every row wrongly).
+    let (mut svc, mut host, _dir) = service("ch-parents", 6, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    ask(&mut svc, &mut host, CHAN, 1, &Request::Hello(vec![1]));
+    pump(&mut svc, &mut host, |h| !h.replies(CHAN).is_empty());
+    let Reply::Hello(h) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("no hello");
+    };
+    assert!(
+        h.can.contains(&proto::can::PARENTS.to_owned()),
+        "{:?}",
+        h.can
+    );
+    let n = host.replies(CHAN).len();
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        2,
+        &Request::Parents(Box::new(Request::SearchIn {
+            filter: Filter::default(),
+            cursor: None,
+            limit: 50,
+        })),
+    );
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    let Reply::Parents(inner) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("not the answer with parents");
+    };
+    let Reply::HitsVia(all) = *inner else {
+        panic!("not the answer of op 11");
+    };
+    assert!(!all.rows.is_empty());
+    // The pane's own commands: no parent.
+    assert!(all.rows.iter().all(|r| r.parent.is_none()));
+    let n = host.replies(CHAN).len();
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        3,
+        &Request::Parents(Box::new(Request::DetailsVia(all.rows[0].id.clone()))),
+    );
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    let Reply::Parents(inner) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("not the answer with parents");
+    };
+    assert!(matches!(*inner, Reply::DetailsVia(_)));
 }

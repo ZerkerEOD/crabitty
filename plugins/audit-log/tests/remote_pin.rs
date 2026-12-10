@@ -183,6 +183,7 @@ fn wire(e: &mut Engine, word: &str) -> WireDetails {
         lines: d.proof.lines,
         state: d.proof.state,
         remote: None,
+        parent: None,
     }
 }
 
