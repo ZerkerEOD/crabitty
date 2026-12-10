@@ -517,6 +517,7 @@ pub fn session_usage() -> String {
          \x20      {0} mcp [-t SESSION] [WHERE] [--rights LIST] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
          \x20      {0} stream --json -t TARGET [-t TARGET...] [--styled] [--history N] [--interval MS]\n\
          \x20      {0} features [--json]\n\
+         \x20      {0} history search|show|pane|panes|hosts [OPTIONS]  ({0} history --help lists them)\n\
          \x20      TARGET: SESSION[:TAB[.PANE]] | [SESSION:]%PANE-ID | @TAB-ID[.PANE]; TOKEN: --token-name NAME | --token-stdin;\n\
          \x20      SESSION, NAME: a name or the start of one | =NAME (that name only) | $ID (its id);\n\
          \x20      SRC, DST: a SESSION; TAB: a position from 1 | @TAB-ID; PANE: %PANE-ID | SESSION:%PANE-ID | SESSION:TAB.PANE;\n\
