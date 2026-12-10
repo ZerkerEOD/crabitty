@@ -89,6 +89,8 @@ pub mod plugins;
 pub mod profile;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod project_layout;
+// The one command that carries the command marks to a host over ssh.
+pub mod remote_marks;
 pub mod restore;
 pub mod search;
 pub mod selection;
