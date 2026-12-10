@@ -360,6 +360,15 @@ impl DaemonPlugins {
         if b.is_none() && lock(&self.start_failed).is_none() {
             let config = lock(&self.config).clone();
             let mut host = self.options.factory.create(&config);
+            // A pane may run a command before the host's thread has read
+            // which plugins it has and started one that listens to
+            // commands: kept for it from now (the host claims the log and
+            // lets it go when none listens).
+            if config.plugins.enabled {
+                self.options
+                    .commands
+                    .hold_for_start(Instant::now() + crabitty_core::events::MAX_START_HOLD);
+            }
             let start = BridgeStart {
                 waker: self.options.waker.clone(),
                 panes: self.options.panes.clone(),
@@ -371,6 +380,7 @@ impl DaemonPlugins {
                     *b = Some(host);
                 }
                 Err(e) => {
+                    self.options.commands.cancel_start_hold();
                     *lock(&self.start_failed) = Some(e.to_string());
                     self.options.waker.wake();
                 }

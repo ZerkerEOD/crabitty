@@ -1889,6 +1889,9 @@ struct LogInner {
     /// command is a command of its own lost, a later one is counted with
     /// its `begin`.
     held_first_begin: Option<u64>,
+    /// Attached and held by [`CommandLog::hold_for_start`] until then,
+    /// unless a host claims it first ([`CommandLog::claim`]).
+    start_hold_until: Option<Instant>,
     queue: VecDeque<CommandEvent>,
     missed: u64,
     /// Capture events (API 1.3), apart from the 1.0 queue.
@@ -1906,6 +1909,11 @@ struct LogInner {
 
 /// Most capture events a [`CommandLog`] holds; more are counted as lost.
 pub const MAX_CAPTURE_EVENTS: usize = 4096;
+
+/// Longest time a log stays attached and held for a plugin host that is
+/// starting ([`CommandLog::hold_for_start`]) when the host never claims
+/// it; the plugin host holds it as long for a plugin that is starting.
+pub const MAX_START_HOLD: Duration = Duration::from_secs(10);
 
 /// Most panes whose command count a [`CommandLog`] keeps (the lowest id,
 /// the oldest pane, is forgotten first).
@@ -1983,6 +1991,30 @@ impl LogInner {
             });
         }
     }
+
+    fn detach(&mut self) {
+        self.attached = false;
+        self.held = false;
+        self.start_hold_until = None;
+        self.missed += self.queue.len() as u64;
+        self.queue.clear();
+        self.queue_bytes = 0;
+        // The 1.0 gap covers them: capture events are only for listeners.
+        self.capture.clear();
+        self.capture_bytes = 0;
+        self.capture_missed = 0;
+        self.held_lost = 0;
+        self.held_full = false;
+        self.held_first_begin = None;
+    }
+
+    /// A start hold nobody claimed in time ends as if nobody had been
+    /// attached: what it kept is counted as missed.
+    fn expire(&mut self, now: Instant) {
+        if self.start_hold_until.is_some_and(|t| now >= t) {
+            self.detach();
+        }
+    }
 }
 
 impl CommandLog {
@@ -1994,30 +2026,60 @@ impl CommandLog {
     /// A subscriber attached: records are kept from now on.
     pub fn attach(&self) {
         let mut i = lock(&self.inner);
+        i.start_hold_until = None;
         i.attached = true;
         i.flush_gap();
     }
 
     /// The subscriber left: records are counted only.
     pub fn detach(&self) {
-        let mut i = lock(&self.inner);
-        i.attached = false;
-        i.held = false;
-        i.missed += i.queue.len() as u64;
-        i.queue.clear();
-        i.queue_bytes = 0;
-        // The 1.0 gap covers them: capture events are only for listeners.
-        i.capture.clear();
-        i.capture_bytes = 0;
-        i.capture_missed = 0;
-        i.held_lost = 0;
-        i.held_full = false;
-        i.held_first_begin = None;
+        lock(&self.inner).detach();
     }
 
     /// Whether a subscriber is attached.
     pub fn is_attached(&self) -> bool {
-        lock(&self.inner).attached
+        let mut i = lock(&self.inner);
+        i.expire(Instant::now());
+        i.attached
+    }
+
+    /// A plugin host is about to start (its thread has not read which
+    /// plugins it has yet): the log is attached and held from now, so a
+    /// command a pane runs before the host has started a plugin that
+    /// listens to commands is kept for it (within the held bounds). The
+    /// host claims the log when it starts ([`Self::claim`]) and then ends
+    /// the hold by its own rules; unclaimed by `until`, the log is let go
+    /// as if nobody had been attached. Nothing changes when the log is
+    /// already attached.
+    pub fn hold_for_start(&self, until: Instant) {
+        let mut i = lock(&self.inner);
+        i.expire(Instant::now());
+        if i.attached {
+            return;
+        }
+        i.attached = true;
+        i.flush_gap();
+        i.held = true;
+        i.start_hold_until = Some(until);
+    }
+
+    /// The host that was to start did not: a start hold is let go (as if
+    /// nobody had been attached). Nothing else changes.
+    pub fn cancel_start_hold(&self) {
+        let mut i = lock(&self.inner);
+        if i.start_hold_until.is_some() {
+            i.detach();
+        }
+    }
+
+    /// The plugin host takes the log over: a start hold no longer ends on
+    /// its own. Whether the log is attached (and so held, after a start
+    /// hold).
+    pub fn claim(&self) -> bool {
+        let mut i = lock(&self.inner);
+        i.expire(Instant::now());
+        i.start_hold_until = None;
+        i.attached
     }
 
     /// Holds the log for a plugin that is starting (`true`), or ends the
@@ -2055,6 +2117,7 @@ impl CommandLog {
     /// so that a subscriber will be handed it.
     pub fn push(&self, record: CommandRecord) -> bool {
         let mut i = lock(&self.inner);
+        i.expire(Instant::now());
         if !i.attached {
             i.missed += 1;
             return false;
@@ -2088,6 +2151,7 @@ impl CommandLog {
     /// queue is full. `true` when it was kept.
     pub fn push_capture(&self, event: crate::plugins::CaptureEvent) -> bool {
         let mut i = lock(&self.inner);
+        i.expire(Instant::now());
         if !i.attached {
             return false;
         }
@@ -2354,6 +2418,42 @@ mod tests {
         assert_eq!(log.drain(), [CommandEvent::Finished(record(-2))]);
         log.detach();
         assert!(!log.is_attached());
+    }
+
+    /// Broken, this shows a log handed to a starting plugin host not kept
+    /// (a command before the host's first turn counted as missed), kept
+    /// for ever when the host never takes it, or left attached after a
+    /// host that did not start.
+    #[test]
+    fn a_start_hold_keeps_commands_until_the_host_takes_it_or_lets_them_go() {
+        let log = CommandLog::new();
+        log.hold_for_start(Instant::now() + Duration::from_secs(3600));
+        assert!(log.is_attached() && log.is_held());
+        assert!(log.push(record(1)));
+        assert!(log.claim());
+        log.hold(false);
+        assert_eq!(log.drain(), [CommandEvent::Finished(record(1))]);
+        // Never taken: let go when its time is up, what it kept missed.
+        let log = CommandLog::new();
+        log.hold_for_start(Instant::now() + Duration::from_millis(20));
+        assert!(log.push(record(2)));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!log.push(record(3)));
+        assert!(!log.is_attached() && !log.is_held());
+        assert!(!log.claim());
+        log.attach();
+        assert_eq!(log.drain(), [CommandEvent::Gap { missed: 2 }]);
+        // The host did not start.
+        let log = CommandLog::new();
+        log.hold_for_start(Instant::now() + Duration::from_secs(3600));
+        log.cancel_start_hold();
+        assert!(!log.is_attached());
+        // Already attached: nothing changes either way.
+        log.attach();
+        log.hold_for_start(Instant::now() + Duration::from_secs(3600));
+        assert!(!log.is_held());
+        log.cancel_start_hold();
+        assert!(log.is_attached());
     }
 
     /// Broken, this shows records or capture events of a log held for a
