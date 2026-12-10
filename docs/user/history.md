@@ -57,13 +57,15 @@ can change. Press Enter on a line for its details, then the number in front of a
 - **Search remote systems: Off** (or On). **Turn on** adds marked computers to the search.
 - **Marked computers to search:** the group, the tag or the computers chosen, or "none chosen".
 - One line for each group and each tag that has marked computers, such as "acme: 5 marked
-  computers". **Search these computers** chooses that group or tag.
+  computers". **Search these computers** chooses that group or tag and turns **Search remote
+  systems** on.
 - One line for each marked computer, with its group, its environment and how it stands, such as
   "[x] web1 · acme · prod: 12 results", "[ ] db1 · acme: left out" or "[ ] db2 · other: not in
   this search". A computer that could not be read has no box: its line ends with the reason.
 
 The actions on a computer's line are **Leave out of this search** (or **Include in this
-search**), **Search only this computer**, **Try again** when it could not be read, **Sign in to
+search**), **Search only this computer** (it reads that computer alone and turns **Search this
+computer** off), **Try again** when it could not be read, **Sign in to
 NAME…** when it needs sign-in, and **Accept the new audit key** when its audit key changed. Each
 action takes you back to your search, run again.
 

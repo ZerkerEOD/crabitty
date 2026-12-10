@@ -19,7 +19,8 @@ kept by the SSH Manager, not in your ssh configuration. The history search uses 
 ## Include in history search
 
 A host with **Include in history search** switched on is a "marked computer": a search with
-**Search remote systems** on, or with `on:remote` or `on:group:…`, may read its audit log. The
+**Search remote systems** on (one group, one tag or chosen computers at a time), or with
+`on:remote`, may read its audit log. The
 form says: "When the history search includes remote systems, this computer is contacted without
 a password prompt and your search words are sent to it."
 
