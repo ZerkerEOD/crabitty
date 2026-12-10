@@ -70,6 +70,8 @@ mod shellexec;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod view_report;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod waker;
 
 #[cfg(windows)]

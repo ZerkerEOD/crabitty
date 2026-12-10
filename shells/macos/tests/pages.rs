@@ -15,6 +15,12 @@
 //! (`scripts/stage-bundled-plugins.sh`) and the parent links that folder
 //! beside this test. Without them the plugin checks fail and say so.
 //!
+//! The audit log's History tab is driven as a person drives it: a command
+//! typed into the window's pane, its search typed into the tab, Up and
+//! Enter to the page about what is searched, Esc back. What the tab holds
+//! is read from the model the window draws it from
+//! (`pages_testing::view_facts`).
+//!
 //! Pictures of the windows go to `SMOKE_SHOTS` when it is set.
 
 #[cfg(not(target_os = "macos"))]
@@ -79,6 +85,129 @@ mod mac {
     /// The system's number of form window `key` (for a picture).
     fn form_number(key: u64) -> isize {
         on_main(move || pt::window_number(key))
+    }
+
+    /// Whether a record of a command whose line holds `marker` is in an
+    /// audit log of this root (the window app's or the session daemon's
+    /// instance: a pane of a session is the daemon's).
+    fn command_logged(marker: &str) -> bool {
+        fn walk(d: &Path, marker: &str) -> bool {
+            let Ok(rd) = std::fs::read_dir(d) else {
+                return false;
+            };
+            rd.flatten().any(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, marker)
+                } else {
+                    std::fs::read(&p).is_ok_and(|b| {
+                        String::from_utf8_lossy(&b)
+                            .lines()
+                            .any(|l| l.contains("\"kind\":\"command\"") && l.contains(marker))
+                    })
+                }
+            })
+        }
+        let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
+            return false;
+        };
+        let plugin = Path::new(&data)
+            .join(crabitty_brand::DIR_NAME)
+            .join("plugins")
+            .join("io.zerkersec.audit-log");
+        walk(&plugin, marker)
+    }
+
+    /// The facts of the view tab window `key` shows, on one line.
+    fn facts_line(f: Option<&crabitty_core::views::ViewFacts>) -> String {
+        let Some(f) = f else {
+            return "no view tab shown".to_owned();
+        };
+        let hits: Vec<String> = f
+            .hits
+            .iter()
+            .take(4)
+            .map(|(s, b, t)| format!("{s}/{}/{t}", b.as_deref().unwrap_or("-")))
+            .collect();
+        let rows: Vec<&str> = f
+            .rows
+            .iter()
+            .map(String::as_str)
+            .filter(|r| !r.trim().is_empty())
+            .take(8)
+            .collect();
+        format!(
+            "crumb={:?} query={:?} hits={hits:?} selected={:?} page={:?} block={:?} rows={rows:?}",
+            f.breadcrumb, f.query, f.selected_hit, f.page_title, f.selected_block
+        )
+    }
+
+    /// The history search in the History tab of window `key`, as a person
+    /// does it: `marker` is typed as the query, the first result must be
+    /// the command and be selected, the line about what is searched above
+    /// it; Up then Enter opens the page about what is searched at its
+    /// first line; Esc goes back to the search with the query kept. Each
+    /// step says what the tab held (`history_*` lines).
+    fn history_search(key: u64, marker: &str, number: isize) {
+        use crabitty_plugin_audit_log::history::{SCOPE, SCOPE_PAGE_TITLE, line};
+        let facts = move || on_main(move || pt::view_facts(key));
+        let typed = marker.to_owned();
+        on_main(move || testing::type_text(&typed));
+        let found = wait(Duration::from_secs(30), || {
+            facts().is_some_and(|f| f.hits.iter().any(|(_, _, t)| t.contains(marker)))
+        });
+        let f = facts();
+        // The first result: the first hit that is not the line about what
+        // is searched.
+        let first_result = f
+            .as_ref()
+            .and_then(|f| f.hits.iter().position(|(s, _, _)| s != SCOPE));
+        let rule = f.as_ref().is_some_and(|f| {
+            f.query.as_deref() == Some(marker)
+                && f.hits.first().is_some_and(|(s, _, _)| s == SCOPE)
+                && first_result == Some(1)
+                && f.selected_hit == Some(1)
+                && f.hits[1].2.contains(marker)
+        });
+        say(
+            "history_found",
+            format!("{found} {rule} {}", facts_line(f.as_ref())),
+        );
+        on_main(|| pt::press_named("up"));
+        let up = wait(Duration::from_secs(5), || {
+            facts().is_some_and(|f| f.selected_hit == Some(0))
+        });
+        say(
+            "history_up",
+            format!("{up} {}", facts_line(facts().as_ref())),
+        );
+        on_main(|| pt::press_named("enter"));
+        let page = wait(Duration::from_secs(20), || {
+            facts().is_some_and(|f| {
+                f.page_title.as_deref() == Some(SCOPE_PAGE_TITLE)
+                    && f.selected_block.as_deref() == Some(line::LOCAL)
+                    && f.rows
+                        .iter()
+                        .any(|r| r.contains("Search this computer: On"))
+            })
+        });
+        say(
+            "history_page",
+            format!("{page} {}", facts_line(facts().as_ref())),
+        );
+        shot("history-page", number);
+        on_main(|| pt::press_named("escape"));
+        let back = wait(Duration::from_secs(10), || {
+            facts().is_some_and(|f| {
+                f.page_title.is_none()
+                    && f.query.as_deref() == Some(marker)
+                    && f.hits.iter().any(|(_, _, t)| t.contains(marker))
+            })
+        });
+        say(
+            "history_back",
+            format!("{back} {}", facts_line(facts().as_ref())),
+        );
     }
 
     // ------------------------------------------------------------ child
@@ -152,6 +281,24 @@ mod mac {
             ),
         );
 
+        // A command typed into the window's pane, as a person types it
+        // (AppKit key events), that the audit log records: the search
+        // below looks for it.
+        let marker = format!("histmark{}", std::process::id());
+        let prompt = wait(Duration::from_secs(30), || {
+            on_main(testing::windows).iter().any(|w| {
+                w.key == key
+                    && w.rows.iter().any(|r| {
+                        let r = r.trim_end();
+                        r.ends_with('%') || r.ends_with('$') || r.ends_with('#')
+                    })
+            })
+        });
+        let line = format!("echo {marker}");
+        on_main(move || testing::type_line(&line));
+        let logged = wait(Duration::from_secs(60), || command_logged(&marker));
+        say("history_logged", format!("prompt={prompt} logged={logged}"));
+
         // The audit log's history as a tab of the window: a view tab in the
         // tab strip, after the layout's tabs, and the one the window shows.
         // A view tab is not a tab of the layout, so the layout's count stays.
@@ -168,7 +315,17 @@ mod mac {
             .map(|w| format!("tabs={} views={:?}", w.tabs, w.view_tabs))
             .unwrap_or_default();
         say("history_tab", format!("{shown} {strip}"));
+        if shown {
+            history_search(key, &marker, win.number);
+        }
         shot("history", win.number);
+        // Esc clears the query, Esc again closes the tab.
+        if shown {
+            for _ in 0..2 {
+                on_main(|| pt::press_named("escape"));
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
 
         // The Plugins window.
         let plugins = on_main(pt::open_plugins);
@@ -520,6 +677,38 @@ mod mac {
                 "the audit log's history opens as a tab of the window",
                 get(&lines, "history_tab").starts_with("true "),
                 get(&lines, "history_tab"),
+            );
+            // Broken, the command typed into the pane would never reach
+            // an audit log (shell integration, capture or the plugin), the
+            // search would not find it, would select the line about what
+            // is searched instead of the first result (or put that line
+            // elsewhere), Up and Enter would not open the page about what
+            // is searched at its first line, or Esc would not bring the
+            // search back with its query.
+            check(
+                "a command typed into the window's pane reaches the audit log",
+                get(&lines, "history_logged").ends_with("logged=true"),
+                get(&lines, "history_logged"),
+            );
+            check(
+                "a search in the History tab finds it with the first result selected and the line about what is searched above it",
+                get(&lines, "history_found").starts_with("true true "),
+                get(&lines, "history_found"),
+            );
+            check(
+                "Up selects the line about what is searched",
+                get(&lines, "history_up").starts_with("true "),
+                get(&lines, "history_up"),
+            );
+            check(
+                "Enter on it opens the page about what is searched at its first line",
+                get(&lines, "history_page").starts_with("true "),
+                get(&lines, "history_page"),
+            );
+            check(
+                "Esc goes back to the search with its query",
+                get(&lines, "history_back").starts_with("true "),
+                get(&lines, "history_back"),
             );
             check(
                 "the Plugins window shows the audit log in a card",

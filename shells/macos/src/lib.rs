@@ -66,7 +66,7 @@ mod mac;
 pub mod testing {
     pub use crate::mac::testing::{
         WindowFacts, alert_open, click, close_window, command_key, finish, label_point, later,
-        on_main, press, run, run_serving, surface, type_line, windows,
+        on_main, press, run, run_serving, surface, type_line, type_text, windows,
     };
 }
 

@@ -74,6 +74,10 @@ crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 # a test daemon whose greeting says another build. A workspace crate,
 # test-only, already a dev-dependency of the GUI.
 crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
+# The pages test's history search names the History tab's line and page by
+# the audit log's own constants. A workspace crate, test-only, already in
+# the workspace's graph (the session executable links it).
+crabitty-plugin-audit-log = { version = "0.0.0", path = "../../plugins/audit-log" }
 
 # AppKit must run on the process's main thread, which the test harness does
 # not give a test: the end-to-end test has a `main` of its own.

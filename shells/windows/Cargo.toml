@@ -134,6 +134,11 @@ windows = { workspace = true, features = ["Win32_System_ApplicationInstallationA
 # (tests/older_daemon_e2e.rs): a test daemon whose greeting says another
 # build. A workspace crate, test-only, already a dev-dependency of the GUI.
 crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
+# The history search end to end (tests/history_e2e.rs) names the History
+# tab's line and page by the audit log's own constants. A workspace crate,
+# test-only, already in the workspace's graph (the session executable
+# links it).
+crabitty-plugin-audit-log = { version = "0.0.0", path = "../../plugins/audit-log" }
 
 [lints]
 workspace = true
