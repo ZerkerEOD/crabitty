@@ -658,6 +658,7 @@ desktop_notifications = false
 # "w" = "open_as_window"
 # "P" = "session_programs"
 # "B" = "bring_here"
+# "h" = "history"
 # ":" = "open_palette"
 # "r" = "redraw"
 # "?" = "key_help"
