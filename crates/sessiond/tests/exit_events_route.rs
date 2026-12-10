@@ -15,8 +15,8 @@
 mod support;
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crabitty_session_proto::ids::PaneId;
 use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
@@ -78,21 +78,75 @@ fn of_type(l: &[String], ty: &str) -> usize {
     l.iter().filter(|x| x.contains(&needle)).count()
 }
 
+/// When the test dropped its second client (ms since the Unix epoch, 0
+/// before), for the failure message of [`wait_for`].
+static DROPPED_SECOND_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// What the daemon says about its sessions now, for a failure message:
+/// whether its actor still answers, and for each session the connected
+/// clients and the time of the last attach or detach. A client whose
+/// detach the daemon handled is no longer counted, and the time is at or
+/// after its drop; one whose connection the daemon took for lost (its slot
+/// waits for a resume) is not counted either, but the time stays at its
+/// attach; one the daemon has not seen go is still counted.
+fn daemon_probe(td: &TestDaemon) -> String {
+    let c = td.connect();
+    c.send(ControlMsg::ListSessions { dormant: false });
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match c.recv_control(left) {
+            Some(ControlMsg::SessionList { sessions }) => {
+                let list: Vec<String> = sessions
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{:?} (id {}): {} connected, last attach or detach {:?} ms",
+                            s.name, s.id.0, s.clients, s.last_attached_ms
+                        )
+                    })
+                    .collect();
+                return format!(
+                    "the daemon answered at {} ms: [{}]; the second client was dropped at {} ms",
+                    now_ms(),
+                    list.join("; "),
+                    DROPPED_SECOND_MS.load(Ordering::Relaxed)
+                );
+            }
+            Some(_) if !left.is_zero() => {}
+            _ => {
+                return "the daemon's actor did not answer a session list within 5 s".into();
+            }
+        }
+    }
+}
+
 /// Waits until channel `ch` has `n` lines of type `ty`.
-fn wait_for(state: &Path, ch: &str, ty: &str, n: usize) {
+fn wait_for(td: &TestDaemon, ch: &str, ty: &str, n: usize) {
+    let state = td.state_dir();
     let until = Instant::now() + support::T;
     loop {
-        let l = lines(state, ch);
+        let l = lines(&state, ch);
         if of_type(&l, ty) >= n {
             return;
         }
         if Instant::now() >= until {
             // What the daemon raised and how each delivery went: tells a
-            // missing event from a delivery that did not happen.
+            // missing event from a delivery that did not happen. What the
+            // daemon holds now: tells an event never raised (a client still
+            // counted, or its slot kept for a resume) from one the event
+            // bus lost (the detach handled), and a stuck daemon from both.
             let log = std::fs::read_to_string(state.join("sessiond").join("events.log"))
                 .unwrap_or_default();
+            let probe = daemon_probe(td);
             panic!(
-                "{ch}: no {n} × {ty} within {:?}; got {l:#?}\nevents.log:\n{log}",
+                "{ch}: no {n} × {ty} within {:?}; got {l:#?}\nevents.log:\n{log}\ndaemon: {probe}",
                 support::T
             );
         }
@@ -113,7 +167,7 @@ fn every_event_type_reaches_its_channels_once() {
 
     // session.created
     let mut a = Client::attach(&td, ClientKind::Gui, "events", true, 100, 30, |_| {});
-    wait_for(&state, "all", "session.created", 1);
+    wait_for(&td, "all", "session.created", 1);
     let p1 = *td.scripts().started().last().expect("a pane");
     let c1 = a.core_of(p1);
     let o = a.intent(Intent::Split {
@@ -126,29 +180,30 @@ fn every_event_type_reaches_its_channels_once() {
 
     // client.reattached, client.detached
     let b = Client::attach(&td, ClientKind::Tui, "events", false, 100, 30, |_| {});
-    wait_for(&state, "all", "client.reattached", 1);
+    wait_for(&td, "all", "client.reattached", 1);
+    DROPPED_SECOND_MS.store(now_ms(), Ordering::Relaxed);
     drop(b);
-    wait_for(&state, "all", "client.detached", 1);
+    wait_for(&td, "all", "client.detached", 1);
 
     // bell, osc.notify twice (the cooldown keeps the second off `cool`)
     let s = td.scripts();
     s.output(p1, b"\x07");
-    wait_for(&state, "all", "bell", 1);
+    wait_for(&td, "all", "bell", 1);
     s.output(p1, b"\x1b]9;first\x07");
-    wait_for(&state, "all", "osc.notify", 1);
+    wait_for(&td, "all", "osc.notify", 1);
     s.output(p1, b"\x1b]9;second\x07");
-    wait_for(&state, "all", "osc.notify", 2);
+    wait_for(&td, "all", "osc.notify", 2);
 
     // output.matched from a trigger (a completed line)
     s.output(p1, b"\x1b[32mDeployment succeeded\x1b[m\r\n");
-    wait_for(&state, "all", "output.matched", 1);
+    wait_for(&td, "all", "output.matched", 1);
 
     // command.finished (OSC 133 C then D after long_command)
     s.output(p2, b"\x1b]133;A\x07$ \x1b]133;B\x07");
     s.output(p2, b"\x1b]133;C\x07");
     std::thread::sleep(Duration::from_millis(1300));
     s.output(p2, b"\x1b]133;D;2\x07");
-    wait_for(&state, "all", "command.finished", 1);
+    wait_for(&td, "all", "command.finished", 1);
 
     // activity and silence from monitors set by the client
     let c2 = a.core_of(p2);
@@ -159,7 +214,7 @@ fn every_event_type_reaches_its_channels_once() {
     });
     assert!(matches!(o, IntentOutcome::Applied { .. }), "{o:?}");
     s.output(p2, b"tick\r\n");
-    wait_for(&state, "all", "silence", 1);
+    wait_for(&td, "all", "silence", 1);
     let o = a.intent(Intent::SetMonitor {
         pane: PaneId(c1.0),
         activity: true,
@@ -169,11 +224,11 @@ fn every_event_type_reaches_its_channels_once() {
     // `activity` needs the pane quiet for monitor.quiet_for (10 s) first.
     std::thread::sleep(Duration::from_millis(10_500));
     s.output(p1, b"after a quiet stretch\r\n");
-    wait_for(&state, "all", "activity", 1);
+    wait_for(&td, "all", "activity", 1);
 
     // pane.exited with a non-zero code (the `cond` rule's conditions hold)
     s.exit(p2, 3);
-    wait_for(&state, "all", "pane.exited", 1);
+    wait_for(&td, "all", "pane.exited", 1);
 
     // transport.lost / transport.restored, raised by the client
     let lost = a.transport.lost.load(Ordering::Relaxed);
@@ -191,7 +246,7 @@ fn every_event_type_reaches_its_channels_once() {
         });
         assert!(matches!(r, Ok(ControlMsg::Done)), "{r:?}");
     }
-    wait_for(&state, "all", "session.exited", 1);
+    wait_for(&td, "all", "session.exited", 1);
     std::thread::sleep(Duration::from_millis(500));
 
     // Exactly the expected deliveries.
