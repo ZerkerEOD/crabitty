@@ -12,13 +12,15 @@
 //! is hand-written here.
 #![allow(missing_docs, unsafe_code, clippy::all)]
 
-/// The plugin world of API 1.4, `plugin-ext4`: the 1.0 `plugin` world, the
+/// The plugin world of API 1.6, `plugin-ext6`: the 1.0 `plugin` world, the
 /// 1.1 imports `events2`, `hooks`, `channels`, `sessions`, `terminal2`
 /// with their optional exports, the 1.2 imports `windows` and `sessions2`
 /// with the optional export `windows-guest`, the 1.3 imports `views`,
 /// `capture` and `channels3` with the optional exports `views-guest` and
-/// `capture-guest` (`crate::calls_1_3`), and the 1.4 import `sessions3`
-/// (`crate::remote`). The linker serves
+/// `capture-guest` (`crate::calls_1_3`), the 1.4 import `sessions3`
+/// (`crate::remote`), and the 1.6 imports `shares`, `channels4`,
+/// `terminal3` and `profiles2` with the optional exports `capture2-guest`
+/// and `terminal3-guest` (`crate::calls_1_6`). The linker serves
 /// every import of it; a component built for an older world imports a
 /// subset and links unchanged, and the host looks each later export up
 /// optionally (as for `links`), so components without them load as
@@ -28,7 +30,7 @@
 pub mod plugin {
     wasmtime::component::bindgen!({
         path: "../plugin-api/wit",
-        world: "plugin-ext4",
+        world: "plugin-ext6",
     });
 }
 

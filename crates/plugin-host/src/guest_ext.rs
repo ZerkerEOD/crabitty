@@ -512,6 +512,9 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
             lock(&shared.events).add_lost(capture_lost, cmd);
         }
     }
+    // API 1.6: what the terminal knows about ssh panes, and marks that
+    // failed.
+    let more_1_6 = crate::calls_1_6::deliver(shared, inst)?;
     // Window events (API 1.2): one call each, as many as the rate allows
     // now; the rest waits for the next round.
     while let Some(event) = ext.windows.next_event(std::time::Instant::now()) {
@@ -524,5 +527,6 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
         || !lock(&ext.t2_events).is_empty()
         || !lock(&ext.capture).is_empty()
         || capture_lost > 0
+        || more_1_6
         || ext.windows.waiting())
 }

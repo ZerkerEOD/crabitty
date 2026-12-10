@@ -363,6 +363,9 @@ pub struct ExtState {
     /// Why channels to a host closed (`channels3.close-detail`), oldest
     /// first, at most [`MAX_CLOSE_DETAILS`].
     pub close_details: Mutex<std::collections::VecDeque<(u64, String)>>,
+    /// API 1.6: close kinds, and the `pane-via` and `ssh-marks-failed`
+    /// events waiting for delivery.
+    pub ext6: crate::calls_1_6::Ext6,
 }
 
 impl Default for ExtState {
@@ -383,6 +386,7 @@ impl Default for ExtState {
             no_capture_export: AtomicBool::new(false),
             windows: crate::window_calls::PluginWindows::default(),
             close_details: Mutex::default(),
+            ext6: crate::calls_1_6::Ext6::default(),
         }
     }
 }

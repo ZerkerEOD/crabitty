@@ -18,8 +18,8 @@ use crate::activation::Failure;
 use crate::aot::{AotCache, AotError, AotKey};
 use crate::bindings::plugin::crabitty::plugin::{events as ev, ui};
 use crate::bindings::plugin::exports::crabitty::plugin::{
-    capture_guest, channels_guest, events2_guest, guest, hooks_guest, links, notify_channel,
-    terminal2_guest, views_guest, windows_guest,
+    capture_guest, capture2_guest, channels_guest, events2_guest, guest, hooks_guest, links,
+    notify_channel, terminal2_guest, terminal3_guest, views_guest, windows_guest,
 };
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -200,6 +200,9 @@ struct ExtIndices {
     /// API 1.3.
     capture: Option<capture_guest::GuestIndices>,
     views: Option<views_guest::GuestIndices>,
+    /// API 1.6.
+    capture2: Option<capture2_guest::GuestIndices>,
+    terminal3: Option<terminal3_guest::GuestIndices>,
 }
 
 /// The API 1.1 exports of one instance.
@@ -215,6 +218,9 @@ pub struct ExtExports {
     /// API 1.3.
     capture: Option<capture_guest::Guest>,
     views: Option<views_guest::Guest>,
+    /// API 1.6.
+    capture2: Option<capture2_guest::Guest>,
+    terminal3: Option<terminal3_guest::Guest>,
 }
 
 impl ExtExports {
@@ -246,6 +252,8 @@ impl Linked {
             windows: windows_guest::GuestIndices::new(&pre).ok(),
             capture: capture_guest::GuestIndices::new(&pre).ok(),
             views: views_guest::GuestIndices::new(&pre).ok(),
+            capture2: capture2_guest::GuestIndices::new(&pre).ok(),
+            terminal3: terminal3_guest::GuestIndices::new(&pre).ok(),
         };
         Ok(Self {
             pre,
@@ -314,6 +322,14 @@ impl Linked {
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
             views: x
                 .views
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            capture2: x
+                .capture2
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            terminal3: x
+                .terminal3
                 .as_ref()
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
         };
@@ -729,6 +745,23 @@ pub(crate) trait Guest {
         Ok(None)
     }
 
+    /// `capture2-guest.on-pane-via` (API 1.6); `false` without the
+    /// export.
+    fn on_pane_via(
+        &mut self,
+        vias: &[crabitty_plugin_rpc::hosts::PaneVia],
+    ) -> Result<bool, Failure> {
+        let _ = vias;
+        Ok(false)
+    }
+
+    /// `terminal3-guest.on-ssh-marks-failed` (API 1.6); `false` without
+    /// the export.
+    fn on_ssh_marks_failed(&mut self, pane: u64, alias: &str) -> Result<bool, Failure> {
+        let _ = (pane, alias);
+        Ok(false)
+    }
+
     /// `notify-channel.validate`; `None` without the export.
     fn notify_validate(
         &mut self,
@@ -847,6 +880,32 @@ impl Guest for Instance {
         let b: Vec<_> = batch.iter().map(crate::guest_ext::capture_event).collect();
         self.call("on-capture-events", timeout, move |s, _| {
             g.call_on_capture_events(s, &b)
+        })?;
+        Ok(true)
+    }
+
+    fn on_pane_via(
+        &mut self,
+        vias: &[crabitty_plugin_rpc::hosts::PaneVia],
+    ) -> Result<bool, Failure> {
+        let Some(g) = self.ext.capture2.clone() else {
+            return Ok(false);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let b: Vec<_> = vias.iter().map(crate::calls_1_6::guest_via).collect();
+        self.call("on-pane-via", timeout, move |s, _| {
+            g.call_on_pane_via(s, &b)
+        })?;
+        Ok(true)
+    }
+
+    fn on_ssh_marks_failed(&mut self, pane: u64, alias: &str) -> Result<bool, Failure> {
+        let Some(g) = self.ext.terminal3.clone() else {
+            return Ok(false);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        self.call("on-ssh-marks-failed", timeout, move |s, _| {
+            g.call_on_ssh_marks_failed(s, pane, alias)
         })?;
         Ok(true)
     }

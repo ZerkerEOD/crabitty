@@ -46,6 +46,7 @@ use crate::pluginlog::PluginLog;
 use crate::runtime::{Limits, Runtime};
 use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
 
+mod ext6_loop;
 pub mod remote_loop;
 mod view_loop;
 mod window_loop;
@@ -300,8 +301,11 @@ pub enum HostMsg {
         chan: u64,
         /// Why, as the plugin's `closed` reason.
         reason: crabitty_core::plugins::ChannelEnd,
-        /// Why, as one sentence (cleaned by the core).
+        /// Why, as one sentence (cleaned by the core; empty when there is
+        /// none).
         why: String,
+        /// Why, as a kind (`channels4.close-kind`, API 1.6).
+        kind: Option<crabitty_core::plugins::ReachKind>,
     },
     /// `channels3.open-host` of an instance (GUI side): queued for the
     /// process while the instance is the slot's current one.
@@ -318,6 +322,31 @@ pub enum HostMsg {
         serving: String,
         /// Channel name.
         name: String,
+        /// `channels4.open-host-quiet` (API 1.6): the wait in
+        /// milliseconds, already held to its bounds. `None`: an ordinary
+        /// open.
+        quiet: Option<u32>,
+    },
+    /// `shares.read` (API 1.6): what the host knows of the publishing
+    /// plugin (`None`: not installed).
+    SharePublisher {
+        /// The publisher's id.
+        plugin: String,
+        /// The answer.
+        reply: Sender<Option<crate::calls_1_6::Publisher>>,
+    },
+    /// What the terminal knows about the connection of a pane (API 1.6,
+    /// `PluginBridge::pane_via`).
+    PaneVia(crabitty_core::plugins::PaneVia),
+    /// A pane `plugin` opened with command marks ended without one (API
+    /// 1.6, `PluginBridge::ssh_marks_failed`).
+    SshMarksFailed {
+        /// The plugin that opened the pane.
+        plugin: String,
+        /// The pane.
+        pane: u64,
+        /// The alias it connected to.
+        alias: String,
     },
     /// Bus events (`events2`, `onEvent:<pattern>`).
     Bus(Vec<BusEvent>),
@@ -1396,6 +1425,7 @@ impl HostLoop {
             if self.muxes.remove(&p.0).is_some() {
                 self.env.panes.subscribe_output(*p, None);
             }
+            self.remote.vias.forget(p.0);
         }
         let Some((kind, pane)) = crate::events::kind_of(&event) else {
             return;
@@ -2231,6 +2261,10 @@ impl HostLoop {
                     env: p.env.clone(),
                     theme: p.theme.clone(),
                     keywords: p.keywords.clone(),
+                    ssh: p
+                        .ssh
+                        .as_ref()
+                        .and_then(|x| crate::calls_1_6::launch_of_cached(x, id)),
                 });
             }
         }
@@ -2642,8 +2676,13 @@ impl HostLoop {
             HostMsg::ChannelOpen(o) => self.channel_opened(o),
             HostMsg::ChannelData { chan, bytes } => self.channel_data(chan, bytes),
             HostMsg::ChannelClose { chan, reason } => self.channel_closed(chan, reason),
-            HostMsg::ChannelFailed { chan, reason, why } => {
-                self.channel_failed(chan, reason, &why);
+            HostMsg::ChannelFailed {
+                chan,
+                reason,
+                why,
+                kind,
+            } => {
+                self.channel_failed(chan, reason, &why, kind);
             }
             HostMsg::OpenHost {
                 plugin,
@@ -2652,11 +2691,21 @@ impl HostLoop {
                 host,
                 serving,
                 name,
+                quiet,
             } => {
                 if self.is_current(&plugin, generation) {
-                    self.open_host(&plugin, chan, host, serving, name);
+                    self.open_host(&plugin, chan, host, serving, name, quiet);
                 }
             }
+            HostMsg::SharePublisher { plugin, reply } => {
+                let _ = reply.send(self.share_publisher(&plugin));
+            }
+            HostMsg::PaneVia(via) => self.pane_via(via),
+            HostMsg::SshMarksFailed {
+                plugin,
+                pane,
+                alias,
+            } => self.ssh_marks_failed(&plugin, pane, &alias),
             HostMsg::Bus(events) => self.bus(events),
             HostMsg::Session(s) => self.session_activity(s),
             HostMsg::CommandStarted(c) => self.command_started(c),
@@ -3062,6 +3111,7 @@ mod generation_tests {
                 env: Vec::new(),
                 keywords: String::new(),
                 theme: None,
+                ssh: None,
             }],
         }
     }

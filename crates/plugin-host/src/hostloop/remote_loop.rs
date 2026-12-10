@@ -139,6 +139,9 @@ pub struct LoopRemote {
     next_summary: Instant,
     /// Capture of command output (API 1.3; `crate::capture`).
     pub(crate) capture: crate::capture::Pump,
+    /// What the terminal knows about the connection of ssh panes (API
+    /// 1.6), until each closes.
+    pub(crate) vias: crate::calls_1_6::Vias,
 }
 
 impl LoopRemote {
@@ -152,6 +155,7 @@ impl LoopRemote {
             stopped: Vec::new(),
             next_summary: Instant::now() + SUMMARY_INTERVAL,
             capture: crate::capture::Pump::new(),
+            vias: crate::calls_1_6::Vias::default(),
         }
     }
 
@@ -708,7 +712,13 @@ impl HostLoop {
     /// sentence goes to the opener's log and is kept for its
     /// `channels3.close-detail`, then the channel closes as
     /// [`channel_closed`](Self::channel_closed) closes it.
-    pub(super) fn channel_failed(&mut self, chan: u64, reason: ChannelEnd, why: &str) {
+    pub(super) fn channel_failed(
+        &mut self,
+        chan: u64,
+        reason: ChannelEnd,
+        why: &str,
+        kind: Option<crabitty_core::plugins::ReachKind>,
+    ) {
         let owner = self
             .remote
             .chan_owner
@@ -722,13 +732,20 @@ impl HostLoop {
                 .as_ref()
                 .and_then(|sh| lock(&sh.ext.channels).get(&chan).map(|c| c.name.clone()))
                 .unwrap_or_default();
-            s.log.host(&crate::sanitize::line(
-                &format!("channel {name}: {why}"),
-                MAX_FAILURE_LINE,
-            ));
-            // Kept before `closed` is queued, so the plugin finds it.
+            if !why.trim().is_empty() {
+                s.log.host(&crate::sanitize::line(
+                    &format!("channel {name}: {why}"),
+                    MAX_FAILURE_LINE,
+                ));
+            }
+            // Kept before `closed` is queued, so the plugin finds them.
             if let Some(sh) = &s.shared {
-                sh.ext.keep_close_detail(chan, why);
+                if !why.trim().is_empty() {
+                    sh.ext.keep_close_detail(chan, why);
+                }
+                if let Some(kind) = kind {
+                    sh.ext.ext6.keep_close_kind(chan, kind);
+                }
             }
         }
         self.channel_closed(chan, reason);
@@ -745,6 +762,7 @@ impl HostLoop {
         host: Option<String>,
         serving: String,
         name: String,
+        quiet: Option<u32>,
     ) {
         let open = self
             .slot_idx(plugin)
@@ -757,6 +775,7 @@ impl HostLoop {
                 host,
                 plugin: serving,
                 name,
+                quiet,
             });
         }
     }
@@ -954,9 +973,15 @@ impl HostLoop {
         options: crabitty_core::capture::CaptureOptions,
     ) {
         let was = self.remote.capture.is_on();
+        let asked = self.remote.capture.asked(plugin, generation);
         self.remote.capture.ask(plugin, generation, on, options);
         if was != self.remote.capture.is_on() {
             self.update_subscriptions();
+        }
+        // Capture starts for this instance: what is known about the ssh
+        // panes open now (API 1.6).
+        if on && !asked {
+            self.vias_to(plugin);
         }
         self.pump_capture(Instant::now());
     }

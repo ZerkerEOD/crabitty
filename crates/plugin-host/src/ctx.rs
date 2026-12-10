@@ -554,12 +554,27 @@ fn env_name_ok(k: &str) -> bool {
 
 impl profiles::Host for PluginCtx {
     fn set_profiles(&mut self, list: Vec<profiles::Profile>) -> R<()> {
+        self.set_profiles_with(list.into_iter().map(|p| (p, None)).collect())
+    }
+}
+
+impl PluginCtx {
+    /// `profiles.set-profiles`, and `profiles2.set-profiles` (API 1.6) with
+    /// the ssh facts the caller checked: a profile with them carries the
+    /// argv the host built, whose executable the caller checked too.
+    pub(crate) fn set_profiles_with(
+        &mut self,
+        list: Vec<(
+            profiles::Profile,
+            Option<crabitty_plugin_api::index::CachedSsh>,
+        )>,
+    ) -> R<()> {
         self.need(Capability::Profiles)?;
         if list.len() > 1000 {
             return Err(Error::Invalid("at most 1000 profiles".into()));
         }
         let mut out = Vec::with_capacity(list.len());
-        for p in list {
+        for (p, ssh) in list {
             if p.name.is_empty()
                 || p.name.chars().count() > 64
                 || p.name.contains('/')
@@ -573,7 +588,9 @@ impl profiles::Host for PluginCtx {
                 .and_then(|a| std::path::Path::new(a).file_name())
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| Error::Invalid("profile argv is empty".into()))?;
-            if let Check::Denied(n) = self.shared.grants.pane_open(Some(exe)) {
+            if ssh.is_none()
+                && let Check::Denied(n) = self.shared.grants.pane_open(Some(exe))
+            {
                 return Err(Error::Denied(n));
             }
             if p.argv.iter().any(|a| a.contains('\0')) || p.argv.len() > 256 {
@@ -593,6 +610,7 @@ impl profiles::Host for PluginCtx {
                 env: p.env.into_iter().map(|kv| (kv.key, kv.value)).collect(),
                 keywords: sanitize::line(&p.keywords, 256),
                 theme: p.theme.map(|t| sanitize::line(&t, 128)),
+                ssh,
             });
         }
         self.rate()?;
@@ -1329,7 +1347,7 @@ impl settings::Host for PluginCtx {
 /// shim. Built once per engine.
 pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginCtx>> {
     let mut linker = Linker::new(engine);
-    crate::bindings::plugin::PluginExt4::add_to_linker::<
+    crate::bindings::plugin::PluginExt6::add_to_linker::<
         PluginCtx,
         wasmtime::component::HasSelf<PluginCtx>,
     >(&mut linker, |c| c)?;
