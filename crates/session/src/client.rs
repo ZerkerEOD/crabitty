@@ -1605,11 +1605,20 @@ mod reading {
                         h.search(api, side, &query, next.as_deref(), max, ctx)
                     });
                     let windows = self.reading.has_window_log();
+                    // Which hit a first page selects, as the window asks it
+                    // (`views2-guest.selected-at-first`): its first result.
+                    let selected = if next.is_none() {
+                        self.history.selected_at_first(&query)
+                    } else {
+                        None
+                    };
                     ViewAnswer::Hits(r.map(|hits| {
                         let mut hits = convert::hits(hits);
+                        let named = selected.and_then(|i| hits.hits.get(i as usize)).cloned();
                         // A computer is read here when it is marked, or for
                         // one search with on:NAME; not added by name.
                         hits.hits.retain(|h| h.source != history::ADD_HOST);
+                        hits.selected = named.and_then(|n| hits.hits.iter().position(|h| *h == n));
                         // Without a windows' log of this computer to read,
                         // its absence is said by the screen's own line.
                         if !windows {
@@ -3546,19 +3555,21 @@ mod history_tests {
             screen.sources.iter().any(|s| s.sessions_on == "box"),
             "the logs are named"
         );
-        // Down to the command (the first hit says what is searched), then
-        // Enter: its pane's play-by-play.
-        let at = screen
-            .nav
-            .hits_shown()
-            .unwrap()
-            .iter()
-            .position(|h| h.title.contains("make test-marker"))
-            .unwrap();
-        for _ in 0..at {
-            let fx = screen.nav.key(ViewKey::Down);
-            screen.apply(fx);
-        }
+        // The first hit says what is searched; the command, the first
+        // result, is selected below it, so Enter opens its pane's
+        // play-by-play at once.
+        assert_eq!(
+            screen.nav.hits_shown().unwrap()[0].source,
+            crabitty_plugin_audit_log::history::SCOPE
+        );
+        assert!(
+            screen
+                .nav
+                .selected_hit()
+                .is_some_and(|h| h.title.contains("make test-marker")),
+            "{:?}",
+            screen.nav.selected_hit()
+        );
         let fx = screen.nav.key(ViewKey::Enter);
         screen.apply(fx);
         screen.until(&b, "the play-by-play", |nav| {

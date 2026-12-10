@@ -135,6 +135,10 @@ struct SearchState {
     hits: Vec<Hit>,
     rows: Vec<Range<usize>>,
     selected: Option<usize>,
+    /// The person moved the selection since these hits' query was first
+    /// answered: an answer to the same query again keeps it where it is.
+    /// Otherwise the page's own first selection applies.
+    moved: bool,
     next: Option<String>,
     note: Option<String>,
     pending: bool,
@@ -150,6 +154,7 @@ impl SearchState {
             hits: Vec::new(),
             rows: Vec::new(),
             selected: None,
+            moved: false,
             next: None,
             note: None,
             pending: false,
@@ -550,6 +555,7 @@ impl ViewNav {
             sel
         };
         s.selected = sel;
+        s.moved = true;
         let mut fx = vec![ViewEffect::Redraw];
         fx.extend(self.maybe_more_hits());
         fx
@@ -826,10 +832,17 @@ impl ViewNav {
         s.shown = Some(query);
         s.hits = h.hits;
         s.cuts = cuts;
-        s.selected = match (s.hits.len(), same, s.selected) {
+        // The page says which hit is selected first (a line about the
+        // search above its first result, reached with Up); the person's own
+        // choice on an answer to the same query again stays.
+        let first = h.selected.filter(|i| *i < s.hits.len()).unwrap_or(0);
+        if !same {
+            s.moved = false;
+        }
+        s.selected = match (s.hits.len(), same && s.moved, s.selected) {
             (0, _, _) => None,
             (n, true, Some(i)) => Some(i.min(n - 1)),
-            _ => Some(0),
+            _ => Some(first),
         };
         let (bytes, rows) = replay::replay_hits_from(&s.hits, 0, &self.zone, self.width);
         s.rows = rows;
@@ -974,6 +987,15 @@ impl ViewNav {
                 Some(r.start..r.start + r.header)
             }
             Screen::Details(_) => None,
+        }
+    }
+
+    /// The selected hit of a search.
+    #[must_use]
+    pub fn selected_hit(&self) -> Option<&Hit> {
+        match &self.screen {
+            Screen::Search(s) => s.selected.and_then(|i| s.hits.get(i)),
+            _ => None,
         }
     }
 

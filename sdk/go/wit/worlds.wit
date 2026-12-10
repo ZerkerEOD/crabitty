@@ -218,8 +218,9 @@ world service-ext5 {
 /// (`shares`), channels to a host that never ask for anything and why a
 /// channel to a host closed (`channels4`), panes that connect with ssh
 /// (`terminal3`, with its event in `terminal3-guest`), profiles with ssh
-/// facts (`profiles2`), and what the terminal knows about the connection
-/// of a pane (`capture2-guest`). Each new import is gated by a capability
+/// facts (`profiles2`), what the terminal knows about the connection of
+/// a pane (`capture2-guest`), and which hit of a view's search page is
+/// selected first (`views2-guest`). Each new import is gated by a capability
 /// or a manifest declaration; each new export has an SDK default and the
 /// types of its own or of `types`, so a component built for this world
 /// still links on a host that serves an older world: it imports only what
@@ -234,6 +235,7 @@ world plugin-ext6 {
 
     export capture2-guest;
     export terminal3-guest;
+    export views2-guest;
 }
 
 /// API 1.6 for service-tier plugins: `service-ext5` plus everything

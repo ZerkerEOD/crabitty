@@ -163,6 +163,9 @@ struct ServiceGuest {
     /// The plugin answered `channels2-guest.on-channel-peer` `failed`
     /// (built before it): not asked again.
     no_peer: bool,
+    /// The plugin answered `views2-guest.selected-at-first` `failed`
+    /// (built before API 1.6 had it): not asked again.
+    no_selected: bool,
 }
 
 impl ServiceGuest {
@@ -436,8 +439,35 @@ impl Guest for ServiceGuest {
         let Some(b) = self.call(name, export, &args, SERVICE_CALL_TIMEOUT)? else {
             return Ok(None);
         };
-        crate::view_calls::service_answer(request, &b)
-            .map_err(|e| self.failure(export, CallError::Malformed(e.to_string())))
+        let mut answer = crate::view_calls::service_answer(request, &b)
+            .map_err(|e| self.failure(export, CallError::Malformed(e.to_string())))?;
+        // API 1.6: which hit a first page selects, asked right after it
+        // (nothing else is asked of the plugin in between).
+        if let (
+            crabitty_core::views::ViewRequest::Search {
+                query, next: None, ..
+            },
+            Some(crabitty_core::views::ViewAnswer::Hits(Ok(hits))),
+        ) = (request, answer.as_mut())
+            && !self.no_selected
+        {
+            let args: crabitty_plugin_rpc::hosts::SelectedAtFirstArgs =
+                (view.to_owned(), query.clone());
+            let r = self.call(
+                crabitty_plugin_rpc::hosts::names::SELECTED_AT_FIRST,
+                "selected-at-first",
+                &args.to_bytes(),
+                SERVICE_CALL_TIMEOUT,
+            )?;
+            match self.decode::<crabitty_plugin_rpc::hosts::SelectedAtFirstResult>(
+                "selected-at-first",
+                r,
+            )? {
+                None => self.no_selected = true,
+                Some(i) => hits.selected = i.map(|i| i as usize),
+            }
+        }
+        Ok(answer)
     }
 
     fn notify_validate(
@@ -606,6 +636,7 @@ fn run(spec: ServiceSpec, rx: Receiver<WorkerMsg>) {
         handle,
         shared: spec.shared.clone(),
         no_peer: false,
+        no_selected: false,
     };
     let info = Activation {
         reason: spec.reason.clone(),

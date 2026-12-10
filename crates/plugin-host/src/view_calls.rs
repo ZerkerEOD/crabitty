@@ -20,6 +20,7 @@ use wasmtime::Store;
 use crate::activation::Failure;
 use crate::bindings::plugin::crabitty::plugin::{types, views};
 use crate::bindings::plugin::exports::crabitty::plugin::views_guest as vg;
+use crate::bindings::plugin::exports::crabitty::plugin::views2_guest as vg2;
 use crate::ctx::PluginCtx;
 use crate::env::PluginShared;
 use crate::hostloop::HostMsg;
@@ -220,18 +221,28 @@ pub(crate) fn run(
         .or_else(|| crabitty_core::plugins::view_failure(request, &not_answered(&shared.name))))
 }
 
-/// Calls a component's `views-guest` export for `request`.
+/// Calls a component's `views-guest` export for `request` (for a search's
+/// first page, then its `views2-guest` export when it has one: which hit
+/// the page selects, API 1.6).
 pub(crate) fn component_call(
     g: &vg::Guest,
+    g2: Option<&vg2::Guest>,
     s: &mut Store<PluginCtx>,
     view: &str,
     request: &cv::ViewRequest,
 ) -> wasmtime::Result<Option<cv::ViewAnswer>> {
     Ok(Some(match request {
-        cv::ViewRequest::Search { query, next, max } => cv::ViewAnswer::Hits(
-            g.call_search(s, view, query, next.as_deref(), *max)?
-                .map(hits_of_wit),
-        ),
+        cv::ViewRequest::Search { query, next, max } => {
+            let mut r = g
+                .call_search(&mut *s, view, query, next.as_deref(), *max)?
+                .map(hits_of_wit);
+            if let (Ok(h), None, Some(g2)) = (r.as_mut(), next, g2) {
+                h.selected = g2
+                    .call_selected_at_first(s, view, query)?
+                    .map(|i| i as usize);
+            }
+            cv::ViewAnswer::Hits(r)
+        }
         cv::ViewRequest::Timeline {
             source,
             anchor,
@@ -370,6 +381,7 @@ pub(crate) fn hits_of_wit(h: vg::Hits) -> cv::Hits {
         next: h.next,
         note: h.note,
         pending: h.pending,
+        selected: None,
     }
 }
 
@@ -473,6 +485,7 @@ pub(crate) fn hits_of_rpc(h: rv::Hits) -> cv::Hits {
         next: h.next,
         note: h.note,
         pending: h.pending,
+        selected: None,
     }
 }
 

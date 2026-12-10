@@ -412,6 +412,7 @@ fn answers_are_clamped_and_say_what_was_cut() {
         next: Some("n".repeat(2000)),
         note: Some("o".repeat(300)),
         pending: true,
+        selected: Some(1000),
     });
     assert_eq!(h.hits.len(), limits::HITS);
     assert_eq!(cuts.results, 100);
@@ -425,6 +426,7 @@ fn answers_are_clamped_and_say_what_was_cut() {
     assert_eq!(h.next, None);
     assert_eq!(h.note.as_ref().unwrap().chars().count(), 256);
     assert!(h.pending);
+    assert_eq!(h.selected, None, "past the page: none");
     assert_eq!(
         cuts.note().unwrap(),
         format!(
@@ -1133,6 +1135,136 @@ fn invalidate_asks_the_current_screen_again() {
     );
     assert_eq!(shown(&fx).map(|r| feed(r).1), Some(Some(2)));
     assert_eq!(nav.page().unwrap().len(), 3);
+}
+
+/// A page that starts with a line about the search ("scope") and then its
+/// results; `selected` as the plugin says it.
+fn scoped(results: &[&str], selected: Option<usize>) -> Hits {
+    let mut hits = vec![Hit {
+        source: "scope".into(),
+        title: "Searching this computer.".into(),
+        ..Hit::default()
+    }];
+    hits.extend(results.iter().map(|r| Hit {
+        source: format!("pane-{r}"),
+        block: Some(format!("b-{r}")),
+        title: (*r).to_owned(),
+        ..Hit::default()
+    }));
+    Hits {
+        hits,
+        selected,
+        ..Hits::default()
+    }
+}
+
+fn opens(fx: &[ViewEffect]) -> (String, Option<String>) {
+    match asked(fx).1 {
+        ViewRequest::Timeline { source, anchor, .. } => (source, anchor),
+        other => panic!("not a timeline: {other:?}"),
+    }
+}
+
+#[test]
+fn a_page_selects_the_hit_it_names_first_and_up_reaches_the_line_above() {
+    // Broken, typing words and pressing Enter would open the line about
+    // the search instead of the first result, the line above would not be
+    // one Up away (or Enter there would not open it), a page without
+    // results or the empty query's page would not select that line, or a
+    // selection past the page would select nothing.
+    // Results: the first result is selected, the line above is shown.
+    let (mut nav, fx) = ViewNav::new(ViewStart::Search("make".into()), utc(), 80);
+    let (id, _, _) = asked(&fx);
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Hits(Ok(scoped(&["make", "make test"], Some(1)))),
+    );
+    assert_eq!(nav.hits_shown().unwrap().len(), 3);
+    assert_eq!(nav.selected_hit().unwrap().title, "make");
+    let fx = nav.key(ViewKey::Enter);
+    assert_eq!(opens(&fx), ("pane-make".into(), Some("b-make".into())));
+    let _ = nav.key(ViewKey::Back);
+    // Up from the first result: the line about the search; Enter opens it.
+    let _ = nav.key(ViewKey::Up);
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+    assert_eq!(opens(&nav.key(ViewKey::Enter)), ("scope".into(), None));
+    // No results: the line about the search is selected.
+    let (mut nav, fx) = ViewNav::new(ViewStart::Search("nothing".into()), utc(), 80);
+    let (id, _, _) = asked(&fx);
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(scoped(&[], None))));
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+    assert_eq!(opens(&nav.key(ViewKey::Enter)), ("scope".into(), None));
+    // The empty query: the line is selected, the panes come after it.
+    let (mut nav, fx) = ViewNav::new(ViewStart::Search(String::new()), utc(), 80);
+    let (id, _, _) = asked(&fx);
+    let mut panes = scoped(&[], None);
+    panes.hits.push(Hit {
+        source: "pane-1".into(),
+        title: "work".into(),
+        ..Hit::default()
+    });
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(panes)));
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+    // A selection past the page (or a plugin that names none): the first.
+    let (mut nav, fx) = ViewNav::new(ViewStart::Search("make".into()), utc(), 80);
+    let (id, _, _) = asked(&fx);
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(scoped(&["make"], Some(9)))));
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+}
+
+#[test]
+fn results_that_come_later_are_selected_unless_the_person_moved() {
+    // Broken, a search whose results come after its first answer (a log
+    // still loading) would keep the line about the search selected, so
+    // Enter would open it; or a selection the person made would be taken
+    // from them when the same search is answered again.
+    let (mut nav, fx) = ViewNav::new(ViewStart::Search("make".into()), utc(), 80);
+    let (id, _, _) = asked(&fx);
+    let mut first = scoped(&[], None);
+    first.pending = true;
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(first)));
+    assert_eq!(nav.selected_hit().unwrap().source, "scope");
+    let (id, _, _) = asked(&nav.invalidate(None));
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Hits(Ok(scoped(&["make", "make test"], Some(1)))),
+    );
+    assert_eq!(nav.selected_hit().unwrap().title, "make");
+    // The person goes to the second result; the same search answered
+    // again keeps it there.
+    let _ = nav.key(ViewKey::Down);
+    assert_eq!(nav.selected_hit().unwrap().title, "make test");
+    let (id, _, _) = asked(&nav.invalidate(None));
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Hits(Ok(scoped(&["make", "make test"], Some(1)))),
+    );
+    assert_eq!(nav.selected_hit().unwrap().title, "make test");
+    // A new query starts from the page's own selection again.
+    let (id, _, _) = asked(&nav.key(ViewKey::Char('!')));
+    let _ = nav.answer(id, ViewAnswer::Hits(Ok(scoped(&["make!"], Some(1)))));
+    assert_eq!(nav.selected_hit().unwrap().title, "make!");
+}
+
+#[test]
+fn a_selection_named_by_the_plugin_follows_its_hit_through_the_clamp() {
+    // Broken, a hit dropped before the named one would move the selection
+    // onto another hit, or a dropped named hit would select its neighbour.
+    let mut h = scoped(&["a", "b"], Some(2));
+    h.hits.insert(
+        1,
+        Hit {
+            source: String::new(),
+            ..Hit::default()
+        },
+    );
+    h.selected = Some(3);
+    let (c, cuts) = clamp_hits(h.clone());
+    assert_eq!(cuts.unreadable, 1);
+    assert_eq!(c.selected, Some(2));
+    assert_eq!(c.hits[2].title, "b");
+    h.selected = Some(1);
+    assert_eq!(clamp_hits(h).0.selected, None);
 }
 
 #[test]

@@ -36,6 +36,9 @@ pub mod names {
     pub const ON_PANE_VIA: &str = "capture2-guest.on-pane-via";
     /// `terminal3-guest.on-ssh-marks-failed` (host → plugin).
     pub const ON_SSH_MARKS_FAILED: &str = "terminal3-guest.on-ssh-marks-failed";
+    /// `views2-guest.selected-at-first` (host → plugin): the hit a view's
+    /// first page of a search selects when it is shown.
+    pub const SELECTED_AT_FIRST: &str = "views2-guest.selected-at-first";
 
     /// The API 1.6 functions a service may call (WIRE.md 5.9), in WIT
     /// order.
@@ -50,7 +53,7 @@ pub mod names {
     /// The optional API 1.6 exports the host may call. A service that does
     /// not implement one answers `failed` (status 1), which the host
     /// treats as "not provided".
-    pub const GUEST: &[&str] = &[ON_PANE_VIA, ON_SSH_MARKS_FAILED];
+    pub const GUEST: &[&str] = &[ON_PANE_VIA, ON_SSH_MARKS_FAILED, SELECTED_AT_FIRST];
 }
 
 /// Largest share `shares.read` answers, in bytes.
@@ -429,6 +432,11 @@ pub type OnPaneViaArgs = (Vec<PaneVia>,);
 /// Arguments of `terminal3-guest.on-ssh-marks-failed`: pane, alias (no
 /// result).
 pub type OnSshMarksFailedArgs = (u64, String);
+/// Arguments of `views2-guest.selected-at-first`: view, query.
+pub type SelectedAtFirstArgs = (String, String);
+/// Result of `views2-guest.selected-at-first`: an index into the hits of
+/// the first page `views-guest.search` just answered (`None`: the first).
+pub type SelectedAtFirstResult = Option<u32>;
 
 /// A call's reply on the channel, or why it could not be made.
 fn reply(conn: &mut PluginConn, name: &str, args: &[u8]) -> Result<Response, String> {
@@ -598,6 +606,9 @@ mod tests {
             source: "dev.example.ssh".into(),
         }],));
         rt::<OnSshMarksFailedArgs>((4, "web".into()));
+        rt::<SelectedAtFirstArgs>(("history".into(), "make".into()));
+        rt::<SelectedAtFirstResult>(Some(1));
+        rt::<SelectedAtFirstResult>(None);
         // A truncated value and a trailing byte are refused.
         let b = (SshOpen {
             launch: launch(),
@@ -622,6 +633,7 @@ mod tests {
                 "profiles2.",
                 "capture2-guest.",
                 "terminal3-guest.",
+                "views2-guest.",
             ]
             .iter()
             .any(|p| n.starts_with(p))

@@ -71,7 +71,8 @@ pub const WIT_FILES: &[(&str, &str)] = &[
 /// `plugin-ext6` and `service-ext6` add the API 1.6 interfaces (files one
 /// plugin publishes for another, quiet channels to a host, ssh panes,
 /// profiles with ssh facts, what the terminal knows about a pane's
-/// connection) and are what the SDKs build for.
+/// connection, which hit a view's search page selects first) and are what
+/// the SDKs build for.
 pub mod worlds {
     /// Components, API 1.0.
     pub const PLUGIN: &str = "plugin";

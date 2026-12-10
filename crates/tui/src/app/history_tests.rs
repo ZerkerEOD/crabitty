@@ -191,6 +191,7 @@ fn hits() -> ViewAnswer {
         next: None,
         note: None,
         pending: false,
+        selected: None,
     }))
 }
 
@@ -582,4 +583,83 @@ fn the_wheel_scrolls_and_a_double_click_opens_what_is_under_it() {
         h.asks()
     );
     assert!(h.pane.take_written().is_empty());
+}
+
+#[test]
+fn a_long_machine_name_never_pushes_the_other_parts_off_the_line() {
+    // Broken, a long machine name (a Mac's name in a managed network is
+    // often 70 characters) would push "Windows on this computer" and the
+    // marked computers off the right edge of the screen, or the line would
+    // be wider than the screen.
+    let name = format!("sat12-{}", "a".repeat(64));
+    assert_eq!(name.chars().count(), 70);
+    let width = |l: &str| usize::from(crate::app::status::width(l));
+    let marked = HistorySources {
+        sessions_on: name.clone(),
+        windows: true,
+        here: name.clone(),
+        marked: 3,
+    };
+    for cols in [100usize, 80] {
+        let l = marked.line_in(cols);
+        assert!(width(&l) <= cols, "{cols}: {l}");
+        assert!(l.contains("Sessions on sat12-"), "{cols}: {l}");
+        assert!(l.contains('\u{2026}'), "the name is shortened: {l}");
+        assert!(l.contains("Windows on this computer"), "{cols}: {l}");
+        assert!(l.contains("Marked computers: 3"), "{cols}: {l}");
+    }
+    // At 40 columns the parts take their shortest words.
+    let l = marked.line_in(40);
+    assert!(width(&l) <= 40, "{l}");
+    assert_eq!(l, "Sessions \u{b7} Windows here \u{b7} Marked: 3");
+    // Nothing marked on this computer, whose name is as long: where is
+    // left out before a part is.
+    let none = HistorySources {
+        marked: 0,
+        ..marked.clone()
+    };
+    let l = none.line_in(80);
+    assert!(width(&l) <= 80, "{l}");
+    assert!(l.contains("Windows on this computer"), "{l}");
+    assert!(l.ends_with("Marked computers: none"), "{l}");
+    let l = none.line_in(100);
+    assert!(width(&l) <= 100, "{l}");
+    assert!(l.contains("Marked computers: none"), "{l}");
+    assert_eq!(
+        none.line_in(40),
+        "Sessions \u{b7} Windows here \u{b7} Marked: none"
+    );
+    // Attached over ssh: the sentence about windows takes its short forms.
+    let far = HistorySources {
+        windows: false,
+        ..marked.clone()
+    };
+    for cols in [100usize, 80, 40] {
+        let l = far.line_in(cols);
+        assert!(width(&l) <= cols, "{cols}: {l}");
+        assert!(
+            l.contains(history::WINDOWS_HIDDEN_SHORT) || l.contains("Windows: not here"),
+            "{cols}: {l}"
+        );
+        assert!(l.contains("Marked"), "{cols}: {l}");
+    }
+    // A short name keeps the whole line when it fits, and a screen
+    // narrower than the shortest words has the line cut, never wider.
+    let short = HistorySources {
+        sessions_on: "box".into(),
+        windows: true,
+        here: "box".into(),
+        marked: 2,
+    };
+    assert_eq!(short.line_in(80), short.line());
+    for cols in [0usize, 1, 10, 20] {
+        assert!(width(&short.line_in(cols)) <= cols, "{cols}");
+    }
+    // On the screen itself (80 columns): the whole second row fits.
+    let mut h = H::new();
+    h.open();
+    h.say(HistoryNews::Sources(marked));
+    let row = h.row(1);
+    assert!(row.contains("Windows on this computer"), "{row}");
+    assert!(row.contains("Marked computers: 3"), "{row}");
 }

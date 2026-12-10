@@ -598,6 +598,57 @@ fn a_search_narrowed_to_a_group_and_the_same_search_without_it_are_asked_apart()
 }
 
 #[test]
+fn a_search_narrowed_to_names_is_never_answered_with_the_one_without() {
+    // Broken, the answer kept for a search without names is given to the
+    // same words narrowed to some names (or the other way round): a group
+    // or a name that matches nothing still shows every command of this
+    // computer, and the daemon is never asked with the names.
+    let (mut api, mut w, _clock, _dir) = api("scope-names-key");
+    let plain = Scope {
+        local: vec![LocalSource::Service],
+        ..Scope::default()
+    };
+    let named = Scope {
+        hosts_filter: vec!["no-such-name.example".into()],
+        ..plain.clone()
+    };
+    let f = Filter::text("make");
+    api.search_scope(&mut w, &plain, &f, None, 10);
+    let svc = *w.chans.keys().next().unwrap();
+    greet(&mut api, &mut w, svc, "here", &[proto::can::SEARCH_IN]);
+    let mut answered = BTreeSet::new();
+    answer_searches(
+        &mut api,
+        &mut w,
+        svc,
+        &mut answered,
+        &[row("local|log2|0|1", 10, "make", None, None)],
+    );
+    let page = api.search_scope(&mut w, &plain, &f, None, 10);
+    assert!(!page.pending, "{page:?}");
+    assert_eq!(page.rows.len(), 1);
+    // The same words with a name: asked again, with the name.
+    let page = api.search_scope(&mut w, &named, &f, None, 10);
+    assert!(
+        page.pending,
+        "answered from the search without names: {page:?}"
+    );
+    assert!(page.rows.is_empty(), "{page:?}");
+    let reqs = w.requests(svc);
+    let Some((_, Request::SearchIn { filter, .. })) = reqs.last() else {
+        panic!("the daemon was not asked again with op 11: {reqs:?}");
+    };
+    assert_eq!(filter.hosts, named.hosts_filter);
+    answer_searches(&mut api, &mut w, svc, &mut answered, &[]);
+    let page = api.search_scope(&mut w, &named, &f, None, 10);
+    assert!(!page.pending, "{page:?}");
+    assert!(page.rows.is_empty(), "{page:?}");
+    // The search without names keeps its own answer.
+    let page = api.search_scope(&mut w, &plain, &f, None, 10);
+    assert_eq!(page.rows.len(), 1, "{page:?}");
+}
+
+#[test]
 fn an_older_daemon_is_asked_plainly_and_its_rows_narrowed_here() {
     // Broken, an older daemon gets a request it cannot read, or its rows
     // of other computers stay in the page.

@@ -2670,7 +2670,7 @@ impl App {
                 let (top, _) = h.top_line();
                 TrayBand {
                     top: header.y,
-                    lines: [top, h.sources_line()]
+                    lines: [top, h.sources_line(usize::from(header.cols))]
                         .into_iter()
                         .take(usize::from(header.rows))
                         .collect(),

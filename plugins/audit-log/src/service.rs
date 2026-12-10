@@ -3081,6 +3081,20 @@ impl Service {
                 }
                 Err(e) => Response::Failed(e.to_string()),
             },
+            crabitty_plugin_rpc::hosts::names::SELECTED_AT_FIRST => {
+                match crabitty_plugin_rpc::hosts::SelectedAtFirstArgs::from_bytes(args) {
+                    Ok((view, query)) => {
+                        let r: crabitty_plugin_rpc::hosts::SelectedAtFirstResult =
+                            if view == history::VIEW {
+                                self.history.selected_at_first(&query)
+                            } else {
+                                None
+                            };
+                        returned(&r)
+                    }
+                    Err(e) => Response::Failed(e.to_string()),
+                }
+            }
             names::ON_VIEW_CLOSED => match vw::OnViewClosedArgs::from_bytes(args) {
                 Ok((view,)) => {
                     if view == history::VIEW {
