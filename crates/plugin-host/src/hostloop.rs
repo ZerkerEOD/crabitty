@@ -2129,7 +2129,14 @@ impl HostLoop {
         let idx = FileStamp::of(&self.env.layout.index_file()).unwrap_or_default();
         if idx != self.index_stamp {
             self.index_stamp = idx;
-            if let Ok(index) = ManifestIndex::read(&self.env.layout.index_file()) {
+            if let Ok(mut index) = ManifestIndex::read(&self.env.layout.index_file()) {
+                // Another process wrote it, and that may be another build
+                // of the application (a session daemon from before an
+                // update beside a newer window, or the other way round):
+                // its bundled entries name its own folder. This build
+                // keeps to its own; nothing is written back for that.
+                crate::indexio::refresh(&self.env.layout, &mut index);
+                crate::indexio::add_new(&self.env.layout, &mut index);
                 self.reconcile(index);
             }
         }
