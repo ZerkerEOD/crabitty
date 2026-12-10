@@ -76,6 +76,11 @@ limit and the same rule that only plugins that come with the terminal may use it
 `no-plugin`, `refused`, `other`). `shares.read` (API 1.6) reads a file another plugin
 published: both must come with the terminal and declare the share (`[[share]]`, see the
 [manifest](manifest.md)), and the publisher must be switched on; no capability is needed.
+A program named in `pane.open:` is matched by its basename as its system compares names: on
+Windows the case of letters does not matter and a trailing `.exe` is optional, so
+`pane.open:wsl` covers `wsl.exe`; on Linux and macOS the name has to be the same, letter for
+letter.
+
 `terminal3.open-ssh` (API 1.6) needs `pane.open:ssh`; command marks sent to the host are
 honoured only for plugins that come with the terminal, any other plugin's pane connects plainly.
 A plugin that holds `terminal.capture` and captures is also told, through
