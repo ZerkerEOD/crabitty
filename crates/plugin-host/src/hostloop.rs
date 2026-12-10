@@ -654,7 +654,9 @@ impl HostLoop {
         // The caller attached and held the log before this thread began
         // (`CommandLog::hold_for_start`): the host owns it from here, and
         // `start` keeps it held for a plugin that may listen to commands
-        // or lets it go.
+        // or lets it go. A log that was not handed over this way is not
+        // the host's to let go: it attaches it when a plugin listens, as
+        // before.
         let attached = cfg.commands.claim();
         let mut me = Self {
             env: cfg.env.clone(),

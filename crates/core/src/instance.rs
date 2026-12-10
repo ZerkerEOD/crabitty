@@ -2080,14 +2080,16 @@ impl CommandLog {
         }
     }
 
-    /// The plugin host takes the log over: a start hold no longer ends on
-    /// its own. Whether the log is attached (and so held, after a start
-    /// hold).
+    /// The plugin host takes over a log that was held for its start
+    /// ([`Self::hold_for_start`]): the hold no longer ends on its own, and
+    /// the host decides from here whether it stays attached. `true` when
+    /// there was such a hold (the log is then attached and held). `false`
+    /// when there was none, or it ran out: the log is as it was, and a
+    /// host that did not get it this way leaves alone whoever attached it.
     pub fn claim(&self) -> bool {
         let mut i = lock(&self.inner);
         i.expire(Instant::now());
-        i.start_hold_until = None;
-        i.attached
+        i.start_hold_until.take().is_some()
     }
 
     /// Holds the log for a plugin that is starting (`true`), or ends the
@@ -2474,6 +2476,11 @@ mod tests {
         assert!(!log.is_held());
         log.cancel_start_hold();
         assert!(log.is_attached());
+        // And there is nothing for a host to take over: the log stays
+        // with whoever attached it (a host that took it over would let it
+        // go when none of its plugins listens).
+        assert!(!log.claim());
+        assert!(log.is_attached() && !log.is_held());
     }
 
     /// Broken, this shows records or capture events of a log held for a
