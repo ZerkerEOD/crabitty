@@ -699,6 +699,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-history"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-core",
+ "crabitty-keychain",
+ "crabitty-plugin-audit-log",
+ "crabitty-plugin-rpc",
+ "crabitty-pty",
+ "crabitty-session-client",
+ "crabitty-session-proto",
+ "crabitty-session-transport",
+ "crabitty-sessiond",
+ "serde_json",
+]
+
+[[package]]
 name = "crabitty-hoststat"
 version = "0.0.0"
 dependencies = [
@@ -1187,13 +1205,16 @@ dependencies = [
  "crabitty-core",
  "crabitty-crypto",
  "crabitty-grant",
+ "crabitty-history",
  "crabitty-ipc",
  "crabitty-keychain",
  "crabitty-pairing",
  "crabitty-plugin-agents",
  "crabitty-plugin-api",
+ "crabitty-plugin-audit-log",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
+ "crabitty-plugin-rpc",
  "crabitty-privilege",
  "crabitty-pty",
  "crabitty-qr",

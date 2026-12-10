@@ -49,7 +49,7 @@ for u in $candidates; do
     fi
 done
 for u in $users; do
-    [[ "$u" =~ ^crabitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync|mobile-core|mobile-push|mobile-net|device-agent|plugin-audit-log)$ ]] \
+    [[ "$u" =~ ^crabitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync|mobile-core|mobile-push|mobile-net|device-agent|plugin-audit-log|history)$ ]] \
         || { echo "aws-lc-rs reaches $u"; exit 1; }
 done
 # rustls is linked directly only by session-tls and broker-client (and the

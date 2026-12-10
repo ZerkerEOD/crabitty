@@ -71,6 +71,8 @@ pub(crate) const FEATURES: &[&str] = &[
     "move_pane",
     // `detach-pane`: a pane becomes a session of its own.
     "detach_pane",
+    // `history search | show | pane | panes | hosts`.
+    "history",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
@@ -143,6 +145,7 @@ mod tests {
         "move_tab",
         "move_pane",
         "detach_pane",
+        "history",
     ];
 
     #[test]

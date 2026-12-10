@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "history --json, version 1: one object a line",
+  "description": "Each line is one object with v first and type second: row (a command), details (show), output (pane --output), pane (panes), host (hosts), source (how a log or computer stood), note (a sentence), end (the last line). A failure is {\"v\":1,\"error\":{...}} with the exit status unchanged. Keys are only added within version 1; consumers ignore keys they do not know. Text that a program in a pane or a remote computer can choose is listed by key in untrusted, cleaned of control and direction-changing characters.",
+  "type": "object",
+  "required": ["v"],
+  "properties": {
+    "v": { "const": 1 },
+    "type": { "enum": ["row", "details", "output", "pane", "host", "source", "note", "end"] },
+    "error": {
+      "type": "object",
+      "required": ["name", "message"],
+      "properties": {
+        "name": { "enum": ["usage", "refused", "failed"] },
+        "message": { "type": "string" }
+      }
+    },
+    "id": { "type": "string", "description": "row, details, output: the full id (source, then the id in it); source: the source's id (local, service, host:<alias>)." },
+    "handle": { "type": ["string", "null"], "description": "The short form show and pane take." },
+    "source": { "type": "string", "pattern": "^(local|service|host:.+)$" },
+    "source_title": { "type": "string" },
+    "title": { "type": "string" },
+    "kind": { "enum": ["command", "running", "session", "gap"] },
+    "at": { "type": "integer", "minimum": 0, "description": "Milliseconds since 1970, UTC." },
+    "ended": { "type": ["integer", "null"], "minimum": 0 },
+    "exit": { "type": ["integer", "null"] },
+    "state": { "type": ["string", "null"], "description": "row: how the command ended; source: done, failed, unreachable, key-changed or not-running; host: unchecked, ready, key-changed or a reason such as offline or needs-sign-in." },
+    "run": { "type": "string" },
+    "pane": { "type": "integer", "minimum": 0 },
+    "cmd": { "type": "integer", "minimum": 0 },
+    "command": { "type": ["string", "null"] },
+    "cwd": { "type": ["string", "null"] },
+    "host": { "type": ["string", "null"] },
+    "user": { "type": ["string", "null"] },
+    "session": { "type": ["string", "null"] },
+    "window": { "type": ["string", "null"] },
+    "tab": { "type": ["string", "null"] },
+    "elevated": { "type": ["string", "null"] },
+    "elevated_by": { "type": ["string", "null"] },
+    "output": {
+      "type": ["object", "null"],
+      "properties": {
+        "state": { "type": "string" },
+        "bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "stored": { "type": ["integer", "null"], "minimum": 0 },
+        "cut": { "type": ["integer", "null"], "minimum": 0 },
+        "lost": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "excerpt": { "type": ["string", "null"] },
+    "text": { "type": ["string", "null"] },
+    "via": {
+      "type": ["object", "null"],
+      "description": "The ssh connection this terminal opened for the command (what it knew, not what the host said).",
+      "required": ["alias"],
+      "properties": {
+        "alias": { "type": "string" },
+        "target": { "type": ["string", "null"] },
+        "group": { "type": ["string", "null"] }
+      }
+    },
+    "seq": { "type": "integer", "minimum": 0 },
+    "verified": { "enum": ["verified", "not-signed-yet", "failed"] },
+    "verdict": { "type": "string" },
+    "fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": { "type": "string" },
+          "value": { "type": "string" }
+        }
+      }
+    },
+    "output_text": { "type": ["string", "null"], "description": "Stored output replayed as plain text: never the stored bytes." },
+    "output_note": { "type": ["string", "null"] },
+    "output_b64": { "type": "string", "description": "show --json --output --raw-output only: the stored bytes in base64." },
+    "first": { "type": "integer", "minimum": 0 },
+    "last": { "type": "integer", "minimum": 0 },
+    "count": { "type": "integer", "minimum": 0 },
+    "alias": { "type": "string" },
+    "group": { "type": ["string", "null"] },
+    "env": { "type": ["string", "null"] },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "message": { "type": ["string", "null"] },
+    "rows": { "type": "integer", "minimum": 0 },
+    "next": { "type": "null", "description": "Always null: a place in the results does not outlive the command." },
+    "truncated": { "type": "boolean" },
+    "untrusted": { "type": "array", "items": { "type": "string" } }
+  }
+}
