@@ -1,0 +1,43 @@
+[package]
+name = "crabitty-history"
+description = "The history search outside the window: the audit log's library driven without a plugin host (the session daemon's audit channel, this computer's logs read from disk without writing, marked computers over quiet ssh), its answers as view types, and the printing of the history command. Shared by the command, the MCP tools and the text client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Every dependency is a workspace crate already in the session executable's
+# graph (no crate from outside the workspace is added).
+[dependencies]
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+# The view types and the replay of stored output (`core::views`), and the
+# channel end causes; without the desktop window, as the session client
+# links it.
+crabitty-core = { version = "0.0.0", path = "../core", default-features = false }
+# The output key and the window's key pins: no GIO (the session executable
+# links none); the Secret Service is reached through the plugin tool's
+# helper, as the control tokens are.
+crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+# The query words, the scope, the merged search, the read-only readers and
+# the cleaning: the audit log's own library.
+crabitty-plugin-audit-log = { version = "0.0.0", path = "../../plugins/audit-log" }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+crabitty-session-client = { version = "0.0.0", path = "../session-client" }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+serde_json = { workspace = true }
+
+# The console's virtual-terminal output mode for coloured rows (the
+# workspace's own console code).
+[target.'cfg(windows)'.dependencies]
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+
+[dev-dependencies]
+# `tests/local_e2e.rs`: a real test daemon serving the bundled audit plugin.
+crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+
+[lints]
+workspace = true

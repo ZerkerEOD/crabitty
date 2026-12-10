@@ -261,8 +261,11 @@ pub fn run_session_command(cmd: &SessionCommand, args: &[std::ffi::OsString]) ->
 /// their own parser there owns the words (and reads every secret from
 /// standard input, never from an argument). `notify push` joins them; the
 /// other `notify` words stay the launcher's session commands. `access`
-/// (session sharing) is handed over the same way.
-pub const PHASE6_WORDS: &[&str] = &["pair", "devices", "service", "sync", "remote", "access"];
+/// (session sharing) and `history` (the history search, which reads the
+/// audit logs in that process) are handed over the same way.
+pub const PHASE6_WORDS: &[&str] = &[
+    "pair", "devices", "service", "sync", "remote", "access", "history",
+];
 
 /// The session executable's argument vector for a Phase 6 command line
 /// (`ctl` and the words unchanged), or `None` when `args` is not one.
@@ -764,6 +767,8 @@ mod tests {
             &["access"],
             &["access", "allow", "dana", "--rw", "-t", "build", "--yes"],
             &["access", "ls", "--json"],
+            &["history", "search", "make", "--json"],
+            &["history", "show", "w3.17", "-H", "box"],
         ] {
             let mut want = os(&["ctl"]);
             want.extend(os(w));

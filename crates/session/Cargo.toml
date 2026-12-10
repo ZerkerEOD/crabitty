@@ -47,6 +47,12 @@ serde_json = { workspace = true }
 # the graph through the daemon and the client.
 crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 zeroize = "1.9.1"
+# `history …`: the history search read by this process (the audit log's
+# library, already in this executable's graph through the daemon's
+# plugins), and the plugin RPC's kinds of why a computer was not read.
+crabitty-history = { version = "0.0.0", path = "../history" }
+crabitty-plugin-audit-log = { version = "0.0.0", path = "../../plugins/audit-log" }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
 
 # Closing inherited descriptors at daemon start (spec 4.3); no echo while
 # the relay enrolment token is typed (`termios`); the host name through

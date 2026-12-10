@@ -34,6 +34,8 @@ mod features;
 // that is not a session yet (`run::attach_window`).
 pub(crate) mod gui;
 mod hidden;
+// `history …`: the audit log's history search from a command line.
+mod history;
 mod hook;
 mod ls;
 // Programs that drive sessions: closing panes and tabs, forgetting, new
@@ -87,6 +89,7 @@ pub(crate) fn help(args: &[OsString]) -> Option<String> {
             (notify_push::usage, args.get(2..).unwrap_or_default())
         }
         "relay" => (relay::usage, rest),
+        "history" => (history::usage, rest),
         _ => return crabitty_core::launch::session_command_help(args),
     };
     crabitty_core::launch::asks_for_help(words).then(|| format!("{}\n", usage()))
@@ -112,6 +115,8 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Some("access") => return access::main(&args[1..]),
         Some("service") => return service::main(&args[1..]),
         Some("sync") => return sync::main(&args[1..]),
+        // Reads logs itself; never a control request to a daemon.
+        Some("history") => return history::main(&args[1..]),
         Some("notify") if args.get(1).and_then(|a| a.to_str()) == Some("push") => {
             return notify_push::main(&args[2..]);
         }
