@@ -315,3 +315,56 @@ fn a_start_past_the_hold_is_told_as_events_from_before_it_ran() {
         [(bit(Kinds::COMMANDS), 1, rr::LossReason::PluginInactive)]
     );
 }
+
+/// The log as the daemon or the window hands it to a host that starts
+/// (`CommandLog::hold_for_start`), taken over as `HostLoop::new` does.
+fn held_by_the_caller(h: &mut HostLoop) {
+    h.commands
+        .hold_for_start(Instant::now() + Duration::from_secs(3600));
+    h.commands_attached = h.commands.claim();
+    assert!(h.commands_attached);
+}
+
+#[test]
+fn a_command_before_the_host_thread_starts_its_plugin_reaches_it() {
+    // Broken, this shows what a release daemon did: a session's first
+    // command, run before the host's thread had read its plugins and
+    // started the one that listens, counted as missed (a gap of one
+    // command) instead of given to it whole.
+    let (mut h, _rx) = daemon();
+    held_by_the_caller(&mut h);
+    run(&h, 2, "echo second");
+    // The host's first turn starts the plugin, then ends the caller's
+    // hold (`HostLoop::start`).
+    let sh = start(&mut h, ID);
+    h.update_subscriptions();
+    assert!(h.commands.is_held(), "still held for the starting plugin");
+    h.poll_commands();
+    assert!(given(&sh).is_empty());
+    ready(&mut h, ID, &sh);
+    h.poll_commands();
+    assert_eq!(labels(&given(&sh)), ["begin 2", "end 2"]);
+    assert_eq!(finished(&sh), ["echo second"]);
+    assert!(losses(&sh).is_empty(), "no gap");
+}
+
+#[test]
+fn a_host_without_a_plugin_that_listens_lets_the_log_go_after_its_first_turn() {
+    // Broken, this shows a host with no plugin that listens to commands
+    // keeping the log attached and held (memory, and a false listener for
+    // the looks for elevated rights).
+    let (mut h, _rx) = daemon();
+    held_by_the_caller(&mut h);
+    run(&h, 1, "echo one");
+    h.update_subscriptions();
+    assert!(!h.commands_attached);
+    assert!(!h.commands.is_attached() && !h.commands.is_held());
+    // Counted as before: a plugin that starts later is told of it.
+    let sh = start(&mut h, ID);
+    ready(&mut h, ID, &sh);
+    h.poll_commands();
+    assert_eq!(
+        losses(&sh),
+        [(bit(Kinds::COMMANDS), 1, rr::LossReason::PluginInactive)]
+    );
+}

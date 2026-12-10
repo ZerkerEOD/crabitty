@@ -39,11 +39,16 @@ struct Fake {
     remote: Arc<Mutex<Vec<RemoteRequest>>>,
     refuse: bool,
     answer: Option<Vec<u8>>,
+    /// `start` fails.
+    fail_start: bool,
 }
 
 impl PluginBridge for Fake {
     fn start(&mut self, _start: BridgeStart) -> Result<(), BridgeError> {
         self.seen.lock().unwrap().starts += 1;
+        if self.fail_start {
+            return Err(BridgeError::Other("no plugin host here".into()));
+        }
         Ok(())
     }
     fn contributions(&self) -> Arc<Contributions> {
@@ -895,4 +900,119 @@ fn run_plugins_for_sessions_off_switches_the_daemons_plugins_off() {
     config.sessiond.plugins = true;
     config.plugins.enabled = false;
     assert!(!config_of(&config).plugins.enabled);
+}
+
+/// A daemon pane's command as the actor reports it: `begin`, the 1.0
+/// record, `end`.
+fn daemon_command(p: &DaemonPlugins, capture: u64, line: &str) {
+    use crabitty_core::events::{CommandFacts, CommandOutcome, CommandRecord};
+    use crabitty_core::layout::{PaneId as CorePane, TabId, WindowId};
+    use crabitty_core::plugins::{CaptureEvent, CommandStart};
+    let facts = CommandFacts {
+        capture,
+        cmd: capture,
+        session: Some(1),
+        ..CommandFacts::default()
+    };
+    p.capture(CaptureEvent::Begin(Box::new(CommandStart {
+        window: WindowId(1),
+        tab: TabId(1),
+        pane: CorePane(3),
+        command_line: Some(line.into()),
+        cwd: None,
+        started_at: std::time::SystemTime::UNIX_EPOCH,
+        facts: facts.clone(),
+    })));
+    let now = std::time::Instant::now();
+    let record = CommandRecord {
+        window: WindowId(1),
+        tab: TabId(1),
+        pane: CorePane(3),
+        input_started: None,
+        output_started: Some(now),
+        finished: now,
+        duration: Some(std::time::Duration::ZERO),
+        finished_at: std::time::SystemTime::UNIX_EPOCH,
+        exit_code: Some(0),
+        cwd: None,
+        command: Some(line.into()),
+        facts,
+        outcome: CommandOutcome::default(),
+    };
+    p.command_finished(record.clone());
+    p.capture(CaptureEvent::End(Box::new(record)));
+}
+
+#[test]
+fn a_command_before_the_plugin_host_has_started_its_plugins_is_kept_for_them() {
+    // Broken, this shows what a release daemon did: the first command of a
+    // new session, run while the plugin host's thread was still reading
+    // its plugins, was only counted (a gap of one command in the audit
+    // log) instead of reaching the plugin with its begin and end.
+    use crabitty_core::events::CommandEvent;
+    use crabitty_core::plugins::CaptureEvent;
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let log = p.command_log();
+    assert!(!log.is_attached(), "a daemon with no session holds nothing");
+    // `new`: the session is created, the host starts; its thread has not
+    // run yet. Then `run "echo second"` begins and ends.
+    p.session_activity(1);
+    assert!(p.is_started());
+    assert!(log.is_attached() && log.is_held());
+    assert!(p.listening(), "the looks for elevated rights are taken too");
+    daemon_command(&p, 2, "echo second");
+    // The host's thread starts: it takes the log over, and its plugin
+    // runs and is given what was kept.
+    assert!(log.claim());
+    log.hold(false);
+    let capture = log.drain_capture();
+    let kinds: Vec<(&str, u64)> = capture
+        .events
+        .iter()
+        .map(|e| match e {
+            CaptureEvent::Begin(b) => ("begin", b.facts.capture),
+            CaptureEvent::End(r) => ("end", r.facts.capture),
+            _ => ("other", 0),
+        })
+        .collect();
+    assert_eq!(kinds, [("begin", 2), ("end", 2)]);
+    assert_eq!((capture.lost, capture.held_lost), (0, 0));
+    let records: Vec<String> = log
+        .drain()
+        .iter()
+        .map(|e| match e {
+            CommandEvent::Finished(r) => r.command.clone().unwrap_or_default(),
+            CommandEvent::Gap { missed } => format!("gap of {missed}"),
+        })
+        .collect();
+    assert_eq!(records, ["echo second"], "no gap");
+}
+
+#[test]
+fn a_daemon_whose_plugin_host_does_not_start_holds_nothing() {
+    // Broken, this shows the log kept attached and held (memory and a
+    // false listener) for a host that never started, or for a daemon with
+    // plugins switched off.
+    let fake = Fake {
+        fail_start: true,
+        ..Fake::default()
+    };
+    let p = plugins(&fake);
+    p.session_activity(1);
+    assert!(!p.is_started());
+    let log = p.command_log();
+    assert!(!log.is_attached() && !log.is_held());
+    let mut options = DaemonPluginsOptions {
+        factory: Arc::new(Fake::default()),
+        config: PluginsConfig::default(),
+        panes: Arc::new(Panes),
+        commands: Arc::new(crabitty_core::events::CommandLog::new()),
+        waker: Arc::new(Wake),
+        host: crabitty_notify::HostRef::default(),
+    };
+    options.config.plugins.enabled = false;
+    let off = DaemonPlugins::new(options);
+    off.session_activity(1);
+    assert!(!off.command_log().is_attached());
 }

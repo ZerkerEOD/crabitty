@@ -227,10 +227,15 @@ impl ProcessState {
         };
         let factory = factory?;
         let mut bridge = factory.create(cfg);
+        let commands = commands.unwrap_or_default();
+        // As the session daemon does: a pane's command before the host's
+        // thread has started a plugin that listens to commands is kept
+        // for it (the host claims the log, or lets it go).
+        commands.hold_for_start(std::time::Instant::now() + crate::events::MAX_START_HOLD);
         let start = BridgeStart {
             waker: Arc::new(FanOut(self.plugin_rt().wakers.clone())),
             panes: self.plugin_rt().panes.clone(),
-            commands: commands.unwrap_or_default(),
+            commands: commands.clone(),
         };
         match bridge.start(start) {
             Ok(()) => {
@@ -238,8 +243,13 @@ impl ProcessState {
                 self.set_plugin_bridge(bridge);
                 None
             }
-            Err(BridgeError::Disabled | BridgeError::BeforeFirstFrame) => None,
-            Err(BridgeError::Other(m)) => Some(format!("Plugins did not start: {m}")),
+            Err(e) => {
+                commands.cancel_start_hold();
+                match e {
+                    BridgeError::Disabled | BridgeError::BeforeFirstFrame => None,
+                    BridgeError::Other(m) => Some(format!("Plugins did not start: {m}")),
+                }
+            }
         }
     }
 

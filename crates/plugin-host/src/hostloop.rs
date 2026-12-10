@@ -89,7 +89,9 @@ pub const COMMAND_POLL: Duration = Duration::from_millis(50);
 /// Events past it, until the plugin runs, are told to it as a loss.
 pub const HOLD_MAX: Duration = Duration::from_secs(10);
 
-// What the command log keeps while held fits one plugin's empty queue.
+// What the command log keeps while held fits one plugin's empty queue,
+// and a start hold lasts as long as a plugin's.
+const _: () = assert!(crabitty_core::events::MAX_START_HOLD.as_secs() == HOLD_MAX.as_secs());
 const _: () = assert!(
     crabitty_core::events::MAX_HELD_EVENTS <= crate::events::MAX_EVENTS
         && crabitty_core::events::MAX_HELD_BYTES <= crate::events::MAX_BYTES
@@ -649,6 +651,11 @@ impl HostLoop {
         let (index, rebuilt) = crate::indexio::load_or_rebuild(&cfg.env.layout);
         crabitty_core::trace::mark_once("plugin_index_loaded");
         let aot = AotCache::new(cfg.env.layout.aot_dir());
+        // The caller attached and held the log before this thread began
+        // (`CommandLog::hold_for_start`): the host owns it from here, and
+        // `start` keeps it held for a plugin that may listen to commands
+        // or lets it go.
+        let attached = cfg.commands.claim();
         let mut me = Self {
             env: cfg.env.clone(),
             config: cfg.config,
@@ -674,7 +681,7 @@ impl HostLoop {
             grants_stamp: FileStamp::of(&grants_file(&cfg.env)).unwrap_or_default(),
             muxes: HashMap::new(),
             sandbox: None,
-            commands_attached: false,
+            commands_attached: attached,
             next_command_poll: Instant::now(),
             held_for: Vec::new(),
             shutting_down: None,
@@ -840,6 +847,9 @@ impl HostLoop {
         }
         self.first_band_done = true;
         self.dirty = true;
+        // The hold its caller put on the command log ends here unless a
+        // plugin that may listen to commands is starting.
+        self.update_subscriptions();
         if idle_band {
             self.idle_band_at = Some(if self.ui_idle {
                 Instant::now()
