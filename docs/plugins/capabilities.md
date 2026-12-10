@@ -83,7 +83,7 @@ letter.
 
 `terminal3.open-ssh` (API 1.6) needs `pane.open:ssh`; command marks sent to the host are
 honoured only for plugins that come with the terminal, any other plugin's pane connects plainly.
-A plugin that holds `terminal.capture` and captures is also told, through
+A plugin that holds `terminal.capture` is also told (whether or not it stores output now), through
 `capture2-guest.on-pane-via`, what the terminal knows about each pane that connects with ssh
 this way: the alias, the WSL distribution, what `ssh -G` printed, the jump hosts, the group,
 whether command marks were sent, and which plugin opened it. `terminal.capture` covers `capture.set-capture`: while any plugin that holds it asks,
