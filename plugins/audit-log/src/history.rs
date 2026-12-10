@@ -2061,11 +2061,10 @@ impl History {
         if let Some(p) = &r.parent {
             fields.push((
                 RAN_INSIDE.to_owned(),
-                FieldValue::Text(
-                    p.command
-                        .as_deref()
-                        .map_or_else(|| ANOTHER_COMMAND.to_owned(), |c| query::clean_chars(c, 128)),
-                ),
+                FieldValue::Text(p.command.as_deref().map_or_else(
+                    || ANOTHER_COMMAND.to_owned(),
+                    |c| query::clean_chars(c, 128),
+                )),
             ));
         }
         let mut actions = vec![(

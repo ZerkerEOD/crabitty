@@ -1816,7 +1816,11 @@ impl Pane {
         self.shared.tap.set_via(launch.remote.is_some());
         // The shell signs its marks with the pane's secret (also a pane
         // taken over with its program).
-        if let Some(t) = launch.jobs_token.as_ref().filter(|_| launch.remote.is_none()) {
+        if let Some(t) = launch
+            .jobs_token
+            .as_ref()
+            .filter(|_| launch.remote.is_none())
+        {
             self.lock().set_mark_key(Some(t.as_str().as_bytes()));
         }
         self.launch = launch;

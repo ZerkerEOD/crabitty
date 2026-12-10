@@ -1402,7 +1402,11 @@ fn a_remote_shells_marks_are_entries_under_the_ssh_command_in_the_daemon() {
     assert_eq!(e[0].facts.capture, b[1].facts.capture);
     assert_eq!(e[0].outcome.state, EndState::Finished);
     assert_eq!(e[0].exit_code, Some(0));
-    out(&td, p, &format!("exit\r\nclosed\r\n{}{}$ ", sg("D;7"), sg("A")));
+    out(
+        &td,
+        p,
+        &format!("exit\r\nclosed\r\n{}{}$ ", sg("D;7"), sg("A")),
+    );
     let got = capture_until(&log, 1);
     let (b2, e2) = begins_ends(&got);
     assert!(b2.is_empty(), "{got:?}");
@@ -1438,7 +1442,11 @@ fn a_daemon_pane_without_the_secret_follows_every_mark_as_before() {
     assert!(td.scripts().jobs_report(p).is_none(), "no secret");
     let key = "0123456789abcdef0123456789abcdef";
     let sg = |k: &str| format!("\x1b]133;{k};k={key}\x07");
-    out(&td, p, &format!("{}$ {}ssh host\r\n{}", sg("A"), sg("B"), sg("C")));
+    out(
+        &td,
+        p,
+        &format!("{}$ {}ssh host\r\n{}", sg("A"), sg("B"), sg("C")),
+    );
     out(&td, p, &format!("{A}h$ {B}ls\r\n{C}a b\r\n{D0}"));
     let got = capture_until(&log, 4);
     let (b, e) = begins_ends(&got);

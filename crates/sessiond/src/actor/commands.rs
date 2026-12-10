@@ -382,8 +382,11 @@ impl Actor {
                     typed
                         .and_then(|b| crabitty_core::pane_access::command_line(&t, b, row))
                         .filter(|line| !line.is_empty())
-                        .map(|line| text::sanitize(&line, crabitty_core::instance::MAX_COMMAND_LINE)),
-                    t.working_directory().map(|w| (w.host.clone(), w.path.clone())),
+                        .map(|line| {
+                            text::sanitize(&line, crabitty_core::instance::MAX_COMMAND_LINE)
+                        }),
+                    t.working_directory()
+                        .map(|w| (w.host.clone(), w.path.clone())),
                     t.size(),
                 )
             };

@@ -124,10 +124,7 @@ fn the_capture_record_says_what_the_event_says() {
         .collect();
     assert_eq!(signed, [true, false]);
     assert_eq!(
-        marks(&mut t)
-            .iter()
-            .map(|m| m.2)
-            .collect::<Vec<_>>(),
+        marks(&mut t).iter().map(|m| m.2).collect::<Vec<_>>(),
         signed
     );
 }

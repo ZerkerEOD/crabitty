@@ -927,8 +927,14 @@ fn an_entry_keeps_its_own_output_and_the_command_leaves_it_out() {
     for want in [&b"host$ "[..], b"ls\r\n", b"exit\r\n", b"closed\r\n"] {
         assert!(contains(&rest, want), "{want:?} in {rest:?}");
     }
-    assert!(!contains(&rest, b"remote out"), "an entry's output kept twice");
-    assert!(!contains(&rest, b"banner"), "the command's output kept twice");
+    assert!(
+        !contains(&rest, b"remote out"),
+        "an entry's output kept twice"
+    );
+    assert!(
+        !contains(&rest, b"banner"),
+        "the command's output kept twice"
+    );
 
     // The same stream in a pane without the secret: every mark is
     // followed as before (the host's prompt start ends the command), and

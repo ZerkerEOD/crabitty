@@ -3844,7 +3844,10 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        (kind, row): (crabitty_vt_core::grid::PromptKind, crabitty_vt_core::grid::RowId),
+        (kind, row): (
+            crabitty_vt_core::grid::PromptKind,
+            crabitty_vt_core::grid::RowId,
+        ),
         exit_code: Option<i32>,
         signed: bool,
     ) {

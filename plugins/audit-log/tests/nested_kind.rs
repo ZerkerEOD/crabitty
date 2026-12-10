@@ -65,7 +65,12 @@ fn recorder(store: &MemStore) -> Recorder {
         Some(signer()),
     )
     .unwrap();
-    let mut r = Recorder::new(log, Box::new(MemStore::new()), Box::new(clock), Settings::default());
+    let mut r = Recorder::new(
+        log,
+        Box::new(MemStore::new()),
+        Box::new(clock),
+        Settings::default(),
+    );
     r.set_identity(body2::Identity {
         run: RUN.into(),
         host_kind: "gui".into(),
@@ -141,7 +146,11 @@ fn a_command_that_begins_while_another_runs_is_recorded_inside_it() {
         .filter(|x| x.kind == "nested")
         .map(|x| body2::Nested::decode(x).expect("every nested record decodes"))
         .collect();
-    assert!(nested.iter().all(|n| n.pane == 3 && n.parent_cmd == 1 && n.run == RUN));
+    assert!(
+        nested
+            .iter()
+            .all(|n| n.pane == 3 && n.parent_cmd == 1 && n.run == RUN)
+    );
     let report = check(&segs(&store), &Options::default());
     assert!(report.ok(), "{report}");
     assert_eq!(report.unknown_kinds, 0, "{report}");
@@ -273,7 +282,8 @@ fn chain_on_disk(data: &Path) {
         log.append(&body2::command(&x, &e(at + 5), &off)).unwrap();
         log.end_batch().unwrap();
     }
-    log.append(&body2::command(&ssh, &e(T0 + 40), &off)).unwrap();
+    log.append(&body2::command(&ssh, &e(T0 + 40), &off))
+        .unwrap();
     let tr = b(4, "true", T0 + 50);
     log.append(&body2::begin(&tr)).unwrap();
     log.append(&body2::command(&tr, &e(T0 + 55), &off)).unwrap();
@@ -299,7 +309,10 @@ fn rows_carry_the_command_they_ran_inside_and_show_the_badge() {
         })
     );
     let hit = query::hit("x", row);
-    assert_eq!(hit.badges.first().map(String::as_str), Some("inside ssh host"));
+    assert_eq!(
+        hit.badges.first().map(String::as_str),
+        Some("inside ssh host")
+    );
     // The parent's words find the parent, not its entries.
     let page = e.search(&Filter::text("ssh"), None, 100).unwrap();
     let found: Vec<_> = page.rows.iter().filter_map(|r| r.command.clone()).collect();
@@ -332,11 +345,7 @@ fn the_timeline_lists_entries_right_after_the_command_they_ran_inside() {
     chain_on_disk(&data);
     let mut e = Engine::new(&data, Arc::new(NoOutput));
     let tl = e.timeline(RUN, 3, &At::Newest, 50, 0).unwrap();
-    let lines: Vec<String> = tl
-        .rows
-        .iter()
-        .filter_map(|r| r.command.clone())
-        .collect();
+    let lines: Vec<String> = tl.rows.iter().filter_map(|r| r.command.clone()).collect();
     assert_eq!(lines, ["ssh host", "ls", "uname", "true"]);
     let parents: Vec<Option<u64>> = tl
         .rows
