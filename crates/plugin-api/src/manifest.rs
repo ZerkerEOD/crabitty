@@ -35,6 +35,10 @@
 //! a view needs the capability `ui.view`) and `part_of` (this plugin is a
 //! part of another one, shown with it). A manifest without them parses
 //! unchanged.
+//!
+//! API 1.6 adds `[[share]]`: a file this plugin publishes for another
+//! plugin, or another plugin's file it reads (`shares.read`), at most
+//! [`MAX_SHARES`] entries. A manifest without it parses unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -308,6 +312,40 @@ pub struct PanelDecl {
     pub id: String,
     /// Window title and menu label.
     pub title: String,
+}
+
+/// Most `[[share]]` entries (API 1.6).
+pub const MAX_SHARES: usize = 4;
+/// Longest share name, in bytes.
+pub const MAX_SHARE_NAME: usize = 32;
+
+/// A file one plugin publishes for another (`[[share]]`, API 1.6). Without
+/// `plugin`: a file this plugin publishes, `shared/<name>` of its own data
+/// folder. With `plugin`: that plugin's file of this name, which this
+/// plugin reads (`shares.read`). Only plugins that come with the terminal
+/// may use either; that is checked where the trust level is known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareDecl {
+    /// Name (`[a-z0-9-]`, 1 to [`MAX_SHARE_NAME`] bytes): the file's name
+    /// under `shared/`.
+    pub name: String,
+    /// The publishing plugin, for a share this plugin reads.
+    #[serde(default)]
+    pub plugin: Option<PluginId>,
+}
+
+/// Whether `name` is a share name: `[a-z0-9-]`, 1 to [`MAX_SHARE_NAME`]
+/// bytes, not starting with `-`. Such a name is a plain file name on every
+/// system (no separator, no dot, no device name: those have letters only
+/// and are refused below).
+pub fn share_name_ok(name: &str) -> bool {
+    (1..=MAX_SHARE_NAME).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !WINDOWS_DEVICE_NAMES.contains(&name)
 }
 
 /// A contributed view (API 1.3): a tab of a terminal window that the host
@@ -700,6 +738,9 @@ pub struct Manifest {
     /// here; the Plugins page shows a part in the card of the plugin it
     /// names when that plugin is installed with the same trust.
     pub part_of: Option<PluginId>,
+    /// Files published for, or read from, another plugin (`[[share]]`,
+    /// API 1.6).
+    pub shares: Vec<ShareDecl>,
 }
 
 #[derive(Deserialize)]
@@ -758,6 +799,8 @@ struct Raw {
     views: Vec<ViewDecl>,
     #[serde(default)]
     part_of: Option<PluginId>,
+    #[serde(default, rename = "share")]
+    shares: Vec<ShareDecl>,
 }
 
 /// Why a manifest was rejected.
@@ -877,6 +920,7 @@ impl Manifest {
             sync: raw.sync,
             views: raw.views,
             part_of: raw.part_of,
+            shares: raw.shares,
         };
         m.validate()?;
         Ok(m)
@@ -1023,6 +1067,7 @@ impl Manifest {
         }
         self.validate_api_1_1()?;
         self.validate_api_1_3()?;
+        self.validate_api_1_6()?;
         self.validate_sync()
     }
 
@@ -1045,6 +1090,51 @@ impl Manifest {
     /// The view declared with this id.
     pub fn view(&self, id: &str) -> Option<&ViewDecl> {
         self.views.iter().find(|v| v.id == id)
+    }
+
+    /// The API 1.6 fields: at most [`MAX_SHARES`] `[[share]]` entries, each
+    /// with a share name, none declared twice, none read from the plugin
+    /// itself.
+    fn validate_api_1_6(&self) -> Result<(), ManifestError> {
+        let inv = |m: String| Err(ManifestError::Invalid(m));
+        if self.shares.len() > MAX_SHARES {
+            return inv(format!("share: at most {MAX_SHARES} entries"));
+        }
+        let mut seen = BTreeSet::new();
+        for d in &self.shares {
+            if !share_name_ok(&d.name) {
+                return inv(format!(
+                    "share name {:?}: 1 to {MAX_SHARE_NAME} of a-z, 0-9, '-'",
+                    clip(&d.name)
+                ));
+            }
+            if d.plugin.as_ref() == Some(&self.id) {
+                return inv(format!(
+                    "share {:?}: plugin names the plugin itself (leave it out to publish)",
+                    d.name
+                ));
+            }
+            if !seen.insert((d.plugin.as_ref().map(PluginId::as_str), d.name.as_str())) {
+                return inv(format!("share {:?} declared twice", d.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this plugin publishes the share `name` (`[[share]]` without
+    /// `plugin`).
+    pub fn publishes_share(&self, name: &str) -> bool {
+        self.shares
+            .iter()
+            .any(|d| d.plugin.is_none() && d.name == name)
+    }
+
+    /// Whether this plugin reads the share `name` of plugin `plugin`
+    /// (`[[share]]` with `plugin`).
+    pub fn reads_share(&self, plugin: &str, name: &str) -> bool {
+        self.shares
+            .iter()
+            .any(|d| d.name == name && d.plugin.as_ref().is_some_and(|p| p.as_str() == plugin))
     }
 
     /// `sync` (supporter-services spec 11.5): at most [`MAX_SYNC_FILES`]
@@ -1904,5 +1994,102 @@ plugin = "dev.example.agents"
         ] {
             assert!(Manifest::parse(with(bad).as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    /// The manifest of a plugin with the `[[share]]` entries `shares`.
+    fn with_shares(shares: &str) -> String {
+        format!("{HELLO}\n{shares}")
+    }
+
+    /// Broken, this shows a publisher's or a reader's `[[share]]` refused,
+    /// or the two told apart wrongly: the host would then serve a file to
+    /// a plugin that never declared it, or refuse one that did.
+    #[test]
+    fn share_entries_parse_and_name_their_side() {
+        let m = Manifest::parse(
+            with_shares(
+                "[[share]]\nname = \"search-hosts\"\n\n[[share]]\nname = \"search-hosts\"\n\
+                 plugin = \"dev.example.ssh\"\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(m.shares.len(), 2);
+        assert!(m.publishes_share("search-hosts"));
+        assert!(!m.publishes_share("other"));
+        assert!(m.reads_share("dev.example.ssh", "search-hosts"));
+        assert!(!m.reads_share("dev.example.other", "search-hosts"));
+        assert!(!m.reads_share("dev.example.ssh", "other"));
+        // A manifest without the key declares none.
+        let m = Manifest::parse(HELLO.as_bytes()).unwrap();
+        assert!(m.shares.is_empty());
+        assert!(!m.publishes_share("search-hosts"));
+    }
+
+    /// Broken, this shows a share name that is not a plain file name
+    /// accepted (it is joined to a folder: a separator, a dot or a device
+    /// name would leave it or open a device), more than four entries, an
+    /// entry twice, a plugin reading its own share, or an unknown key.
+    #[test]
+    fn share_entries_are_refused_with_a_reason() {
+        let bad = [
+            ("[[share]]\nname = \"\"\n", "share name"),
+            ("[[share]]\nname = \"a/b\"\n", "share name"),
+            ("[[share]]\nname = \"..\"\n", "share name"),
+            ("[[share]]\nname = \"a.b\"\n", "share name"),
+            ("[[share]]\nname = \"Hosts\"\n", "share name"),
+            ("[[share]]\nname = \"a_b\"\n", "share name"),
+            ("[[share]]\nname = \"-x\"\n", "share name"),
+            ("[[share]]\nname = \"nul\"\n", "share name"),
+            ("[[share]]\nname = \"com1\"\n", "share name"),
+            (
+                "[[share]]\nname = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+                "share name",
+            ),
+            (
+                "[[share]]\nname = \"x\"\n[[share]]\nname = \"x\"\n",
+                "declared twice",
+            ),
+            (
+                "[[share]]\nname = \"x\"\nplugin = \"dev.example.hello\"\n",
+                "itself",
+            ),
+            (
+                "[[share]]\nname = \"a\"\n[[share]]\nname = \"b\"\n[[share]]\nname = \"c\"\n\
+                 [[share]]\nname = \"d\"\n[[share]]\nname = \"e\"\n",
+                "at most 4",
+            ),
+        ];
+        for (text, why) in bad {
+            let e = Manifest::parse(with_shares(text).as_bytes()).unwrap_err();
+            assert!(e.to_string().contains(why), "{text:?}: {e}");
+        }
+        // Structural errors are syntax errors.
+        for text in [
+            "[[share]]\nname = \"x\"\npath = \"y\"\n",
+            "[[share]]\nplugin = \"dev.example.ssh\"\n",
+            "[[share]]\nname = \"x\"\nplugin = \"X\"\n",
+            "[share]\nname = \"x\"\n",
+        ] {
+            assert!(
+                matches!(
+                    Manifest::parse(with_shares(text).as_bytes()),
+                    Err(ManifestError::Syntax(_))
+                ),
+                "{text:?}"
+            );
+        }
+        // Exactly four, the same name from two publishers, and a name of
+        // 32 bytes are fine.
+        let ok = "[[share]]\nname = \"a\"\n[[share]]\nname = \"a\"\nplugin = \"dev.example.x\"\n\
+                  [[share]]\nname = \"a\"\nplugin = \"dev.example.y\"\n\
+                  [[share]]\nname = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n";
+        assert_eq!(
+            Manifest::parse(with_shares(ok).as_bytes())
+                .unwrap()
+                .shares
+                .len(),
+            MAX_SHARES
+        );
     }
 }
