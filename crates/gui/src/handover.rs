@@ -1218,6 +1218,7 @@ mod tests {
             path: path.clone(),
             line: None,
             daemon: None,
+            remote_marks: false,
             names_as_asked: false,
         };
         let got = ch.query(7);
