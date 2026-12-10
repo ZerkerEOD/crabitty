@@ -663,3 +663,120 @@ fn a_long_machine_name_never_pushes_the_other_parts_off_the_line() {
     assert!(row.contains("Windows on this computer"), "{row}");
     assert!(row.contains("Marked computers: 3"), "{row}");
 }
+
+/// The audit log's source id of the line about what is searched and of
+/// the page it opens, and the id of that page's first line (the audit
+/// log's `history::SCOPE` and `history::line::LOCAL`; this crate does not
+/// link the audit log, and to the screen they are a source and a block
+/// like any other).
+const SCOPE: &str = "scope";
+const SCOPE_FIRST_LINE: &str = "local";
+const UP: &[u8] = b"\x1b[A";
+
+#[test]
+fn the_first_result_is_selected_below_the_scope_line_whose_page_opens_and_back_returns() {
+    // Broken, the screen would select the line about what is searched
+    // instead of the first result the reading said to select (so Enter
+    // would not open the command), Up would not reach that line, Enter on
+    // it would not ask for its page or not show the page at its first
+    // line, or Esc would not bring the search back with its words.
+    let mut h = H::new();
+    h.open();
+    h.type_bytes(b"make");
+    h.later();
+    let scope_line = Hit {
+        source: SCOPE.into(),
+        block: Some(SCOPE_FIRST_LINE.into()),
+        title: "Searching this computer.".into(),
+        detail: Some("Press Enter to change what is searched.".into()),
+        ..Hit::default()
+    };
+    let ViewAnswer::Hits(Ok(mut found)) = hits() else {
+        unreachable!("hits() answers hits");
+    };
+    found.hits.insert(0, scope_line);
+    found.selected = Some(1);
+    h.answer(is_search("make"), ViewAnswer::Hits(Ok(found)));
+    let nav = h.app.history_screen().unwrap().nav();
+    assert_eq!(
+        nav.hits_shown().map(<[Hit]>::len),
+        Some(2),
+        "{}",
+        h.screen()
+    );
+    assert_eq!(
+        nav.selected_hit().map(|x| x.title.as_str()),
+        Some("make test"),
+        "{}",
+        h.screen()
+    );
+    assert!(
+        h.screen().contains("Searching this computer."),
+        "{}",
+        h.screen()
+    );
+    // Up: the line about what is searched.
+    h.type_bytes(UP);
+    let nav = h.app.history_screen().unwrap().nav();
+    assert_eq!(
+        nav.selected_hit().map(|x| x.source.as_str()),
+        Some(SCOPE),
+        "{}",
+        h.screen()
+    );
+    // Enter: its page, asked for at its first line.
+    h.type_bytes(ENTER);
+    assert!(
+        h.asks().iter().any(|r| matches!(
+            r,
+            ViewRequest::Timeline { source, anchor, .. }
+                if source == SCOPE && anchor.as_deref() == Some(SCOPE_FIRST_LINE)
+        )),
+        "{:?}",
+        h.asks()
+    );
+    let line = |id: &str, text: &str| Block {
+        id: id.into(),
+        command: text.into(),
+        detail: None,
+        badges: Vec::new(),
+        tone: Tone::Normal,
+        started: None,
+        ended: None,
+        exit: None,
+        body: Body::Lines(Vec::new()),
+    };
+    h.answer(
+        is_timeline,
+        ViewAnswer::Page(Ok(Page {
+            title: "What is searched".into(),
+            blocks: vec![
+                line(SCOPE_FIRST_LINE, "Search this computer: On"),
+                line("remote", "Search remote systems: Off"),
+            ],
+            older: false,
+            newer: false,
+            note: None,
+            pending: false,
+        })),
+    );
+    let nav = h.app.history_screen().unwrap().nav();
+    assert_eq!(
+        nav.selected_block(),
+        Some(SCOPE_FIRST_LINE),
+        "{}",
+        h.screen()
+    );
+    assert!(
+        h.screen().contains("Search this computer: On"),
+        "{}",
+        h.screen()
+    );
+    assert!(h.row(0).contains("What is searched"), "{}", h.screen());
+    // Esc: back to the search, its words kept.
+    h.type_bytes(ESC);
+    let nav = h.app.history_screen().unwrap().nav();
+    assert_eq!(nav.query(), Some("make"), "{}", h.screen());
+    assert!(nav.page().is_none());
+    assert!(h.screen().contains("make test"), "{}", h.screen());
+}
