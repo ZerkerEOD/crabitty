@@ -448,7 +448,9 @@ impl ProcessState {
     /// is left for the windows' routing.
     pub(crate) fn host_channel_requests(&self, drained: &mut Vec<RemoteRequest>) {
         let rt = self.plugin_rt();
-        let mut refused: Vec<(u64, String)> = Vec::new();
+        // An open the connector refused at once: its sentence, and whether
+        // it was a quiet open (that one is answered with a kind too).
+        let mut refused: Vec<(u64, String, bool)> = Vec::new();
         {
             let mut h = lock(&rt.hosts);
             h.follow_epoch(rt.epoch());
@@ -493,7 +495,8 @@ impl ProcessState {
                                 );
                             }
                             Err(why) => {
-                                refused.push((chan, failure_sentence(&why)));
+                                let quiet = quiet.is_some() && host.is_some();
+                                refused.push((chan, failure_sentence(&why), quiet));
                             }
                         }
                     }
@@ -518,8 +521,19 @@ impl ProcessState {
         }
         if !refused.is_empty() {
             self.with_plugin_bridge(|b| {
-                for (chan, why) in &refused {
-                    b.channel_failed(*chan, ChannelEnd::Refused, why);
+                for (chan, why, quiet) in &refused {
+                    if *quiet {
+                        // `channels4.close-kind` has an answer for every
+                        // quiet open that ends.
+                        b.channel_failed_kind(
+                            *chan,
+                            ChannelEnd::Refused,
+                            why,
+                            Some(crate::plugins::ReachKind::Other),
+                        );
+                    } else {
+                        b.channel_failed(*chan, ChannelEnd::Refused, why);
+                    }
                 }
             });
         }

@@ -748,6 +748,26 @@ fn open_host_over_ssh_runs_the_listings_bridge_and_says_why_it_failed() {
 
 // ------------------------------------------------------------ quiet opens
 
+/// If a quiet open that the connector refuses at once (a name that is no
+/// SSH alias) ended without a kind, the plugin's question "why did it
+/// close" would have no answer for it and the host would be shown with
+/// no state at all.
+#[test]
+fn a_quiet_open_refused_at_once_still_has_a_kind() {
+    let dir = empty_folder("quietrefused");
+    let mut gui = Gui::open_with(
+        crabitty_session_transport::Endpoint {
+            path: dir.join("app").join("sessiond.sock"),
+        },
+        true,
+    );
+    gui.open_quiet(41, "-oProxyCommand=sh", 8000);
+    gui.until("it was refused", |g| g.plugins.ended(41).is_some());
+    assert_eq!(gui.plugins.ended(41).unwrap().0, ChannelEnd::Refused);
+    assert_eq!(gui.plugins.kind(41), Some(ReachKind::Other));
+    assert!(!gui.plugins.opened(41));
+}
+
 /// If a quiet open were dialled as an ordinary one, or its failures lost
 /// their kinds, a history search could open a password window for a host
 /// that wants a password, and could not tell that host from one without

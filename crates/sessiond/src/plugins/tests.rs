@@ -509,6 +509,40 @@ fn channels_route_by_connection_with_roles() {
     assert_eq!(fake.seen.lock().unwrap().closes, vec![id2]);
 }
 
+// Broken, this would show a channel whose plugin is switched off answered
+// with the sentence of a rule's refusal ("the plugin refused the
+// channel"), so a window reading that computer says "not allowed" where
+// the audit log is only switched off; or the two sentences swapped.
+#[test]
+fn a_plugin_that_is_not_running_has_its_own_sentence() {
+    for (reason, want) in [
+        (ChannelEnd::NotRunning, "the plugin is not running"),
+        (ChannelEnd::Refused, "the plugin refused the channel"),
+    ] {
+        let fake = Fake::default();
+        let p = plugins(&fake);
+        let clients = Clients::default();
+        p.channel(open(1, 5, Role::ReadWrite));
+        let id = fake.seen.lock().unwrap().opens[0].chan;
+        fake.remote
+            .lock()
+            .unwrap()
+            .push(RemoteRequest::ChannelClosed { chan: id, reason });
+        p.serve(&clients);
+        let sent = clients.sent.lock().unwrap();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [(
+                    ConnId(1),
+                    Message::Plugin(ProtoPluginMsg::ChannelRefused { chan: 5, message })
+                )] if message == want
+            ),
+            "{reason:?}: {sent:?}"
+        );
+    }
+}
+
 #[test]
 fn channel_refusals_and_the_per_client_limit() {
     let fake = Fake {

@@ -2522,7 +2522,8 @@ fn dial_kind(e: &ClientError) -> ReachKind {
 /// The daemon's reasons for refusing a channel, by its words (the
 /// session client hands them on as text): the plugin or channel is not
 /// there or plugins do not run there, or this connection may not open it.
-const NO_PLUGIN_WORDS: [&str; 4] = [
+const NO_PLUGIN_WORDS: [&str; 5] = [
+    "the plugin is not running",
     "no such plugin",
     "the plugin serves no such channel",
     "plugins are not running",

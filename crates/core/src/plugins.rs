@@ -460,6 +460,10 @@ pub enum ChannelEnd {
     Normal,
     /// Refused when opened.
     Refused,
+    /// Not opened because the plugin that serves it is switched off,
+    /// suspended or could not be started: a rule did not refuse it, there
+    /// is nobody to answer. A plugin hears it as a refusal.
+    NotRunning,
     /// The plugin's instance stopped.
     PluginGone,
     /// A limit (credit, size, count).

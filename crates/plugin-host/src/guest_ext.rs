@@ -70,7 +70,7 @@ pub fn channel_event(e: &rr::ChannelEvent) -> cg::ChannelEvent {
 pub fn close_reason(e: ChannelEnd) -> rr::CloseReason {
     match e {
         ChannelEnd::Normal => rr::CloseReason::Normal,
-        ChannelEnd::Refused => rr::CloseReason::Refused,
+        ChannelEnd::Refused | ChannelEnd::NotRunning => rr::CloseReason::Refused,
         ChannelEnd::PluginGone => rr::CloseReason::PluginGone,
         ChannelEnd::Limit => rr::CloseReason::Limit,
         ChannelEnd::Detached => rr::CloseReason::Detached,

@@ -693,6 +693,12 @@ impl DaemonPlugins {
                         chan: route.chan,
                         message: "the plugin refused the channel".into(),
                     },
+                    // Its own sentence: the other side tells "switched
+                    // off" from "not allowed" by it.
+                    ChannelEnd::NotRunning => ProtoPluginMsg::ChannelRefused {
+                        chan: route.chan,
+                        message: "the plugin is not running".into(),
+                    },
                     other => ProtoPluginMsg::ChannelClose {
                         chan: route.chan,
                         reason: match other {

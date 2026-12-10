@@ -582,6 +582,15 @@ impl HostLoop {
                 reason: ChannelEnd::Refused,
             });
         };
+        // Nobody to answer (switched off, suspended, could not start):
+        // told apart from a rule's refusal, so the other side can say
+        // "switched off" and not "not allowed".
+        let not_running = |env: &HostEnv| {
+            env.push_remote(RemoteRequest::ChannelClosed {
+                chan: o.chan,
+                reason: ChannelEnd::NotRunning,
+            });
+        };
         let Some(i) = self.slot_idx(&o.plugin) else {
             return refuse(&self.env);
         };
@@ -590,13 +599,16 @@ impl HostLoop {
             let Some(decl) = s.manifest.served_channel(&o.name) else {
                 return refuse(&self.env);
             };
+            // The rules first: a client that may not open the channel is
+            // not told whether the plugin runs.
             if (o.read_only && decl.readonly != ChannelReadOnly::Observe)
                 || !peer_admitted(decl, o.peer)
-                || !s.usable()
-                || s.lifecycle.suspended
                 || self.remote.chan_owner.contains_key(&o.chan)
             {
                 return refuse(&self.env);
+            }
+            if !s.usable() || s.lifecycle.suspended {
+                return not_running(&self.env);
             }
             let open = s
                 .shared
@@ -608,7 +620,7 @@ impl HostLoop {
         }
         let reason = format!("onChannel:{}", o.name);
         if !self.ensure_instance(i, &reason) {
-            return refuse(&self.env);
+            return not_running(&self.env);
         }
         let id = self.slots[i].id().to_owned();
         let sh = self.slots[i].shared.clone().expect("instance");
@@ -693,7 +705,7 @@ impl HostLoop {
                 ChannelEnd::Detached => rr::CloseReason::Detached,
                 ChannelEnd::Limit => rr::CloseReason::Limit,
                 ChannelEnd::PluginGone => rr::CloseReason::PluginGone,
-                ChannelEnd::Refused => rr::CloseReason::Refused,
+                ChannelEnd::Refused | ChannelEnd::NotRunning => rr::CloseReason::Refused,
                 ChannelEnd::Normal => rr::CloseReason::Normal,
             }),
             Some(c) if c.opened_here => Some(rr::CloseReason::Refused),
@@ -1564,6 +1576,44 @@ mod tests {
         h.channel_opened(with(4, ChannelPeer::Ssh));
         assert!(!refused(&h, 4));
         assert_eq!(lock(&sh.ext.channels).len(), 2);
+    }
+
+    /// Broken, this would show a channel to a plugin that is suspended
+    /// closed as a rule's refusal (the other side then says "not allowed"
+    /// for an audit log that is only switched off), or a client that may
+    /// not open the channel told that the plugin does not run.
+    #[test]
+    fn a_plugin_that_does_not_run_is_told_apart_from_a_refusal() {
+        use crabitty_core::plugins::ChannelPeer;
+        let served = "[[channel]]\nname = \"audit\"\npeers = [\"local\", \"ssh\"]\n";
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest("dev.example.a", "\"daemon\"", &[], served)));
+        h.check_availability();
+        let _sh = instance(&mut h, "dev.example.a");
+        let i = h.slot_idx("dev.example.a").unwrap();
+        h.slots[i].lifecycle.suspended = true;
+        let ends = |h: &HostLoop, chan: u64| -> Vec<ChannelEnd> {
+            h.env
+                .remote
+                .take()
+                .iter()
+                .filter_map(|r| match r {
+                    RemoteRequest::ChannelClosed { chan: c, reason } if *c == chan => Some(*reason),
+                    _ => None,
+                })
+                .collect()
+        };
+        let with = |chan: u64, peer: ChannelPeer| ChannelOpen {
+            peer,
+            ..open(chan, "dev.example.a", "audit", false)
+        };
+        h.channel_opened(with(1, ChannelPeer::Ssh));
+        assert_eq!(ends(&h, 1), [ChannelEnd::NotRunning], "its owner over ssh");
+        h.channel_opened(with(2, ChannelPeer::Device));
+        assert_eq!(ends(&h, 2), [ChannelEnd::Refused], "a paired device");
+        h.slots[i].lifecycle.suspended = false;
+        h.channel_opened(with(3, ChannelPeer::Ssh));
+        assert!(ends(&h, 3).is_empty(), "running again: it opens");
     }
 
     /// Without `peers` every kind opens a channel, as before the key.
