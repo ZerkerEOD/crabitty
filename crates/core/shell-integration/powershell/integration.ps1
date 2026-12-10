@@ -28,7 +28,12 @@ if ($null -eq $global:__@NAME@_UserPrompt) {
     $global:__@NAME@_Mk = ''
     $__@NAME@_secret = [Environment]::GetEnvironmentVariable('@PREFIX@_JOBS_TOKEN')
     if ($null -ne $__@NAME@_secret) {
-        [Environment]::SetEnvironmentVariable('@PREFIX@_JOBS_TOKEN', $null)
+        # Remove-Item, not [Environment]::SetEnvironmentVariable(name, $null):
+        # PowerShell passes $null to a string parameter as an empty string,
+        # and since .NET 9 (PowerShell 7.5) an empty string sets an empty
+        # variable where it used to remove it: the name would stay in the
+        # environment of every program started here.
+        Remove-Item -LiteralPath 'Env:\@PREFIX@_JOBS_TOKEN' -ErrorAction SilentlyContinue
         if ($__@NAME@_secret -cmatch '^[0-9a-f]{32}$') {
             $global:__@NAME@_Mk = ';k=' + $__@NAME@_secret
         }
