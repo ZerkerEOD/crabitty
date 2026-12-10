@@ -29,7 +29,6 @@
 //! Every step prints what it observed (`OBSERVED:`); without the program,
 //! or in a session without a desktop, the test prints `SKIPPED:` and
 //! passes. Without the audit plugin's program built next to it, it fails.
-
 //!
 //! The program must be a build with debug assertions (the one `cargo test`
 //! builds): only such a build writes the report this test reads.
