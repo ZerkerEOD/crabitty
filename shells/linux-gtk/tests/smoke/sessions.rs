@@ -1115,7 +1115,7 @@ fn sessions_audit_under_xvfb() {
     c.starts(
         &run,
         "audit_history",
-        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true",
+        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true selected=true page=true",
     );
     // "Record This Pane" in a session window: the service's instance
     // records the pane, and the window's status item counts it; no banner
@@ -1175,7 +1175,7 @@ fn sessions_audit_under_xvfb() {
     c.starts(
         &run,
         "audit_history_recorded",
-        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true",
+        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true selected=true page=true",
     );
     // The record list of the session window shows the service's rows with
     // the window's own: the command run while recording, the recording's

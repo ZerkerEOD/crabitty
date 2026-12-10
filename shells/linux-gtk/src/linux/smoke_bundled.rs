@@ -296,7 +296,10 @@ fn shown(shell: &Rc<Shell>) -> String {
 
 /// The audit log's history tab: opened from the palette's entry, a search
 /// for `marker` finds its command, Enter shows that pane's timeline with the
-/// command as a block, three Esc close the tab again. The block's body is
+/// command as a block; back at the search the first result is selected
+/// below the line about what is searched (`selected`), and Up then Enter
+/// open the page of what is searched at its first line (`page`); three
+/// Esc close the tab again. The block's body is
 /// the command's stored output (`body=output`), or `not-stored` when the
 /// sentence for output that was not stored shows in its place.
 pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
@@ -345,6 +348,40 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
             rows(&at_enter)
         )
     };
+    // Back at the search: its first result is selected, below the line
+    // that says what is searched; Up and Enter open the page of what is
+    // searched with its first line selected, and Esc comes back.
+    let facts = |shell: &Rc<Shell>| shell.with_term(|t, _| t.view_facts()).flatten();
+    let (mut selected, mut page) = (false, false);
+    if timeline {
+        key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
+        selected = wait(patient(20), || {
+            facts(shell).is_some_and(|f| {
+                f.query.is_some()
+                    && f.hits.first().is_some_and(|h| h.0 == "scope")
+                    && f.selected_hit == Some(1)
+                    && f.hits.get(1).is_some_and(|h| h.2.contains(&command))
+            })
+        })
+        .await;
+        key_event(shell, Key::Named(NamedKey::Up), Modifiers::NONE, "");
+        key_event(shell, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
+        page = wait(patient(20), || {
+            facts(shell).is_some_and(|f| {
+                f.page_title.as_deref() == Some("What is searched")
+                    && f.selected_block.as_deref() == Some("local")
+                    && f.rows
+                        .iter()
+                        .any(|r| r.contains("Search this computer: On"))
+            })
+        })
+        .await;
+        key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
+        let _ = wait(patient(10), || {
+            facts(shell).is_some_and(|f| f.query.is_some())
+        })
+        .await;
+    }
     for _ in 0..3 {
         key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
         sleep(300).await;
@@ -352,7 +389,7 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     let closed = wait(patient(10), || view_tab(shell) == (false, false)).await;
     format!(
         "entry={entry} ran={ran} opened={opened} found={found} timeline={timeline} \
-         body={body} closed={closed}{seen}"
+         body={body} closed={closed} selected={selected} page={page}{seen}"
     )
 }
 
