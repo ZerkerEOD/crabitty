@@ -1763,7 +1763,7 @@ fn a_computers_line_for_every_state() {
     );
     assert_eq!(
         line(HostState::In(Reach::Waiting)),
-        "[x] web3 \u{b7} acme \u{b7} prod: Waiting\u{2026}"
+        "[x] web3 \u{b7} acme \u{b7} prod: not read yet"
     );
     assert_eq!(
         line(HostState::In(Reach::Connecting)),

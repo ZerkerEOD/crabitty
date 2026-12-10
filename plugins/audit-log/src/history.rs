@@ -722,7 +722,7 @@ pub enum HostState {
 pub fn state_text(state: &HostState) -> String {
     match state {
         HostState::In(Reach::Ready(n)) => plural(*n as u64, "result", "results"),
-        HostState::In(Reach::Waiting) => "Waiting\u{2026}".to_owned(),
+        HostState::In(Reach::Waiting) => "not read yet".to_owned(),
         HostState::In(Reach::Connecting) => "Connecting\u{2026}".to_owned(),
         HostState::In(Reach::KeyChanged(n, s)) => {
             format!("{}. {s}", plural(*n as u64, "result", "results"))
