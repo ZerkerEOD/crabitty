@@ -24,7 +24,12 @@ const OTHER: &str = "dev.example.other";
 fn daemon() -> (HostLoop, Receiver<HostMsg>) {
     let (mut h, rx) = host(HostMode::Headless, Arc::default());
     for id in [ID, OTHER] {
-        h.add_entry(entry(manifest(id, "\"daemon\"", &["terminal.commands"], "")));
+        h.add_entry(entry(manifest(
+            id,
+            "\"daemon\"",
+            &["terminal.commands"],
+            "",
+        )));
     }
     h.check_availability();
     (h, rx)
@@ -92,7 +97,8 @@ fn record(capture: u64, line: &str) -> CommandRecord {
 /// its capture `end`.
 fn end(h: &HostLoop, capture: u64, line: &str) {
     h.commands.push(record(capture, line));
-    h.commands.push_capture(CaptureEvent::End(Box::new(record(capture, line))));
+    h.commands
+        .push_capture(CaptureEvent::End(Box::new(record(capture, line))));
 }
 
 /// A whole command, as the daemon's pane runs it.
@@ -169,7 +175,7 @@ fn commands_run_while_the_plugin_starts_reach_it_whole_and_in_order() {
     let sh = start(&mut h, ID);
     assert!(h.commands.is_attached(), "kept from the decision to start");
     assert!(h.commands.is_held());
-    // `crabitty run "echo first"` was refused before the prompt: nothing.
+    // `run "echo first"` was refused before the prompt: nothing.
     // "echo second" runs and ends while the plugin starts; "sleep 1"
     // begins.
     run(&h, 2, "echo second");

@@ -1959,7 +1959,11 @@ fn capture_event_size(e: &crate::plugins::CaptureEvent) -> usize {
             64 + o(&r.command)
                 + o(&r.cwd)
                 + facts_size(&r.facts)
-                + r.outcome.typed_by.iter().map(|t| t.len() + 8).sum::<usize>()
+                + r.outcome
+                    .typed_by
+                    .iter()
+                    .map(|t| t.len() + 8)
+                    .sum::<usize>()
         }
         E::Elevated(x) => 48 + x.how.len() + o(&x.by),
         E::Data { bytes, .. } => 32 + bytes.len(),
@@ -2057,8 +2061,8 @@ impl CommandLog {
         }
         i.flush_gap();
         let size = record_size(&record);
-        let over_held = i.held
-            && (i.queue.len() >= MAX_HELD_EVENTS || i.queue_bytes + size > MAX_HELD_BYTES);
+        let over_held =
+            i.held && (i.queue.len() >= MAX_HELD_EVENTS || i.queue_bytes + size > MAX_HELD_BYTES);
         if i.missed > 0 || i.queue.len() >= MAX_COMMAND_EVENTS || over_held {
             i.missed += 1;
             return false;

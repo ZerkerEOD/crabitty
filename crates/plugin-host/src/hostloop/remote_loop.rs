@@ -926,8 +926,7 @@ impl HostLoop {
     /// listens to `commands` for the pane and has the `capture-guest`
     /// export; what the log dropped is a `commands` loss for them.
     pub(super) fn deliver_capture(&mut self, drain: crabitty_core::events::CaptureDrain) {
-        if drain.events.is_empty() && drain.lost == 0 && drain.flood == 0 && drain.held_lost == 0
-        {
+        if drain.events.is_empty() && drain.lost == 0 && drain.flood == 0 && drain.held_lost == 0 {
             return;
         }
         let run = crabitty_core::instance::run_text(self.env.run);

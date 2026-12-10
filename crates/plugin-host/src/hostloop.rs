@@ -1309,8 +1309,8 @@ impl HostLoop {
         let Some(i) = self.slot_idx(id) else { return };
         // It failed to start while the command log was held for it: the
         // commands held go to whoever else listens, not to it.
-        let held = self.slots[i].hold_since.is_some()
-            && self.slots[i].state == SlotState::Activating;
+        let held =
+            self.slots[i].hold_since.is_some() && self.slots[i].state == SlotState::Activating;
         let pending = if held {
             self.commands.pending_commands()
         } else {
@@ -1708,6 +1708,7 @@ impl HostLoop {
             } else {
                 // A gap is recorded from now on (spec 9.5).
                 self.commands.detach();
+                self.held_for.clear();
             }
             self.commands_attached = attach;
         }
