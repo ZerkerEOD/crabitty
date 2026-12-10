@@ -185,6 +185,10 @@ pub trait Pipe {
     fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, ClientError>;
 }
 
+/// Gives `[session.host."<alias>"] remote_command` of the person's
+/// configuration for an alias.
+pub type RemoteCommand = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Opens the session daemon's `audit` channel itself (the text client's
 /// own connection), within the time given.
 pub type OpenPipe = Arc<dyn Fn(Duration) -> Result<Box<dyn Pipe>, ClientError> + Send + Sync>;
@@ -224,7 +228,7 @@ pub fn reader_hello() -> HelloOptions {
 /// Opens the `audit` channel on a connection made with `transport`
 /// within `within`; the kind and sentence of a failure.
 fn open_on(
-    transport: Result<Box<dyn crabitty_session_transport::Transport>, TransportError>,
+    transport: Dialled,
     hello: HelloOptions,
     within: Duration,
 ) -> Result<Box<dyn Pipe>, (ReachKind, String)> {
@@ -271,11 +275,11 @@ enum Ev {
 }
 
 /// How a channel's thread gets its pipe.
+/// A connection's transport, or why there is none.
+type Dialled = Result<Box<dyn crabitty_session_transport::Transport>, TransportError>;
+
 enum Job {
-    Transport(
-        Option<Result<Box<dyn crabitty_session_transport::Transport>, TransportError>>,
-        HelloOptions,
-    ),
+    Transport(Option<Dialled>, HelloOptions),
     Ssh(SshTarget, HelloOptions),
     Custom(OpenPipe),
 }
@@ -493,7 +497,7 @@ pub enum Target {
         /// The endpoint.
         endpoint: Option<PathBuf>,
         /// The daemon's log read from disk.
-        offline: Option<Offline>,
+        offline: Option<Box<Offline>>,
     },
     /// A host's daemon over ssh (`-H HOST`), quietly.
     Host(String),
@@ -524,7 +528,7 @@ pub struct HostOptions {
     pub service: Target,
     /// `[session.host."<alias>"] remote_command` of the person's
     /// configuration, for each alias dialled.
-    pub remote_command: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub remote_command: RemoteCommand,
     /// Computers being contacted at once at most ([`MAX_DIALS`]).
     pub max_dials: usize,
     /// How long one computer may take to answer ([`DEADLINE`]).

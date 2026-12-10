@@ -338,10 +338,8 @@ pub fn parse_handle(h: &str) -> Option<(String, String)> {
         (format!("host:{alias}"), rest)
     } else if let Some(rest) = h.strip_prefix('w') {
         (LOCAL.to_owned(), rest)
-    } else if let Some(rest) = h.strip_prefix('s') {
-        (SERVICE.to_owned(), rest)
     } else {
-        return None;
+        (SERVICE.to_owned(), h.strip_prefix('s')?)
     };
     let (chain, pos) = match rest.split_once(':') {
         Some(("v1", p)) => ("log".to_owned(), p),
@@ -474,13 +472,12 @@ pub fn table(
     let mut s = String::new();
     let _ = write!(
         s,
-        "{}  {}  {}  {}  {}  {}{nl}",
+        "{}  {}  {}  {}  {}  COMMAND{nl}",
         fit("ID", handle_w),
         fit("TIME", tw),
         fit("WHERE", ww),
         fit("EXIT", ew),
         fit("TOOK", dw),
-        "COMMAND"
     );
     for (l, r) in lines.iter().zip(&rows) {
         let failed = l.row.exit.is_some_and(|e| e != 0);

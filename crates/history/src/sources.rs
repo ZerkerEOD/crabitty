@@ -57,6 +57,9 @@ pub fn no_answer(alias: &str) -> String {
     )
 }
 
+/// The panes of each source asked, or why it could not be read.
+pub type PanesOf = Vec<(String, Result<Vec<PaneSummary>, String>)>;
+
 /// Where "Sessions" is read.
 pub enum Service {
     /// This computer's daemon (`None`: the user's own endpoint), read
@@ -115,7 +118,7 @@ pub struct ReadingOptions {
     /// The daemon's keychain (`None`: [`offline::daemon_keychain`]).
     pub daemon_keychain: Option<Box<dyn Keychain>>,
     /// `[session.host."<alias>"] remote_command` for an alias.
-    pub remote_command: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub remote_command: host::RemoteCommand,
     /// How long one computer may take ([`host::DEADLINE`]).
     pub deadline: Duration,
     /// Computers contacted at once at most ([`host::MAX_DIALS`]).
@@ -317,8 +320,9 @@ impl Reading {
                             } else {
                                 None
                             };
-                            OfflineLog::open(&d, key.as_ref())?
-                                .map(|l| host::Offline::new(Arc::clone(&l.reader), l.serve_info()))
+                            OfflineLog::open(&d, key.as_ref())?.map(|l| {
+                                Box::new(host::Offline::new(Arc::clone(&l.reader), l.serve_info()))
+                            })
                         } else {
                             None
                         }
@@ -694,7 +698,7 @@ impl Reading {
         from: Option<u64>,
         to: Option<u64>,
         deadline: Instant,
-    ) -> Vec<(String, Result<Vec<PaneSummary>, String>)> {
+    ) -> PanesOf {
         for s in sources {
             self.ensure(s);
         }

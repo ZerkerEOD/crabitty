@@ -214,7 +214,9 @@ fn base64_is_the_standard_form() {
 fn colours_only_on_a_terminal_without_no_color_or_a_dumb_term() {
     // Broken, colours would be written into a file or a pipe, or against
     // the person's NO_COLOR.
-    let s = |v: &str| Some(OsStr::new(v));
+    fn s(v: &str) -> Option<&OsStr> {
+        Some(OsStr::new(v))
+    }
     assert!(colours_allowed(true, None, s("xterm-256color")));
     assert!(colours_allowed(true, None, None));
     assert!(!colours_allowed(false, None, s("xterm")));

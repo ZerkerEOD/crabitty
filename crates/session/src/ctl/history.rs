@@ -30,6 +30,7 @@ use crabitty_plugin_audit_log::remote::{self, Reach};
 use crabitty_plugin_rpc::hosts::ReachKind;
 
 /// The schema of the JSON lines.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SCHEMA: &str = include_str!("history-schema.json");
 
 /// Rows of a search when `--limit` is not given.
@@ -822,8 +823,8 @@ fn run_show(a: &Args, o: &mut Out<'_>, colours: bool) -> u8 {
             }
             let _ = o.out.write_all(t.as_bytes());
         }
-        for n in r.notes().to_vec() {
-            o.say(&n);
+        for n in r.notes() {
+            o.say(n);
         }
         if let Some(n) = &note {
             o.say(n);
@@ -918,8 +919,8 @@ fn run_pane(a: &Args, o: &mut Out<'_>, width: usize, colours: bool) -> u8 {
         let l = print::json_end(rows.len(), false);
         o.line(&l);
     } else {
-        for n in r.notes().to_vec() {
-            o.say(&n);
+        for n in r.notes() {
+            o.say(n);
         }
     }
     let _ = r.finish();
@@ -965,7 +966,7 @@ fn run_panes(a: &Args, o: &mut Out<'_>) -> u8 {
             }
         }
     }
-    all.sort_by(|x, y| y.1.last.cmp(&x.1.last));
+    all.sort_by_key(|x| std::cmp::Reverse(x.1.last));
     out.rows = all.len();
     if o.json {
         for (s, p) in &all {
