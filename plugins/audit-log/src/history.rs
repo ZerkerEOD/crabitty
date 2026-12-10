@@ -5,7 +5,8 @@
 //!   `<source>` is a log ([`remote::LOCAL`], [`remote::SERVICE`] or
 //!   `host:<alias>`); a block is a row id of that log. Two more sources are
 //!   pages of their own: a host (`host:<alias>`) and [`ADD_HOST`].
-//! - An empty query lists the panes with history, then the hosts, then
+//! - An empty query lists what a search will read, the panes with history,
+//!   then the hosts, then
 //!   "Read another computer's audit log…". Words search commands.
 //! - A timeline is a pane's commands, oldest first, each with its stored
 //!   output, fetched page by page and shown once read to its end.
@@ -76,6 +77,12 @@ pub const PRESS_ENTER: &str = "Press Enter for what you can do.";
 pub const NO_CHOICE_YET: &str = "Remote systems are on, but no computers are chosen yet.";
 /// The first hit when nothing at all is read.
 pub const NOTHING_SEARCHED: &str = "Nothing is searched.";
+/// The first hit of the empty query when a search would read nothing.
+pub const READS_NOTHING: &str = "A search reads nothing.";
+/// The same while remote systems wait for a choice and this computer is
+/// off.
+pub const READS_NOTHING_NO_CHOICE: &str =
+    "A search reads nothing: Search this computer is off and no marked computers are chosen yet.";
 /// The first hit when this computer is off and remote systems wait for a
 /// choice.
 pub const NOTHING_NO_CHOICE: &str =
@@ -602,6 +609,15 @@ fn waits_for_choice(words: &Words, tab: &Tab) -> bool {
 
 /// What the first hit of a search says is searched.
 pub fn scope_title(words: &Words, tab: &Tab, scope: &Scope) -> String {
+    title_of(words, tab, scope, false)
+}
+
+/// What the first hit of the empty query says a search will read.
+pub fn scope_title_ahead(tab: &Tab, scope: &Scope) -> String {
+    title_of(&Words::default(), tab, scope, true)
+}
+
+fn title_of(words: &Words, tab: &Tab, scope: &Scope, ahead: bool) -> String {
     let here = scope.local.contains(&LocalSource::Here);
     let service = scope.local.contains(&LocalSource::Service);
     let local = match (here, service) {
@@ -645,12 +661,15 @@ pub fn scope_title(words: &Words, tab: &Tab, scope: &Scope) -> String {
         (_, None) => Some(count()),
     };
     let waiting = waits_for_choice(words, tab);
+    let verb = if ahead { "A search reads" } else { "Searching" };
     match (local, remote) {
-        (Some(l), Some(r)) => format!("Searching {l} and {r}."),
-        (Some(l), None) if waiting => format!("Searching {l}. {NO_CHOICE_YET}"),
-        (Some(l), None) => format!("Searching {l}."),
-        (None, Some(r)) => format!("Searching {r} only."),
+        (Some(l), Some(r)) => format!("{verb} {l} and {r}."),
+        (Some(l), None) if waiting => format!("{verb} {l}. {NO_CHOICE_YET}"),
+        (Some(l), None) => format!("{verb} {l}."),
+        (None, Some(r)) => format!("{verb} {r} only."),
+        (None, None) if waiting && ahead => READS_NOTHING_NO_CHOICE.to_owned(),
         (None, None) if waiting => NOTHING_NO_CHOICE.to_owned(),
+        (None, None) if ahead => READS_NOTHING.to_owned(),
         (None, None) => NOTHING_SEARCHED.to_owned(),
     }
 }
@@ -659,10 +678,20 @@ pub fn scope_title(words: &Words, tab: &Tab, scope: &Scope) -> String {
 /// what is searched.", then the summary of the remote computers (when the
 /// search reads some).
 pub fn scope_hit(words: &Words, tab: &Tab, scope: &Scope, summary: Option<&str>) -> Hit {
+    line_hit(scope_title(words, tab, scope), words, tab, summary)
+}
+
+/// The first hit of the empty query: what a search will read (nothing was
+/// contacted, so no summary), "Press Enter to change what is searched."
+pub fn scope_hit_ahead(tab: &Tab, scope: &Scope) -> Hit {
+    line_hit(scope_title_ahead(tab, scope), &Words::default(), tab, None)
+}
+
+fn line_hit(title: String, words: &Words, tab: &Tab, summary: Option<&str>) -> Hit {
     Hit {
         source: SCOPE.to_owned(),
         block: None,
-        title: scope_title(words, tab, scope),
+        title,
         detail: Some(match summary {
             Some(s) => format!("{SCOPE_DETAIL} {s}"),
             None => SCOPE_DETAIL.to_owned(),
@@ -1508,6 +1537,12 @@ impl History {
             self.refresh_others(api);
         }
         if q.is_empty() {
+            if next.is_none() {
+                // The page of what is searched comes back here.
+                self.last_line.clear();
+                self.last = Query::default();
+                self.last_max = 0;
+            }
             return self.panes(api, host, next, max);
         }
         // The first page starts with the line that says what is searched.
@@ -1590,7 +1625,8 @@ impl History {
         )
     }
 
-    /// The empty query: panes, hosts, the hit that adds one.
+    /// The empty query: what a search will read, panes, hosts, the hit
+    /// that adds one.
     fn panes<H: Host + ?Sized>(
         &mut self,
         api: &mut QueryApi,
@@ -1727,6 +1763,11 @@ impl History {
             detail: Some(remote::HOST_NOTE.to_owned()),
             ..Hit::default()
         });
+        // First, what a search will read: resolved only, no computer is
+        // contacted.
+        let scope = self.resolve(api, host, &Words::default());
+        let tab = self.tab.clone().unwrap_or_default();
+        all.insert(0, scope_hit_ahead(&tab, &scope));
         let from = next
             .and_then(|n| n.strip_prefix('p'))
             .and_then(|n| n.parse::<usize>().ok())

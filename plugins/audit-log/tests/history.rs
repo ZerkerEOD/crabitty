@@ -277,7 +277,7 @@ fn search_once(svc: &mut Service, h: &mut Win, q: &str) -> Result<Hits, String> 
 }
 
 /// A search asked again until nothing of this window's log is pending,
-/// with its first hit (what is searched) when the query has words.
+/// with its first hit (what is searched, or what a search will read).
 fn search_all(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
@@ -294,18 +294,16 @@ fn search_all(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
     }
 }
 
-/// [`search_all`] without the first hit of a query with words (it says
-/// what is searched; checked to be there).
+/// [`search_all`] without its first hit (it says what is searched, or on
+/// the empty query what a search will read; checked to be there).
 fn search(svc: &mut Service, h: &mut Win, q: &str) -> Hits {
     let mut hits = search_all(svc, h, q);
-    if !q.trim().is_empty() {
-        assert_eq!(
-            hits.hits.first().map(|x| x.source.as_str()),
-            Some(history::SCOPE),
-            "{hits:?}"
-        );
-        hits.hits.remove(0);
-    }
+    assert_eq!(
+        hits.hits.first().map(|x| x.source.as_str()),
+        Some(history::SCOPE),
+        "{hits:?}"
+    );
+    hits.hits.remove(0);
     hits
 }
 
@@ -2306,4 +2304,110 @@ fn the_daemons_record_in_the_list_shows_what_this_terminal_knew() {
     // None, or a line that is not a `remote` record: not shown.
     assert!(!text(&wire(None)).contains(known));
     assert!(!text(&wire(Some(cmd.to_line()))).contains(known));
+}
+
+#[test]
+fn the_empty_query_starts_with_what_a_search_will_read_and_contacts_nothing() {
+    // Broken, the tab opens with no way to choose what is searched, the
+    // first line of the empty query speaks as if a search ran, an action
+    // of the page sends the person to another query than the empty one, or
+    // listing the panes contacts a marked computer.
+    let dir = temp_dir("hist-scope-empty");
+    let mut h = win();
+    h.share = Some(acme_list());
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 1, "make", b"ok\n", T);
+    let all = search_all(&mut svc, &mut h, "");
+    let first = &all.hits[0];
+    assert_eq!(first.source, history::SCOPE);
+    assert_eq!(first.block, None);
+    assert_eq!(first.title, "A search reads this computer.");
+    assert_eq!(first.detail.as_deref(), Some(history::SCOPE_DETAIL));
+    assert_eq!(all.hits[1].source, pane(1));
+    assert_eq!(all.note.as_deref(), Some(history::NOTE_EMPTY));
+    // Enter opens the same page; its actions come back to the empty query.
+    assert_eq!(
+        scope_lines(&mut svc, &mut h)[1],
+        "Search remote systems: Off"
+    );
+    scope_act(&mut svc, &mut h, line::REMOTE, history::action::ON, "");
+    assert_eq!(
+        search_all(&mut svc, &mut h, "").hits[0].title,
+        format!("A search reads this computer. {}", history::NO_CHOICE_YET)
+    );
+    scope_act(
+        &mut svc,
+        &mut h,
+        &format!("{}acme", line::GROUP),
+        history::action::SEARCH_THESE,
+        "",
+    );
+    let all = search_all(&mut svc, &mut h, "");
+    assert_eq!(
+        all.hits[0].title,
+        "A search reads this computer and 2 marked computers in acme."
+    );
+    assert_eq!(all.hits[0].detail.as_deref(), Some(history::SCOPE_DETAIL));
+    // Absence is shown by waiting past the time a scope rests before
+    // computers are contacted, then asking the timer and the page again.
+    std::thread::sleep(Duration::from_millis(remote::REST_MS + 200));
+    tick(&mut svc, &mut h);
+    let _ = search_all(&mut svc, &mut h, "");
+    let _ = scope_lines(&mut svc, &mut h);
+    tick(&mut svc, &mut h);
+    assert!(contacted(&h).is_empty(), "{:?}", contacted(&h));
+    // This computer off as well: nothing but the chosen group.
+    scope_act(&mut svc, &mut h, line::LOCAL, history::action::OFF, "");
+    assert_eq!(
+        search_all(&mut svc, &mut h, "").hits[0].title,
+        "A search reads 2 marked computers in acme only."
+    );
+    assert!(contacted(&h).is_empty(), "{:?}", contacted(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_empty_querys_first_line_speaks_of_the_next_search() {
+    // Broken, the future form differs from the searched one in anything
+    // but its verb, or the cases with nothing to read lose their reason.
+    let both = [LocalSource::Here, LocalSource::Service];
+    let five = ["w1", "w2", "w3", "w4", "w5"];
+    let acme = Choice::Group("acme".into());
+    for (tab, scope, want) in [
+        (
+            tab_of(true, false, Choice::Nothing),
+            scope_of(&both, &[]),
+            "A search reads this computer.".to_owned(),
+        ),
+        (
+            tab_of(true, true, Choice::Nothing),
+            scope_of(&both, &[]),
+            format!("A search reads this computer. {}", history::NO_CHOICE_YET),
+        ),
+        (
+            tab_of(true, true, acme.clone()),
+            scope_of(&both, &five),
+            "A search reads this computer and 5 marked computers in acme.".to_owned(),
+        ),
+        (
+            tab_of(false, true, acme.clone()),
+            scope_of(&[], &five),
+            "A search reads 5 marked computers in acme only.".to_owned(),
+        ),
+        (
+            tab_of(false, true, Choice::Nothing),
+            scope_of(&[], &[]),
+            history::READS_NOTHING_NO_CHOICE.to_owned(),
+        ),
+        (
+            tab_of(false, false, acme),
+            scope_of(&[], &[]),
+            history::READS_NOTHING.to_owned(),
+        ),
+    ] {
+        assert_eq!(history::scope_title_ahead(&tab, &scope), want, "{tab:?}");
+        let hit = history::scope_hit_ahead(&tab, &scope);
+        assert_eq!(hit.title, want);
+        assert_eq!(hit.detail.as_deref(), Some(history::SCOPE_DETAIL));
+    }
 }
