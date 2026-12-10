@@ -206,9 +206,54 @@ pub struct ChainStart {
     pub previous_state: String,
 }
 
+/// Most findings listed (all are counted).
+pub const MAX_FINDINGS: usize = 64;
+/// Commands started and not ended that the `remote` check follows.
+pub const MAX_OPEN_COMMANDS: usize = 1 << 16;
+
+/// What a finding is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindingKind {
+    /// A `remote` record whose `cmd` names no command of its run and pane
+    /// that had started (a `begin`) and not ended (its `command`).
+    OrphanRemote,
+}
+
+impl FindingKind {
+    /// The name the report uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OrphanRemote => "orphan-remote",
+        }
+    }
+
+    /// What it means, as a sentence start.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::OrphanRemote => "A connection record names a command that is not running",
+        }
+    }
+}
+
+/// Something found in a chain that verifies: the chain is intact, but a
+/// record says something the records around it do not bear out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// What.
+    pub kind: FindingKind,
+    /// Where.
+    pub place: Place,
+    /// The record's sequence number.
+    pub seq: u64,
+}
+
 /// The outcome.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Findings (at most [`MAX_FINDINGS`]); they are not breaks.
+    pub findings: Vec<Finding>,
+    /// Findings in all.
+    pub findings_total: u64,
     /// Records checked (up to the break).
     pub records: u64,
     /// Segments seen.
@@ -390,6 +435,23 @@ impl fmt::Display for Report {
         if self.unknown_kinds > 0 {
             writeln!(f, "records of unknown kinds: {}", self.unknown_kinds)?;
         }
+        if self.findings_total > 0 {
+            writeln!(
+                f,
+                "findings (the chain still verifies): {}",
+                self.findings_total
+            )?;
+            for x in &self.findings {
+                writeln!(
+                    f,
+                    "{} at {} (seq {}): {}",
+                    x.kind.name(),
+                    x.place,
+                    x.seq,
+                    x.kind.words()
+                )?;
+            }
+        }
         Ok(())
     }
 }
@@ -458,9 +520,83 @@ struct State<'a> {
     anchor_mismatch: Option<(String, usize, u64)>,
     max_seq: u64,
     last: Option<Record>,
+    /// The format revision whose kinds are known.
+    rev: u32,
+    /// Commands started and not ended: (run, pane, cmd).
+    open_cmds: std::collections::HashSet<(String, u64, u64)>,
+    open_order: std::collections::VecDeque<(String, u64, u64)>,
+    /// Runs whose `session` start is in the part verified.
+    runs_started: std::collections::HashSet<String>,
 }
 
 impl State<'_> {
+    /// A `remote` record whose command is not running is a finding, when
+    /// its run started within what is verified (else its `begin` may be in
+    /// a part removed or not exported).
+    fn check_remote(&mut self, r: &Record, seg: &str, n: usize) {
+        let (Some(run), Some(pane), Some(cmd)) = (r.str("run"), r.u64("pane"), r.u64("cmd")) else {
+            return;
+        };
+        if cmd == 0 || !self.runs_started.contains(run) {
+            return;
+        }
+        if self.open_cmds.contains(&(run.to_owned(), pane, cmd)) {
+            return;
+        }
+        self.report.findings_total += 1;
+        if self.report.findings.len() < MAX_FINDINGS {
+            self.report.findings.push(Finding {
+                kind: FindingKind::OrphanRemote,
+                place: Place {
+                    segment: seg.to_owned(),
+                    line: n,
+                },
+                seq: r.seq,
+            });
+        }
+    }
+
+    /// Follows commands started and ended, and runs started.
+    fn follow(&mut self, r: &Record) {
+        match r.kind.as_str() {
+            "session" if r.str("event") == Some("start") => {
+                if let Some(run) = r.str("run")
+                    && self.runs_started.len() < MAX_OPEN_COMMANDS
+                {
+                    self.runs_started.insert(run.to_owned());
+                }
+            }
+            "begin" => {
+                if let (Some(run), Some(pane), Some(cmd)) =
+                    (r.str("run"), r.u64("pane"), r.u64("cmd"))
+                {
+                    let k = (run.to_owned(), pane, cmd);
+                    if self.open_cmds.insert(k.clone()) {
+                        self.open_order.push_back(k);
+                    }
+                    // Ended commands leave their place in the order behind.
+                    if self.open_order.len() > 2 * MAX_OPEN_COMMANDS {
+                        let open = &self.open_cmds;
+                        self.open_order.retain(|k| open.contains(k));
+                    }
+                    while self.open_cmds.len() > MAX_OPEN_COMMANDS {
+                        let Some(old) = self.open_order.pop_front() else {
+                            break;
+                        };
+                        self.open_cmds.remove(&old);
+                    }
+                }
+            }
+            "command" => {
+                if let (Some(run), Some(pane), Some(cmd)) =
+                    (r.str("run"), r.u64("pane"), r.u64("cmd"))
+                {
+                    self.open_cmds.remove(&(run.to_owned(), pane, cmd));
+                }
+            }
+            _ => {}
+        }
+    }
     fn brk(&mut self, kind: BreakKind, seg: &str, line: usize, seq: Option<u64>, d: String) {
         if self.report.broken.is_none() {
             self.report.broken = Some(Break {
@@ -615,7 +751,7 @@ impl State<'_> {
     fn record(&mut self, seg: &str, seg_index: Option<u64>, ls: &[&[u8]], i: usize) -> bool {
         let line = ls[i];
         let n = i + 1;
-        let r = match record::parse_line(line) {
+        let r = match record::parse_line_rev(line, self.rev) {
             Ok(r) => r,
             Err(ParseError::Version(v)) => {
                 self.brk(
@@ -866,8 +1002,11 @@ impl State<'_> {
                     .entry(r.str("reason").unwrap_or("").to_owned())
                     .or_default() += 1;
             }
-            _ if !r.known() => self.report.unknown_kinds += 1,
-            _ => {}
+            _ if record::schema_rev(r.v, &r.kind, self.rev).is_none() => {
+                self.report.unknown_kinds += 1;
+            }
+            "remote" => self.check_remote(&r, seg, n),
+            _ => self.follow(&r),
         }
         // Rule 8: with a fork two records can have the anchor's seq; one
         // of them must hash to it (checked at the end).
@@ -896,7 +1035,24 @@ impl State<'_> {
 
 /// Verifies segments given as (name, bytes) in order.
 pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -> Report {
+    verify_segments_as_of(segs, mode, opts, record::REVISION)
+}
+
+/// [`verify_segments`] by the rules of revision `rev` of the format: the
+/// kinds a later revision added are unknown kinds, whose chain links are
+/// still checked. What a verifier built before them does with a newer
+/// chain.
+pub fn verify_segments_as_of(
+    segs: &[(String, Vec<u8>)],
+    mode: Mode,
+    opts: &Options,
+    rev: u32,
+) -> Report {
     let mut st = State {
+        rev,
+        open_cmds: std::collections::HashSet::new(),
+        open_order: std::collections::VecDeque::new(),
+        runs_started: std::collections::HashSet::new(),
         opts,
         mode,
         report: Report::default(),
