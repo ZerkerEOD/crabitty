@@ -482,7 +482,8 @@
         "monitor_silence",
         "open_as_window",
         "session_programs",
-        "bring_here"
+        "bring_here",
+        "history"
       ]
     },
     "ClientCaps": {

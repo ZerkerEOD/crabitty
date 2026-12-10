@@ -10,8 +10,11 @@ use crabitty_core::session::{
     ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
 };
 use crabitty_core::session_layout::CELL_PARAMS;
+use crabitty_core::views::nav::Preparer;
+use crabitty_core::views::{ViewAnswer, ViewRequest};
 use crabitty_vt_core::{Config, Size, Terminal};
 
+use super::history::{HistoryNews, HistoryReader, Switch};
 use super::link::{
     Answer, AppPane, CallRefused, ClientLink, Cmd, MoveSource, Outcome, StatsSpec, Update,
     ViewLayout, ViewTab, lock,
@@ -63,7 +66,71 @@ pub struct Script {
     pub end_lists: usize,
     /// `end_all` calls.
     pub end_alls: usize,
+    /// The History screen's reading: what it was asked, and what it will
+    /// say (scripted by the test).
+    pub audit: Arc<Mutex<AuditScript>>,
+    /// `history` refuses with this sentence.
+    pub audit_refused: Option<String>,
+    /// `history` calls.
+    pub audit_opens: usize,
     next: u64,
+}
+
+/// One question of the screen: its id, the request, what prepares it.
+pub type Asked = (u64, ViewRequest, Option<Preparer>);
+
+/// The History screen's scripted reading.
+#[derive(Default)]
+pub struct AuditScript {
+    /// Questions asked, in order, with what prepares their answers.
+    pub asks: Vec<Asked>,
+    /// Switches turned.
+    pub flips: Vec<Switch>,
+    /// What the reading will say next.
+    pub news: Vec<HistoryNews>,
+    /// Readings that ended (dropped).
+    pub ended: usize,
+}
+
+impl AuditScript {
+    /// Answers the newest question of `kind`'s sort (`matches`) with
+    /// `answer`, prepared as the reading prepares it.
+    pub fn answer(&mut self, matches: impl Fn(&ViewRequest) -> bool, answer: ViewAnswer) {
+        let Some((id, _, prep)) = self.asks.iter().rev().find(|(_, r, _)| matches(r)) else {
+            panic!("no such question was asked: {:?}", self.asks);
+        };
+        let prep = prep.clone().expect("a current question has a preparer");
+        let id = *id;
+        self.news.push(HistoryNews::Answer {
+            id,
+            answer: Box::new(prep.prepare(answer)),
+        });
+    }
+}
+
+/// The reading the fake link hands out.
+pub struct FakeReader(pub Arc<Mutex<AuditScript>>);
+
+fn audit(s: &Arc<Mutex<AuditScript>>) -> std::sync::MutexGuard<'_, AuditScript> {
+    s.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl HistoryReader for FakeReader {
+    fn ask(&self, id: u64, request: ViewRequest, prepare: Option<Preparer>) {
+        audit(&self.0).asks.push((id, request, prepare));
+    }
+    fn flip(&self, which: Switch) {
+        audit(&self.0).flips.push(which);
+    }
+    fn take(&self) -> Vec<HistoryNews> {
+        std::mem::take(&mut audit(&self.0).news)
+    }
+}
+
+impl Drop for FakeReader {
+    fn drop(&mut self) {
+        audit(&self.0).ended += 1;
+    }
 }
 
 /// The link side the client owns.
@@ -183,6 +250,14 @@ impl ClientLink for FakeLink {
     fn end_all(&self) -> Result<(), String> {
         guard(&self.0).end_alls += 1;
         Ok(())
+    }
+    fn history(&self) -> Result<Box<dyn HistoryReader>, String> {
+        let mut s = guard(&self.0);
+        s.audit_opens += 1;
+        if let Some(why) = &s.audit_refused {
+            return Err(why.clone());
+        }
+        Ok(Box::new(FakeReader(s.audit.clone())))
     }
 }
 

@@ -32,6 +32,7 @@ use super::Exit;
 use super::actions::{self, Action, ScrollTo};
 use super::bar::{self, Bar};
 use super::copy::{CopyMode, CopyOutcome};
+use super::history::{self, HistoryScreen, Outcome as HistoryOutcome, Switch};
 use super::link::{
     Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveSource,
     Outcome, RestoreHow, Update, ViewFacts, ViewJob, ViewLayout, lock,
@@ -43,7 +44,9 @@ use super::tray;
 use crate::compose::{Compositor, Theme};
 use crate::encode::{self, OuterColor};
 use crate::input::{OuterInput, PrefixBindings, PrefixMachine, PrefixOutcome};
-use crate::{CellRect, CursorSpot, OuterCaps, PaneView, StatusLine, TrayBand, TuiScene};
+use crate::{
+    CellRect, CursorSpot, OuterCaps, PaneView, StatusLine, StatusSegment, TrayBand, TuiScene,
+};
 
 /// How long a status-line message stays.
 pub const MESSAGE_TIME: Duration = Duration::from_secs(3);
@@ -423,7 +426,16 @@ pub struct App {
     /// machine's, for a session of this machine's daemon reached directly;
     /// none for a session over SSH or of another account.
     home: Option<String>,
+    /// The History screen, while it is open (it covers the panes).
+    history: Option<HistoryScreen>,
+    /// Where the History screen drew last: its display terminal, and the
+    /// switches on the status line (`start..end` columns).
+    history_geo: Option<(CellRect, Vec<SwitchHit>)>,
 }
+
+/// A switch of the History screen on the status line: its columns
+/// (`start..end`) and which switch it is.
+type SwitchHit = (u16, u16, Switch);
 
 /// One step of the client's output: what to write to the outer terminal.
 impl App {
@@ -507,6 +519,94 @@ impl App {
             bringing: None,
             end_all: EndAll::Idle,
             home,
+            history: None,
+            history_geo: None,
+        }
+    }
+
+    /// The History screen is open.
+    #[must_use]
+    pub fn history_open(&self) -> bool {
+        self.history.is_some()
+    }
+
+    /// The History screen, while it is open (tests).
+    #[must_use]
+    pub fn history_screen(&self) -> Option<&HistoryScreen> {
+        self.history.as_ref()
+    }
+
+    /// The History screen's rectangles in an outer terminal of the current
+    /// size: its two lines, its display terminal, and the status row
+    /// (the status line's, or the area's last row when the status line is
+    /// off).
+    fn history_rects(&self, g: &Geometry) -> (CellRect, CellRect, u16) {
+        let area = g.area;
+        let (status_row, rows) = match g.status_row {
+            Some(r) => (r, area.rows),
+            None => (
+                area.y + area.rows.saturating_sub(1),
+                area.rows.saturating_sub(1),
+            ),
+        };
+        let head = history::HEADER_ROWS.min(rows);
+        let header = CellRect {
+            x: area.x,
+            y: area.y,
+            cols: area.cols,
+            rows: head,
+        };
+        let display = CellRect {
+            x: area.x,
+            y: area.y + head,
+            cols: area.cols,
+            rows: rows.saturating_sub(head).max(1),
+        };
+        (header, display, status_row)
+    }
+
+    /// `history`: opens the screen, or closes it when it is open. Only the
+    /// owner's own read-write attachment reads the audit log; the daemon
+    /// refuses the rest anyway, so the client does not offer it.
+    fn toggle_history(&mut self, now: Instant) {
+        if self.history.take().is_some() {
+            self.history_geo = None;
+            return;
+        }
+        if self.link.guest_of().is_some() || !self.link.admin() || self.info.role == Role::ReadOnly
+        {
+            self.say(history::NOT_OWNER, now);
+            return;
+        }
+        match self.link.history() {
+            Ok(reader) => {
+                let g = self.geometry(0);
+                let (_, display, _) = self.history_rects(&g);
+                // Copy mode of a pane ends: the panes are covered.
+                self.copy = None;
+                self.mouse_select = None;
+                self.drag = None;
+                self.history = Some(HistoryScreen::open(
+                    reader,
+                    ShownZone::machine(),
+                    display.cols,
+                    display.rows,
+                    self.cfg.search.clone(),
+                ));
+            }
+            Err(why) => self.say(status::clip(&why, 200), now),
+        }
+    }
+
+    /// What the History screen's key or click did.
+    fn history_outcome(&mut self, o: HistoryOutcome, now: Instant) {
+        match o {
+            HistoryOutcome::Stay => {}
+            HistoryOutcome::Close => {
+                self.history = None;
+                self.history_geo = None;
+            }
+            HistoryOutcome::Copy(text) => self.copy_text(&text, now),
         }
     }
 
@@ -599,6 +699,9 @@ impl App {
     /// Leaves the session: the figures are no longer asked for, and the
     /// link detaches (the session lives on).
     fn leave(&mut self) {
+        // The History screen's reading ends with the attachment.
+        self.history = None;
+        self.history_geo = None;
         self.bar.stop(self.link.as_ref());
         self.detached = true;
         self.link.detach();
@@ -799,6 +902,7 @@ impl App {
         for u in self.link.take_updates() {
             self.apply(u, now);
         }
+        self.poll_history(now);
         self.bar.poll();
         self.info = self.link.info();
         let mut bell = false;
@@ -807,6 +911,25 @@ impl App {
         }
         if bell && self.cfg.bell_forward {
             encode::bell(&mut self.extra);
+        }
+    }
+
+    /// What the History screen's reader sent.
+    fn poll_history(&mut self, now: Instant) {
+        let Some(h) = &mut self.history else {
+            return;
+        };
+        match h.poll(now) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.history = None;
+                self.history_geo = None;
+            }
+            Err(why) => {
+                self.history = None;
+                self.history_geo = None;
+                self.say(status::clip(&why, 200), now);
+            }
         }
     }
 
@@ -1203,6 +1326,12 @@ impl App {
             Some(_) => return,
             None => {}
         }
+        if let Some(h) = &mut self.history {
+            // Into the query; never to a pane behind the screen.
+            let o = h.paste(text, Instant::now());
+            self.history_outcome(o, Instant::now());
+            return;
+        }
         if let Some(c) = &mut self.copy {
             if let Some(s) = &mut c.search {
                 s.edit.insert(text);
@@ -1231,6 +1360,13 @@ impl App {
             }
             PrefixOutcome::Armed | PrefixOutcome::Cancelled | PrefixOutcome::Ignored => return,
         };
+        // The History screen takes every key the prefix did not: none
+        // reaches a pane behind it.
+        if let Some(h) = &mut self.history {
+            let o = h.key(&ev, now);
+            self.history_outcome(o, now);
+            return;
+        }
         if ev.kind != KeyEventKind::Release
             && let Some(a) = self
                 .cfg
@@ -1619,8 +1755,33 @@ impl App {
         };
         let focused = self.focused_pane();
         let tab = self.active_tab();
+        // While the History screen covers the panes, copy mode, its search
+        // and scrolling act on what the screen shows.
+        if let Some(h) = &mut self.history {
+            match a {
+                Action::CopyMode | Action::Search => {
+                    h.copy_mode(a == Action::Search);
+                    return;
+                }
+                Action::Scroll(to) => {
+                    let page = i64::from(h.size().1.saturating_sub(1).max(1));
+                    let rows = match to {
+                        ScrollTo::LineUp => -1,
+                        ScrollTo::LineDown => 1,
+                        ScrollTo::PageUp => -page,
+                        ScrollTo::PageDown => page,
+                        ScrollTo::Top => i64::MIN / 2,
+                        ScrollTo::Bottom => i64::MAX / 2,
+                    };
+                    h.scroll_by(rows, now);
+                    return;
+                }
+                _ => {}
+            }
+        }
         match a {
             Action::Nothing => {}
+            Action::History => self.toggle_history(now),
             Action::Detach => {
                 self.leave();
                 self.exit = Some(Exit::Detached);
@@ -1932,6 +2093,10 @@ impl App {
         if self.overlay.is_some() && !matches!(self.overlay, Some(Overlay::TrayPick { .. })) {
             return;
         }
+        if self.history.is_some() {
+            self.history_mouse(m, now);
+            return;
+        }
         let g = self.geo.clone();
         // The status line: tab clicks.
         if g.status_row == Some(m.row) {
@@ -2009,6 +2174,34 @@ impl App {
                 axis,
             });
         }
+    }
+
+    /// The pointer while the History screen is open: a click on a switch
+    /// in the status line turns it; in the screen's content the wheel
+    /// scrolls, a click selects the hit or command under it and a double
+    /// click opens it. Nothing reaches a pane behind the screen.
+    fn history_mouse(&mut self, m: MouseEvent, now: Instant) {
+        let Some((display, switches)) = self.history_geo.clone() else {
+            return;
+        };
+        let Some(h) = &mut self.history else {
+            return;
+        };
+        if self.geo.status_row == Some(m.row) {
+            if m.kind == MouseEventKind::Press
+                && m.button == Some(MouseButton::Left)
+                && let Some((_, _, which)) =
+                    switches.iter().find(|(s, e, _)| m.col >= *s && m.col < *e)
+            {
+                h.flip(*which);
+            }
+            return;
+        }
+        if !inside(display, m.col, m.row) {
+            return;
+        }
+        let o = h.mouse(&m, m.row - display.y, m.col - display.x, now);
+        self.history_outcome(o, now);
     }
 
     fn pane_mouse(&mut self, m: MouseEvent, pane: PaneId, rect: CellRect, now: Instant) {
@@ -2187,6 +2380,10 @@ impl App {
         out.append(&mut self.extra);
         // The status line's commands that are due on this machine.
         self.bar.tick(now);
+        if self.history.is_some() {
+            self.render_history(now, out);
+            return;
+        }
         let (cols, rows) = self.size;
         // The tray band (or the help) above the status line.
         let help_lines = self.help_lines();
@@ -2394,6 +2591,212 @@ impl App {
         drop(scene);
         drop(locked);
         self.geo = g;
+    }
+
+    /// A frame while the History screen covers the panes: its two lines
+    /// on top, its display terminal below them, its status and switches
+    /// on the status line. The session's area is still reported as without
+    /// the screen (the session keeps its size); no pane is visible.
+    fn render_history(&mut self, now: Instant, out: &mut Vec<u8>) {
+        let (cols, rows) = self.size;
+        let g = self.geometry(0);
+        self.origin = g.view.origin;
+        let area = (g.area.cols, g.area.rows, self.caps.cell_px);
+        if self.reported != Some(area) && g.area.cols > 0 && g.area.rows > 0 {
+            self.link.report_area(area.0, area.1, area.2);
+            self.reported = Some(area);
+        }
+        let presence = Presence {
+            focused: self.focused,
+            idle_ms: 0,
+            visible_panes: Vec::new(),
+            tray_expanded: false,
+        };
+        if self.presence.as_ref() != Some(&presence) {
+            let idle = now.saturating_duration_since(self.last_input);
+            self.link.presence(Presence {
+                idle_ms: u64::try_from(idle.as_millis()).unwrap_or(u64::MAX),
+                ..presence.clone()
+            });
+            self.presence = Some(presence);
+        }
+        self.last_render = now;
+        let title = format!("{}: {}", self.session_name(), history::TITLE);
+        if title != self.title {
+            encode::title(&title, out);
+            self.title = title;
+        }
+        // No pane is under the pointer: the outer terminal reports only
+        // presses and releases.
+        if self.any_motion {
+            encode::mouse_any_motion(false, out);
+            self.any_motion = false;
+        }
+        let (header, display, status_row) = self.history_rects(&g);
+        if let Some(h) = &mut self.history {
+            h.tick(now);
+            h.layout(display.cols, display.rows, now);
+        }
+        // Key help and the programs list take their band above the status
+        // line, as without the screen.
+        let help_lines = self.help_lines();
+        let band = if let Some(Overlay::Programs(p)) = &mut self.overlay {
+            Some(p.band(usize::from(rows.saturating_sub(4)).max(3)))
+        } else if matches!(self.overlay, Some(Overlay::Help)) {
+            Some(tray::Band {
+                cards: vec![0; help_lines.len()],
+                lines: help_lines,
+                selected: None,
+            })
+        } else {
+            None
+        };
+        let (status, switches) = self.history_status(status_row, cols);
+        let Some(h) = &self.history else {
+            return;
+        };
+        let tray = match band {
+            Some(b) => {
+                let n = u16::try_from(b.lines.len())
+                    .unwrap_or(u16::MAX)
+                    .min(rows.saturating_sub(2));
+                TrayBand {
+                    top: status_row.saturating_sub(n),
+                    lines: b.lines.into_iter().take(usize::from(n)).collect(),
+                    selected: b.selected,
+                }
+            }
+            None => {
+                let (top, _) = h.top_line();
+                TrayBand {
+                    top: header.y,
+                    lines: [top, h.sources_line()]
+                        .into_iter()
+                        .take(usize::from(header.rows))
+                        .collect(),
+                    selected: None,
+                }
+            }
+        };
+        let cursor = match &self.overlay {
+            Some(Overlay::Prompt { .. } | Overlay::Ask { .. }) => {
+                let w = status.banner.as_ref().map_or(0, |b| status::width(&b.text));
+                Some(CursorSpot {
+                    col: w.min(cols.saturating_sub(1)),
+                    row: status_row,
+                    visible: true,
+                })
+            }
+            Some(_) => None,
+            None => match (h.copy_cursor(), h.top_line().1) {
+                (Some((r, c)), _) => Some(CursorSpot {
+                    col: display.x + c,
+                    row: display.y + r,
+                    visible: true,
+                }),
+                (None, Some(caret)) if header.rows > 0 => Some(CursorSpot {
+                    col: header.x
+                        + u16::try_from(caret)
+                            .unwrap_or(u16::MAX)
+                            .min(cols.saturating_sub(1)),
+                    row: header.y,
+                    visible: true,
+                }),
+                _ => None,
+            },
+        };
+        let view = PaneView {
+            pane: history::DISPLAY_PANE,
+            rect: display,
+            origin: (0, 0),
+            terminal: h.display(),
+            scroll: h.scroll(),
+            focused: false,
+            selection: h.selection(),
+            placeholders: true,
+        };
+        let scene = TuiScene {
+            size: self.size,
+            session_area: display,
+            panes: vec![view],
+            status,
+            tray: Some(tray),
+            letterbox: Vec::new(),
+            cursor,
+        };
+        self.comp.set_foreign(false);
+        self.comp.frame_at(&scene, &self.caps, now, out);
+        drop(scene);
+        self.geo = Geometry {
+            status_row: Some(status_row),
+            area: g.area,
+            view: g.view,
+            ..Geometry::default()
+        };
+        self.history_geo = Some((display, switches));
+    }
+
+    /// The status line under the History screen: a prompt, a question or
+    /// a message as always; else the screen's status on the left and the
+    /// two switches on the right, with where each lies.
+    fn history_status(&self, row: u16, cols: u16) -> (StatusLine, Vec<SwitchHit>) {
+        let banner_first = self.message.is_some()
+            || matches!(
+                self.overlay,
+                Some(
+                    Overlay::Prompt { .. }
+                        | Overlay::Confirm { .. }
+                        | Overlay::Ask { .. }
+                        | Overlay::TrayPick { .. }
+                        | Overlay::Programs(_)
+                )
+            );
+        if banner_first {
+            let (line, _) = self.status_line(&[], &self.geo, row, cols);
+            return (line, Vec::new());
+        }
+        let Some(h) = &self.history else {
+            return (StatusLine::default(), Vec::new());
+        };
+        let labels = h.switch_labels();
+        let gap = 2u16;
+        let total: u16 = labels
+            .iter()
+            .map(|(t, _)| status::width(t))
+            .fold(0u16, |a, w| a.saturating_add(w))
+            .saturating_add(gap.saturating_mul(u16::try_from(labels.len()).unwrap_or(0)));
+        let mut col = cols.saturating_sub(total);
+        let mut right = Vec::new();
+        let mut hits = Vec::new();
+        for (text, which) in labels {
+            let w = status::width(&text);
+            if col.saturating_add(w) > cols {
+                break;
+            }
+            hits.push((col, col + w, which));
+            right.push(StatusSegment {
+                text,
+                highlight: false,
+                col: Some(col),
+            });
+            col = col.saturating_add(w + gap);
+        }
+        let room = hits.first().map_or(cols, |(s, _, _)| *s).saturating_sub(1);
+        let (text, error) = h.status();
+        let left = vec![StatusSegment {
+            text: status::clip(&text, usize::from(room)),
+            highlight: error,
+            col: Some(0),
+        }];
+        (
+            StatusLine {
+                row: Some(row),
+                left,
+                right,
+                ..StatusLine::default()
+            },
+            hits,
+        )
     }
 
     fn help_lines(&self) -> Vec<String> {
@@ -2666,7 +3069,9 @@ impl App {
         let bar = (self.cfg.status != StatusPosition::Off)
             .then(|| self.bar.deadline(self.last_render))
             .flatten();
-        [msg, clock, bar].into_iter().flatten().min()
+        // A search typed in the History screen, sent after its pause.
+        let typed = self.history.as_ref().and_then(HistoryScreen::deadline);
+        [msg, clock, bar, typed].into_iter().flatten().min()
     }
 
     /// The focused pane's engine (tests).

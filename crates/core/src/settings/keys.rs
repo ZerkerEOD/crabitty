@@ -338,6 +338,7 @@ const CLIENT_TITLES: &[(&str, &str)] = &[
     ("open_as_window", "Open in a Window"),
     ("session_programs", "Programs in Control"),
     ("bring_here", "Bring Here\u{2026}"),
+    ("history", "History"),
 ];
 
 /// Window actions the terminal client runs that have no default key after

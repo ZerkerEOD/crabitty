@@ -563,9 +563,21 @@ fn attach(
             waker.clone(),
         )
         .map_err(|e| fail(&e))?;
+    // The History screen reads the audit log of this attachment's daemon
+    // only on the owner's own connection: this machine's daemon (then the
+    // client runs on its computer as its account, and that computer's
+    // windows are read too) or a daemon reached over ssh; never another
+    // account's session or a paired device.
+    let history_place = match &reach {
+        _ if of.is_some() || paired.is_some() => None,
+        Some(Reach::Local(_)) => Some(HistoryPlace::new(true, cfg)),
+        Some(Reach::Dial(_)) if host.is_some() => Some(HistoryPlace::new(false, cfg)),
+        _ => None,
+    };
     let mut bridge = Bridge::new(Box::new(session));
     bridge.door = door;
     bridge.guest_of = of.map(str::to_owned);
+    bridge.history_place = history_place;
     bridge.reach = reach;
     bridge.waker = Some(waker);
     if !said.is_empty() {
@@ -667,6 +679,12 @@ struct Bridge {
     resolved: Arc<Mutex<Vec<Resolved>>>,
     /// What each move call of this attachment was for, by its number.
     calls: Mutex<std::collections::HashMap<u32, MoveCall>>,
+    /// Where the History screen reads; `None` where the audit log is not
+    /// this attachment's to read (another account's session, a paired
+    /// device, a tmux server).
+    history_place: Option<HistoryPlace>,
+    /// The History screen's `audit` channels over this attachment.
+    hub: Arc<Hub>,
 }
 
 /// How the client reaches the daemon of its session again, on a
@@ -891,6 +909,8 @@ impl Bridge {
             waker: None,
             resolved: Arc::new(Mutex::new(Vec::new())),
             calls: Mutex::new(std::collections::HashMap::new()),
+            history_place: None,
+            hub: Arc::new(Hub::default()),
         }
     }
 
@@ -969,6 +989,786 @@ impl Bridge {
                 door.waker.wake();
             });
         spawned.is_ok()
+    }
+}
+
+// ------------------------------------------------- the History screen
+
+/// Where the History screen of an attachment reads.
+#[derive(Clone)]
+struct HistoryPlace {
+    /// The client runs on the session daemon's computer as its account:
+    /// that computer's windows are read too.
+    here: bool,
+    /// `[session.host."<alias>"] remote_command` of the person's
+    /// configuration, for each marked computer contacted.
+    remote_command: crabitty_history::host::RemoteCommand,
+}
+
+impl HistoryPlace {
+    fn new(here: bool, cfg: &crabitty_config::Config) -> Self {
+        let commands: std::collections::BTreeMap<String, String> = cfg
+            .session
+            .host
+            .iter()
+            .filter_map(|(a, h)| Some((a.clone(), h.remote_command.clone()?)))
+            .collect();
+        Self {
+            here,
+            remote_command: Arc::new(move |alias: &str| commands.get(alias).cloned()),
+        }
+    }
+}
+
+/// One `audit` channel of the History screen as the attachment's thread
+/// keeps it.
+#[derive(Default)]
+struct PipeSlot {
+    chan: Option<crabitty_core::session::ChannelId>,
+    /// The daemon said it opened.
+    open: bool,
+    /// How it ended (cause and the daemon's or link's sentence).
+    ended: Option<(crabitty_core::session::ChannelCloseCause, String)>,
+    inbox: std::collections::VecDeque<Vec<u8>>,
+    inbox_bytes: usize,
+}
+
+/// Messages held for a channel's reader at most: above this the channel
+/// ends as over its limit (the reading side asks for a few pages at a
+/// time, each far smaller).
+const MAX_INBOX_BYTES: usize = 32 << 20;
+
+#[derive(Default)]
+struct HubState {
+    next: u64,
+    /// Channels waiting to be opened on the attachment's thread.
+    opening: Vec<u64>,
+    slots: std::collections::HashMap<u64, PipeSlot>,
+    by_chan: std::collections::HashMap<u32, u64>,
+    /// Messages to send, in order.
+    outbox: Vec<(u64, Vec<u8>)>,
+    /// Channels let go: closed on the attachment's thread.
+    closing: Vec<u64>,
+}
+
+/// The History screen's `audit` channels over the client's own
+/// attachment: the attachment is used from the client's thread only, so
+/// channels are opened, fed and closed there ([`Hub::pump`],
+/// [`Hub::on_update`]); the reading's threads wait here for what comes
+/// back. No connection of its own is made, so nothing can ask for a
+/// password again.
+#[derive(Default)]
+struct Hub {
+    st: Mutex<HubState>,
+    cv: std::sync::Condvar,
+    waker: Mutex<Option<SharedWaker>>,
+}
+
+/// The client loop's waker, as threads hold it.
+type SharedWaker = Arc<dyn Waker>;
+
+fn hub_lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The session client's error for a channel that ended (`opened`: after
+/// the daemon accepted it), worded as the history crate reads kinds from
+/// it (`host::open_kind`, `host::close_cause`).
+fn channel_error(
+    cause: crabitty_core::session::ChannelCloseCause,
+    reason: &str,
+    opened: bool,
+) -> ClientError {
+    use crabitty_core::session::ChannelCloseCause as C;
+    if !opened {
+        return ClientError::Daemon {
+            code: crabitty_session_proto::msg::ErrorCode::Forbidden,
+            message: reason.to_owned(),
+        };
+    }
+    let why = match cause {
+        // The connection is gone: no "closed" sentence of the daemon's.
+        C::LinkEnded => {
+            return ClientError::Transport(crabitty_session_transport::TransportError::Io(
+                std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "the connection to the session daemon was lost",
+                ),
+            ));
+        }
+        C::PluginGone => "the plugin stopped",
+        C::Limit => "a channel limit was exceeded",
+        C::Detached => "detached",
+        C::Normal | C::Refused | C::Error => "closed",
+    };
+    ClientError::Transport(crabitty_session_transport::TransportError::Io(
+        std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            format!("{}{why}", crabitty_history::host::CLOSED_PREFIX),
+        ),
+    ))
+}
+
+impl Hub {
+    fn wake(&self) {
+        if let Some(w) = hub_lock(&self.waker).as_ref() {
+            w.wake();
+        }
+    }
+
+    /// Opens an `audit` channel on the attachment (from a reading's
+    /// thread), waiting at most `within` for the daemon's answer.
+    fn open(
+        self: &Arc<Self>,
+        within: std::time::Duration,
+    ) -> Result<Box<dyn crabitty_history::host::Pipe>, ClientError> {
+        let token = {
+            let mut st = hub_lock(&self.st);
+            st.next += 1;
+            let t = st.next;
+            st.slots.insert(t, PipeSlot::default());
+            st.opening.push(t);
+            t
+        };
+        self.wake();
+        let until = std::time::Instant::now() + within;
+        let mut st = hub_lock(&self.st);
+        loop {
+            let Some(slot) = st.slots.get(&token) else {
+                return Err(ClientError::Timeout);
+            };
+            if slot.open {
+                drop(st);
+                return Ok(Box::new(HubPipe {
+                    hub: self.clone(),
+                    token,
+                }));
+            }
+            if let Some((cause, reason)) = slot.ended.clone() {
+                st.slots.remove(&token);
+                return Err(channel_error(cause, &reason, false));
+            }
+            let now = std::time::Instant::now();
+            if now >= until {
+                // Closed when its open is answered after all.
+                st.closing.push(token);
+                drop(st);
+                self.wake();
+                return Err(ClientError::Timeout);
+            }
+            st = self
+                .cv
+                .wait_timeout(st, until - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// On the attachment's thread: opens what waits to be opened, sends
+    /// what waits to be sent, closes what was let go.
+    fn pump(&self, link: &dyn SessionLink) {
+        let mut st = hub_lock(&self.st);
+        if st.opening.is_empty() && st.outbox.is_empty() && st.closing.is_empty() {
+            return;
+        }
+        for token in std::mem::take(&mut st.opening) {
+            match link.open_channel(
+                crabitty_plugin_audit_log::remote::PLUGIN_ID,
+                crabitty_plugin_audit_log::proto::CHANNEL,
+            ) {
+                Ok(c) => {
+                    st.by_chan.insert(c.0, token);
+                    if let Some(s) = st.slots.get_mut(&token) {
+                        s.chan = Some(c);
+                    }
+                }
+                Err(why) => {
+                    if let Some(s) = st.slots.get_mut(&token) {
+                        s.ended = Some((
+                            crabitty_core::session::ChannelCloseCause::Refused,
+                            crabitty_session_proto::text::sanitize(&why, 256),
+                        ));
+                    }
+                }
+            }
+        }
+        for (token, bytes) in std::mem::take(&mut st.outbox) {
+            if let Some(c) = st
+                .slots
+                .get(&token)
+                .filter(|s| s.open && s.ended.is_none())
+                .and_then(|s| s.chan)
+            {
+                link.channel_send(c, bytes);
+            }
+        }
+        for token in std::mem::take(&mut st.closing) {
+            // A channel the daemon closed has no `chan` any more.
+            if let Some(s) = st.slots.remove(&token)
+                && let Some(c) = s.chan
+            {
+                st.by_chan.remove(&c.0);
+                link.close_channel(c);
+            }
+        }
+        drop(st);
+        self.cv.notify_all();
+    }
+
+    /// A channel update of the attachment, when it is one of these
+    /// channels (`true`: taken).
+    fn on_update(&self, u: &SessionUpdate) -> bool {
+        let mut guard = hub_lock(&self.st);
+        let st = &mut *guard;
+        let chan = match u {
+            SessionUpdate::ChannelOpened(c)
+            | SessionUpdate::ChannelData { chan: c, .. }
+            | SessionUpdate::ChannelClosed { chan: c, .. } => *c,
+            _ => return false,
+        };
+        let Some(token) = st.by_chan.get(&chan.0).copied() else {
+            return false;
+        };
+        let Some(slot) = st.slots.get_mut(&token) else {
+            return true;
+        };
+        match u {
+            SessionUpdate::ChannelOpened(_) => slot.open = true,
+            SessionUpdate::ChannelData { bytes, .. } => {
+                if slot.inbox_bytes.saturating_add(bytes.len()) > MAX_INBOX_BYTES {
+                    slot.ended = Some((
+                        crabitty_core::session::ChannelCloseCause::Limit,
+                        "too much waits to be read".to_owned(),
+                    ));
+                    st.closing.push(token);
+                } else {
+                    slot.inbox_bytes += bytes.len();
+                    slot.inbox.push_back(bytes.clone());
+                }
+            }
+            SessionUpdate::ChannelClosed { cause, reason, .. } => {
+                slot.ended = Some((*cause, reason.clone()));
+                slot.chan = None;
+                st.by_chan.remove(&chan.0);
+            }
+            _ => {}
+        }
+        drop(guard);
+        self.cv.notify_all();
+        true
+    }
+}
+
+/// One `audit` channel as a reading's thread uses it.
+struct HubPipe {
+    hub: Arc<Hub>,
+    token: u64,
+}
+
+impl crabitty_history::host::Pipe for HubPipe {
+    fn send(&mut self, data: &[u8]) -> Result<(), ClientError> {
+        {
+            let mut st = hub_lock(&self.hub.st);
+            let Some(slot) = st.slots.get(&self.token) else {
+                return Err(channel_error(
+                    crabitty_core::session::ChannelCloseCause::LinkEnded,
+                    "",
+                    true,
+                ));
+            };
+            if let Some((cause, reason)) = &slot.ended {
+                return Err(channel_error(*cause, reason, true));
+            }
+            st.outbox.push((self.token, data.to_vec()));
+        }
+        self.hub.wake();
+        Ok(())
+    }
+
+    fn recv(&mut self, timeout: std::time::Duration) -> Result<Option<Vec<u8>>, ClientError> {
+        let until = std::time::Instant::now() + timeout;
+        let mut st = hub_lock(&self.hub.st);
+        loop {
+            let Some(slot) = st.slots.get_mut(&self.token) else {
+                return Err(channel_error(
+                    crabitty_core::session::ChannelCloseCause::LinkEnded,
+                    "",
+                    true,
+                ));
+            };
+            if let Some(b) = slot.inbox.pop_front() {
+                slot.inbox_bytes = slot.inbox_bytes.saturating_sub(b.len());
+                return Ok(Some(b));
+            }
+            if let Some((cause, reason)) = &slot.ended {
+                return Err(channel_error(*cause, reason, true));
+            }
+            let now = std::time::Instant::now();
+            if now >= until {
+                return Ok(None);
+            }
+            st = self
+                .hub
+                .cv
+                .wait_timeout(st, until - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl Drop for HubPipe {
+    fn drop(&mut self) {
+        hub_lock(&self.hub.st).closing.push(self.token);
+        self.hub.wake();
+    }
+}
+
+/// What the History screen sends its reading.
+enum ToReader {
+    Ask {
+        id: u64,
+        request: crabitty_core::views::ViewRequest,
+        prepare: Option<crabitty_core::views::nav::Preparer>,
+    },
+    Flip(crabitty_tui::app::history::Switch),
+}
+
+/// The History screen's reading as the client holds it: questions go to
+/// the reading's thread, answers come back here. Dropping it ends the
+/// reading (its thread commits new key pins and stops).
+struct ClientReader {
+    tx: std::sync::mpsc::Sender<ToReader>,
+    news: NewsBox,
+}
+
+/// What the reading's thread says to the screen, waiting to be taken.
+type NewsBox = Arc<Mutex<Vec<crabitty_tui::app::history::HistoryNews>>>;
+
+impl crabitty_tui::app::history::HistoryReader for ClientReader {
+    fn ask(
+        &self,
+        id: u64,
+        request: crabitty_core::views::ViewRequest,
+        prepare: Option<crabitty_core::views::nav::Preparer>,
+    ) {
+        let _ = self.tx.send(ToReader::Ask {
+            id,
+            request,
+            prepare,
+        });
+    }
+
+    fn flip(&self, which: crabitty_tui::app::history::Switch) {
+        let _ = self.tx.send(ToReader::Flip(which));
+    }
+
+    fn take(&self) -> Vec<crabitty_tui::app::history::HistoryNews> {
+        std::mem::take(&mut *hub_lock(&self.news))
+    }
+}
+
+mod reading {
+    //! The History screen's reading on a thread of its own: the audit
+    //! log's history view (`History`, the window's History tab's own code)
+    //! driven over the reading side of the history crate, its answers in
+    //! the core's view types.
+
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{Receiver, TryRecvError};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crabitty_core::Waker;
+    use crabitty_core::views::nav::Preparer;
+    use crabitty_core::views::{self as cv, ViewAnswer, ViewRequest};
+    use crabitty_history::convert;
+    use crabitty_history::host::ClientHost;
+    use crabitty_history::sources::{Reading, ReadingOptions};
+    use crabitty_plugin_audit_log::clock::LocalTime;
+    use crabitty_plugin_audit_log::directory;
+    use crabitty_plugin_audit_log::history::{self, Act, Ctx, History, Waits, action};
+    use crabitty_plugin_audit_log::query::OutEvent;
+    use crabitty_plugin_audit_log::remote::QueryApi;
+    use crabitty_plugin_audit_log::service::Host;
+    use crabitty_plugin_rpc::api::WitError;
+    use crabitty_plugin_rpc::hosts as rh;
+    use crabitty_plugin_rpc::value::{Bytes, Value};
+    use crabitty_plugin_rpc::views as rv;
+    use crabitty_tui::app::history::{
+        ACCEPT_IN_WINDOW, HistoryNews, HistorySources, NO_ADDING, Switch, sign_in_elsewhere,
+    };
+
+    use super::{ToReader, hub_lock};
+
+    /// How long one question may wait for this computer's own log (its
+    /// reader is a thread of this process), as the window's tab waits.
+    const SETTLE: Duration = Duration::from_millis(150);
+    /// The longest wait for channel events before questions are read.
+    const STEP: Duration = Duration::from_millis(25);
+    /// "Ask again" is sent at most this often while answers stream in.
+    const NEWS_EVERY: Duration = Duration::from_millis(120);
+    /// What the reading side says of this computer's windows' log when it
+    /// has none to read (the audit library's words; matched, not shown).
+    const WINDOW_LOG_NOT_OPEN: &str = "The log is not open yet.";
+
+    /// The reading side's host calls, with the SSH Manager's published
+    /// list read from this computer's data folder (`shares.read`, which a
+    /// plugin host answers in a window).
+    pub(super) struct Side<'a> {
+        pub(super) host: &'a mut ClientHost,
+        pub(super) data_root: Option<&'a Path>,
+    }
+
+    /// The published list's bytes: never through a link, at most
+    /// [`directory::MAX_BYTES`] (the list is parsed and cleaned by the
+    /// reading side as hostile input).
+    fn share_bytes(p: &Path) -> Result<Vec<u8>, WitError> {
+        use std::io::Read;
+        match std::fs::symlink_metadata(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(WitError::Gone),
+            Err(e) => return Err(WitError::Other(e.kind().to_string())),
+            Ok(m) if !m.file_type().is_file() => {
+                return Err(WitError::Other("not a file".into()));
+            }
+            Ok(_) => {}
+        }
+        let f = std::fs::File::open(p).map_err(|e| WitError::Other(e.kind().to_string()))?;
+        let mut buf = Vec::new();
+        f.take(directory::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| WitError::Other(e.kind().to_string()))?;
+        Ok(buf)
+    }
+
+    impl Host for Side<'_> {
+        fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+            if name == rh::names::SHARES_READ {
+                let (plugin, share) =
+                    <(String, String)>::from_bytes(args).map_err(|e| format!("{name}: {e}"))?;
+                let r: rh::SharesReadResult = match self.data_root {
+                    Some(root) if plugin == directory::SSH_MANAGER && share == directory::SHARE => {
+                        share_bytes(&directory::path(root)).map(Bytes)
+                    }
+                    _ => Err(WitError::Denied("shares".into())),
+                };
+                return Ok(r.to_bytes());
+            }
+            self.host.call(name, args)
+        }
+    }
+
+    /// A start of the plugin's view as the core's.
+    fn start_of(s: rv::ViewStart) -> cv::ViewStart {
+        match s {
+            rv::ViewStart::Search(q) => cv::ViewStart::Search(q),
+            rv::ViewStart::Timeline(source, block) => cv::ViewStart::Timeline(source, block),
+        }
+    }
+
+    /// The computer a block of the page of what is searched names.
+    fn alias_of_block(block: &str) -> &str {
+        block.strip_prefix(history::line::HOST).unwrap_or(block)
+    }
+
+    /// Details as this client offers them: signing in to a computer and
+    /// accepting a changed audit key are a window's (a field says so
+    /// instead of the action), and a computer is not added by name.
+    fn client_details(mut d: cv::BlockDetails, block: &str) -> cv::BlockDetails {
+        let mut said: Vec<(String, String)> = Vec::new();
+        d.actions.retain(|(id, _)| match id.as_str() {
+            action::SIGN_IN => {
+                said.push((
+                    "Sign in".to_owned(),
+                    sign_in_elsewhere(alias_of_block(block)),
+                ));
+                false
+            }
+            action::ACCEPT => {
+                said.push(("Note".to_owned(), ACCEPT_IN_WINDOW.to_owned()));
+                false
+            }
+            action::ADD => {
+                said.push(("Note".to_owned(), NO_ADDING.to_owned()));
+                false
+            }
+            _ => true,
+        });
+        for (label, text) in said {
+            if !d.fields.iter().any(|(l, _)| *l == label) {
+                d.fields.push((label, cv::FieldValue::Text(text)));
+            }
+        }
+        d
+    }
+
+    struct Worker {
+        reading: Reading,
+        history: History,
+        data_root: Option<PathBuf>,
+        local: LocalTime,
+        sources: HistorySources,
+        /// Answers came since "ask again" was last sent.
+        dirty: bool,
+        last_news: Option<Instant>,
+    }
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    impl Worker {
+        /// Answers through `f`, waiting up to [`SETTLE`] while it waits for
+        /// this computer's own log.
+        fn settle<T>(
+            &mut self,
+            mut f: impl FnMut(&mut History, &mut QueryApi, &mut Side<'_>, &Ctx<'_>) -> (T, Waits),
+        ) -> T {
+            let until = Instant::now() + SETTLE;
+            loop {
+                let running = |_: &str, _: u64, _: u64| -> Option<Vec<OutEvent>> { None };
+                let ctx = Ctx {
+                    now_ms: now_ms(),
+                    local: &self.local,
+                    running: &running,
+                };
+                let (api, host) = self.reading.parts();
+                let mut side = Side {
+                    host,
+                    data_root: self.data_root.as_deref(),
+                };
+                let (v, waits) = f(&mut self.history, api, &mut side, &ctx);
+                if !waits.local || Instant::now() >= until {
+                    return v;
+                }
+                if self.reading.pump(Duration::from_millis(5)) {
+                    self.dirty = true;
+                }
+            }
+        }
+
+        /// The switches as the screen shows them.
+        fn switches(&mut self) -> HistoryNews {
+            let (_, host) = self.reading.parts();
+            let mut side = Side {
+                host,
+                data_root: self.data_root.as_deref(),
+            };
+            let s = self.history.tab_mut(&mut side).switches;
+            HistoryNews::Switches {
+                local: s.local,
+                remote: s.remote,
+            }
+        }
+
+        /// The logs read, named, with the marked computers as listed now.
+        fn sources(&mut self) -> Option<HistoryNews> {
+            let (api, _) = self.reading.parts();
+            let marked = api.directory().marked().count();
+            if marked == self.sources.marked {
+                return None;
+            }
+            self.sources.marked = marked;
+            Some(HistoryNews::Sources(self.sources.clone()))
+        }
+
+        fn flip(&mut self, which: Switch, out: &mut Vec<HistoryNews>) {
+            {
+                let (_, host) = self.reading.parts();
+                let mut side = Side {
+                    host,
+                    data_root: self.data_root.as_deref(),
+                };
+                let s = &mut self.history.tab_mut(&mut side).switches;
+                match which {
+                    Switch::Local => s.local = !s.local,
+                    Switch::Remote => s.remote = !s.remote,
+                }
+            }
+            out.push(self.switches());
+            out.push(HistoryNews::Invalidate(None));
+        }
+
+        fn ask(
+            &mut self,
+            id: u64,
+            request: ViewRequest,
+            prepare: Option<Preparer>,
+            out: &mut Vec<HistoryNews>,
+        ) {
+            let mut open = None;
+            let answer = match request {
+                ViewRequest::Search { query, next, max } => {
+                    let r = self.settle(|h, api, side, ctx| {
+                        h.search(api, side, &query, next.as_deref(), max, ctx)
+                    });
+                    let windows = self.reading.has_window_log();
+                    ViewAnswer::Hits(r.map(|hits| {
+                        let mut hits = convert::hits(hits);
+                        // A computer is read here when it is marked, or for
+                        // one search with on:NAME; not added by name.
+                        hits.hits.retain(|h| h.source != history::ADD_HOST);
+                        // Without a windows' log of this computer to read,
+                        // its absence is said by the screen's own line.
+                        if !windows {
+                            hits.note = hits
+                                .note
+                                .map(|n| {
+                                    n.replace(WINDOW_LOG_NOT_OPEN, "")
+                                        .split_whitespace()
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .filter(|n| !n.is_empty());
+                        }
+                        hits
+                    }))
+                }
+                ViewRequest::Timeline {
+                    source,
+                    anchor,
+                    direction,
+                    max,
+                } => {
+                    let d = convert::direction(direction);
+                    let r = self.settle(|h, api, side, ctx| {
+                        h.timeline(api, side, &source, anchor.as_deref(), d, max, ctx)
+                    });
+                    ViewAnswer::Page(r.map(convert::page))
+                }
+                ViewRequest::Details { source, block } => {
+                    let r = self.settle(|h, api, side, _| h.details(api, side, &source, &block));
+                    ViewAnswer::Details(r.map(|d| client_details(convert::details(d), &block)))
+                }
+                ViewRequest::Action {
+                    source,
+                    block,
+                    action: act,
+                } => {
+                    let r = match act.as_str() {
+                        action::SIGN_IN => Err(sign_in_elsewhere(alias_of_block(&block))),
+                        action::ACCEPT => Err(ACCEPT_IN_WINDOW.to_owned()),
+                        action::ADD => Err(NO_ADDING.to_owned()),
+                        _ => {
+                            let done = self.settle(|h, api, side, _| {
+                                (h.action(api, side, &source, &block, &act), Waits::default())
+                            });
+                            match done {
+                                Ok(Act::Open(start)) => {
+                                    open = Some(start_of(start));
+                                    Ok(())
+                                }
+                                Ok(Act::Remove(alias)) => {
+                                    let (api, host) = self.reading.parts();
+                                    api.remove_host(host, &alias);
+                                    open = Some(cv::ViewStart::Search(String::new()));
+                                    Ok(())
+                                }
+                                Ok(Act::Accept(_)) => Err(ACCEPT_IN_WINDOW.to_owned()),
+                                Ok(Act::AddForm) => Err(NO_ADDING.to_owned()),
+                                Err(e) => Err(e),
+                            }
+                        }
+                    };
+                    ViewAnswer::Done(r)
+                }
+                ViewRequest::Closed => {
+                    self.history.closed();
+                    return;
+                }
+            };
+            if let Some(p) = prepare {
+                out.push(HistoryNews::Answer {
+                    id,
+                    answer: Box::new(p.prepare(answer)),
+                });
+            }
+            if let Some(start) = open {
+                out.push(HistoryNews::Open(start));
+            }
+            out.extend(self.sources());
+        }
+
+        fn end(mut self) {
+            self.history.closed();
+            let _ = self.reading.finish();
+        }
+    }
+
+    /// The reading's thread: opens the reading, answers the screen's
+    /// questions, and tells it to ask again when answers came in.
+    pub(super) fn run(
+        opts: ReadingOptions,
+        sources: HistorySources,
+        rx: Receiver<ToReader>,
+        news: Arc<Mutex<Vec<HistoryNews>>>,
+        waker: Arc<dyn Waker>,
+    ) {
+        let say = |n: Vec<HistoryNews>| {
+            if n.is_empty() {
+                return;
+            }
+            hub_lock(&news).extend(n);
+            waker.wake();
+        };
+        let data_root = opts.data_root.clone();
+        let reading = match Reading::open(opts) {
+            Ok(r) => r,
+            Err(e) => {
+                say(vec![HistoryNews::Failed(format!(
+                    "The history could not be read: {e}"
+                ))]);
+                return;
+            }
+        };
+        let mut w = Worker {
+            reading,
+            history: History::default(),
+            data_root,
+            local: LocalTime::system(),
+            sources,
+            dirty: false,
+            last_news: None,
+        };
+        let mut first = vec![HistoryNews::Sources(w.sources.clone())];
+        first.extend(w.sources());
+        first.push(w.switches());
+        say(first);
+        loop {
+            let mut out = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(ToReader::Ask {
+                        id,
+                        request,
+                        prepare,
+                    }) => w.ask(id, request, prepare, &mut out),
+                    Ok(ToReader::Flip(which)) => w.flip(which, &mut out),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        w.end();
+                        return;
+                    }
+                }
+            }
+            if w.reading.pump(STEP) {
+                w.dirty = true;
+            }
+            if w.dirty && w.history.open && w.last_news.is_none_or(|t| t.elapsed() >= NEWS_EVERY) {
+                let (api, host) = w.reading.parts();
+                let mut side = Side {
+                    host,
+                    data_root: w.data_root.as_deref(),
+                };
+                w.history.continue_fetches(api, &mut side);
+                out.push(HistoryNews::Invalidate(None));
+                w.dirty = false;
+                w.last_news = Some(Instant::now());
+            }
+            say(out);
+        }
     }
 }
 
@@ -1253,7 +2053,13 @@ impl ClientLink for Bridge {
                 },
             }
         }
+        // The History screen's channels: opened, fed and closed on this
+        // thread, their messages handed to the reading's threads.
+        self.hub.pump(self.link.as_ref());
         for u in self.link.take_updates() {
+            if self.hub.on_update(&u) {
+                continue;
+            }
             if let SessionUpdate::MovedIn { call, outcome } = u {
                 let asked = self
                     .calls
@@ -1271,7 +2077,65 @@ impl ClientLink for Bridge {
             }
             out.extend(update(u));
         }
+        self.hub.pump(self.link.as_ref());
         out
+    }
+
+    fn history(&self) -> Result<Box<dyn crabitty_tui::app::history::HistoryReader>, String> {
+        use crabitty_tui::app::history::{HistorySources, NOT_OWNER};
+        let refused = || NOT_OWNER.to_owned();
+        let place = self.history_place.clone().ok_or_else(refused)?;
+        let info = self.link.info();
+        if self.guest_of.is_some()
+            || !self.link.admin()
+            || info.role == crabitty_core::session::Role::ReadOnly
+            || info.tmux
+        {
+            return Err(refused());
+        }
+        let waker = self.waker.clone().ok_or_else(refused)?;
+        *hub_lock(&self.hub.waker) = Some(waker.clone());
+        let here =
+            crabitty_core::elevation::machine_name().unwrap_or_else(|| "this computer".to_owned());
+        let machine = crabitty_session_proto::text::sanitize(&info.host, 64);
+        let machine = if machine.is_empty() {
+            here.clone()
+        } else {
+            machine
+        };
+        let sources = HistorySources {
+            sessions_on: machine.clone(),
+            windows: place.here,
+            here,
+            marked: 0,
+        };
+        let hub = self.hub.clone();
+        let open: crabitty_history::host::OpenPipe =
+            Arc::new(move |within: std::time::Duration| hub.open(within));
+        let dirs = crabitty_config::dirs::AppDirs::from_env();
+        let opts = crabitty_history::sources::ReadingOptions {
+            data_root: dirs.as_ref().map(|d| d.data.clone()),
+            state_dir: dirs.as_ref().map(|d| d.state.clone()),
+            service: crabitty_history::sources::Service::Custom {
+                open,
+                machine: Some(machine),
+            },
+            // This computer's windows only on the daemon's own computer as
+            // its account; their stored output is shown in the
+            // play-by-play, so their output key is read (never made).
+            window_log: place.here,
+            output: place.here,
+            remote_command: place.remote_command,
+            ..crabitty_history::sources::ReadingOptions::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let news = Arc::new(Mutex::new(Vec::new()));
+        let out = news.clone();
+        std::thread::Builder::new()
+            .name("history-reading".into())
+            .spawn(move || reading::run(opts, sources, rx, out, waker))
+            .map_err(|e| format!("The history could not be read: {e}"))?;
+        Ok(Box::new(ClientReader { tx, news }))
     }
 
     fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
@@ -2155,5 +3019,591 @@ mod tests {
             outcome: MoveOutcome::NeedsConfirm("again".into()),
         });
         assert!(b.take_updates().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    //! The History screen's reading in the session executable: its `audit`
+    //! channel rides on the client's own attachment (a scripted session
+    //! link whose channel a real `audit` server answers, over a log the
+    //! audit log's own recorder wrote in a private folder), and the
+    //! screen's questions reach the details of a command through it.
+
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::time::{Duration, Instant};
+
+    use crabitty_core::session::{
+        ChannelCloseCause, ChannelId, ConnectionState, IntentId, Role, SessionInfoView, ViewMode,
+    };
+    use crabitty_core::shown_time::ShownZone;
+    use crabitty_core::views::ViewStart;
+    use crabitty_core::views::nav::{ViewEffect, ViewKey, ViewNav};
+    use crabitty_history::host::open_kind;
+    use crabitty_plugin_audit_log::proto::{self, ServeInfo, Server, ServerIo};
+    use crabitty_plugin_audit_log::reader::{Ask, Reader, Ticket};
+    use crabitty_plugin_audit_log::record::Body as RecordBody;
+    use crabitty_plugin_rpc::hosts::ReachKind;
+    use crabitty_plugin_rpc::remote::{
+        ChannelEvent, ChannelOpened, ChannelPeer, ClientRole, CloseReason,
+    };
+    use crabitty_tui::app::history::{HistoryNews, HistorySources, NOT_OWNER};
+
+    use super::*;
+
+    /// What the scripted attachment saw, and its `audit` server.
+    #[derive(Default)]
+    struct Side {
+        role: Option<Role>,
+        /// Opens are refused with this sentence.
+        refuse: Option<String>,
+        opened: Vec<(String, String)>,
+        sent: Vec<(u32, Vec<u8>)>,
+        closed: Vec<u32>,
+        updates: Vec<SessionUpdate>,
+        next: u32,
+        /// Answers `ping` with `pong`, then the plugin stops.
+        echo: bool,
+        server: Option<Served>,
+    }
+
+    /// The scripted daemon's `audit` server, its reader and what it says.
+    type Served = (Server, Arc<Reader>, ServeInfo);
+
+    struct AuditSession(Arc<Mutex<Side>>);
+
+    /// The server's output as the attachment's channel updates.
+    struct Io<'a> {
+        reader: &'a Reader,
+        info: &'a ServeInfo,
+        out: &'a mut Vec<SessionUpdate>,
+    }
+
+    impl ServerIo for Io<'_> {
+        fn send(&mut self, chan: u64, bytes: &[u8]) -> Result<(), bool> {
+            self.out.push(SessionUpdate::ChannelData {
+                chan: ChannelId(chan as u32),
+                bytes: bytes.to_vec(),
+            });
+            Ok(())
+        }
+        fn close(&mut self, chan: u64) {
+            self.out.push(SessionUpdate::ChannelClosed {
+                chan: ChannelId(chan as u32),
+                cause: ChannelCloseCause::Normal,
+                reason: "closed".into(),
+            });
+        }
+        fn ask(&mut self, t: Ticket, a: Ask) {
+            self.reader.ask(t, a);
+        }
+        fn cancel(&mut self, t: Ticket) -> bool {
+            self.reader.cancel(t)
+        }
+        fn access(&mut self, _: &RecordBody) {}
+        fn info(&mut self) -> ServeInfo {
+            self.info.clone()
+        }
+    }
+
+    fn with_server(s: &mut Side, f: impl FnOnce(&mut Server, &mut dyn ServerIo)) {
+        let mut out = Vec::new();
+        if let Some((server, reader, info)) = &mut s.server {
+            let mut io = Io {
+                reader,
+                info,
+                out: &mut out,
+            };
+            f(server, &mut io);
+        }
+        s.updates.extend(out);
+    }
+
+    impl SessionLink for AuditSession {
+        fn info(&self) -> SessionInfoView {
+            SessionInfoView {
+                name: "work".into(),
+                host: "box".into(),
+                alias: None,
+                role: self.0.lock().unwrap().role.unwrap_or(Role::ReadWrite),
+                view: ViewMode::Follow,
+                state: ConnectionState::Connecting,
+                tmux: false,
+            }
+        }
+        fn send_intent(&self, _: Intent) -> IntentId {
+            IntentId(1)
+        }
+        fn take_updates(&self) -> Vec<SessionUpdate> {
+            let mut s = self.0.lock().unwrap();
+            // The reader's answers go out as the daemon's plugin sends them.
+            let answers = match &s.server {
+                Some((_, r, _)) => r.take(),
+                None => Vec::new(),
+            };
+            with_server(&mut s, |server, io| {
+                for (t, a) in answers {
+                    if t & proto::SERVER_TICKET != 0 {
+                        server.on_answer(t, a);
+                    }
+                }
+                server.flush(io);
+            });
+            std::mem::take(&mut s.updates)
+        }
+        fn report_area(&self, _: u16, _: u16, _: (u16, u16)) {}
+        fn presence(&self, _: Presence) {}
+        fn answer(&self, _: ClientAnswer) {}
+        fn set_view(&self, _: ViewMode) {}
+        fn open_channel(&self, plugin: &str, name: &str) -> Result<ChannelId, String> {
+            let mut s = self.0.lock().unwrap();
+            s.opened.push((plugin.to_owned(), name.to_owned()));
+            s.next += 1;
+            let c = ChannelId(s.next);
+            if let Some(why) = s.refuse.clone() {
+                s.updates.push(SessionUpdate::ChannelClosed {
+                    chan: c,
+                    cause: ChannelCloseCause::Refused,
+                    reason: why,
+                });
+                return Ok(c);
+            }
+            let chan = u64::from(c.0);
+            with_server(&mut s, |server, io| {
+                server.on_peer(ChannelPeer { chan, admin: true });
+                server.on_event(
+                    io,
+                    ChannelEvent::Opened(ChannelOpened {
+                        chan,
+                        client: 1,
+                        role: ClientRole::ReadWrite,
+                        name: proto::CHANNEL.to_owned(),
+                    }),
+                );
+            });
+            s.updates.insert(0, SessionUpdate::ChannelOpened(c));
+            Ok(c)
+        }
+        fn channel_send(&self, c: ChannelId, bytes: Vec<u8>) {
+            let mut s = self.0.lock().unwrap();
+            s.sent.push((c.0, bytes.clone()));
+            if s.echo && bytes == b"ping" {
+                s.updates.push(SessionUpdate::ChannelData {
+                    chan: c,
+                    bytes: b"pong".to_vec(),
+                });
+                s.updates.push(SessionUpdate::ChannelClosed {
+                    chan: c,
+                    cause: ChannelCloseCause::PluginGone,
+                    reason: "the plugin stopped".into(),
+                });
+                return;
+            }
+            with_server(&mut s, |server, io| {
+                server.on_event(io, ChannelEvent::Data(u64::from(c.0), bytes));
+                server.flush(io);
+            });
+        }
+        fn close_channel(&self, c: ChannelId) {
+            let mut s = self.0.lock().unwrap();
+            s.closed.push(c.0);
+            with_server(&mut s, |server, io| {
+                server.on_event(
+                    io,
+                    ChannelEvent::Closed(u64::from(c.0), CloseReason::Normal),
+                );
+            });
+        }
+        fn detach(&self) {}
+    }
+
+    struct NoWake;
+    impl Waker for NoWake {
+        fn wake(&self) {}
+    }
+
+    fn bridge(side: &Arc<Mutex<Side>>) -> Bridge {
+        let b = Bridge::new(Box::new(AuditSession(side.clone())));
+        *hub_lock(&b.hub.waker) = Some(Arc::new(NoWake));
+        b
+    }
+
+    /// Runs the client's thread (`take_updates`) until `f` is done.
+    fn on_client_thread<T: Send + 'static>(
+        b: &Bridge,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let worker = std::thread::spawn(f);
+        let end = Instant::now() + Duration::from_secs(30);
+        while !worker.is_finished() {
+            assert!(Instant::now() < end, "the reading's thread did not end");
+            let _ = b.take_updates();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = b.take_updates();
+        worker.join().expect("the thread")
+    }
+
+    #[test]
+    fn the_screens_channel_rides_on_the_attachment_and_says_how_it_ended() {
+        // Broken, the History screen would open a connection of its own
+        // (asking for a password again over ssh), its messages would not
+        // pass, or why its channel ended would read as another kind (a
+        // stopped plugin as "offline", a refusal as "other").
+        let side = Arc::new(Mutex::new(Side {
+            echo: true,
+            ..Side::default()
+        }));
+        let b = bridge(&side);
+        let hub = b.hub.clone();
+        let got = on_client_thread(&b, move || {
+            let mut p = hub.open(Duration::from_secs(5)).expect("opened");
+            p.send(b"ping").expect("sent");
+            let reply = p.recv(Duration::from_secs(5)).expect("a reply");
+            let end = loop {
+                match p.recv(Duration::from_secs(5)) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => panic!("the end never came"),
+                    Err(e) => break e,
+                }
+            };
+            (reply, crabitty_history::host::close_cause(&end))
+        });
+        assert_eq!(got.0.as_deref(), Some(&b"pong"[..]));
+        assert_eq!(got.1, ChannelCloseCause::PluginGone);
+        {
+            let s = side.lock().unwrap();
+            assert_eq!(
+                s.opened,
+                vec![(
+                    crabitty_plugin_audit_log::remote::PLUGIN_ID.to_owned(),
+                    proto::CHANNEL.to_owned()
+                )]
+            );
+            assert_eq!(s.sent, vec![(1, b"ping".to_vec())]);
+            assert!(s.closed.is_empty(), "the daemon closed it already");
+        }
+        // A refusal by the daemon reads as the window reads it.
+        side.lock().unwrap().refuse = Some("plugins are not running".into());
+        let hub = b.hub.clone();
+        let kind = on_client_thread(&b, move || {
+            let e = hub.open(Duration::from_secs(5)).err().expect("refused");
+            open_kind(&e)
+        });
+        assert_eq!(kind, ReachKind::NoPlugin);
+        // A channel let go closes on the attachment.
+        side.lock().unwrap().refuse = None;
+        side.lock().unwrap().echo = false;
+        let hub = b.hub.clone();
+        on_client_thread(&b, move || {
+            let p = hub.open(Duration::from_secs(5)).expect("opened");
+            drop(p);
+        });
+        assert_eq!(side.lock().unwrap().closed, vec![3]);
+    }
+
+    #[test]
+    fn the_audit_log_is_refused_where_it_is_not_the_owners() {
+        // Broken, another account's session, a watching attachment or a
+        // paired device would get a reading of this account's audit log.
+        let side = Arc::new(Mutex::new(Side::default()));
+        let mut b = bridge(&side);
+        // No place: a paired device, a tmux server.
+        assert_eq!(b.history().err().as_deref(), Some(NOT_OWNER));
+        b.history_place = Some(HistoryPlace::new(true, &crabitty_config::Config::default()));
+        b.guest_of = Some("dana".into());
+        assert_eq!(b.history().err().as_deref(), Some(NOT_OWNER));
+        b.guest_of = None;
+        side.lock().unwrap().role = Some(Role::ReadOnly);
+        assert_eq!(b.history().err().as_deref(), Some(NOT_OWNER));
+        assert!(side.lock().unwrap().opened.is_empty());
+    }
+
+    /// Writes `commands` (line, output) into the data folder `data` as an
+    /// instance writes its log, with the audit log's own recorder.
+    fn write_log(data: &std::path::Path, commands: &[(&str, &[u8])]) {
+        use crabitty_plugin_audit_log::chain::Signer;
+        use crabitty_plugin_audit_log::clock::SystemClock;
+        use crabitty_plugin_audit_log::folder;
+        use crabitty_plugin_audit_log::keys::KeyState;
+        use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
+        use crabitty_plugin_audit_log::outstore::{self, OutStore};
+        use crabitty_plugin_audit_log::record::{self, body2};
+        use crabitty_plugin_audit_log::recorder::Recorder;
+        use crabitty_plugin_audit_log::settings::Settings;
+        use crabitty_plugin_audit_log::store::{DirStore, MemStore};
+        use crabitty_plugin_rpc::capture::{
+            CaptureEvent, CommandBegin, CommandEnd, EndState, OutputData,
+        };
+        let run = "00000000000000cc";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        std::fs::create_dir_all(data).unwrap();
+        let opened = folder::open(data, run, now).unwrap();
+        let signer = Signer::from_seed(&[7; 32]);
+        let cfg = LogConfig {
+            version: record::V2,
+            ..LogConfig::default()
+        };
+        let (log, recovery) = AuditLog::open_with(
+            Box::new(opened.store),
+            Box::new(SystemClock::default()),
+            cfg,
+            Some(signer.clone()),
+            &opened.link,
+        )
+        .unwrap();
+        let mut r = Recorder::new(
+            log,
+            Box::new(MemStore::new()),
+            Box::new(SystemClock::default()),
+            Settings::default(),
+        );
+        r.set_identity(body2::Identity {
+            run: run.into(),
+            host_kind: "sessiond".into(),
+            instance: opened.instance.as_str().into(),
+            ..Default::default()
+        });
+        r.start("1.6.0", &recovery, &KeyState::Loaded(signer));
+        let out_dir = data.join(outstore::folder_for(&opened.chain));
+        let id = r.log.chain_id().unwrap().to_owned();
+        let out = OutStore::open(
+            Box::new(DirStore::new(&out_dir).unwrap()),
+            Box::new(DirStore::new(out_dir.join(outstore::SPOOL)).unwrap()),
+            &id,
+        )
+        .unwrap();
+        r.attach_output(out, None, Some("test".into()));
+        r.set_capture_active(true);
+        for (i, (line, output)) in commands.iter().enumerate() {
+            let capture = i as u64 + 1;
+            let batch = vec![
+                CaptureEvent::Begin(Box::new(CommandBegin {
+                    capture,
+                    run: run.into(),
+                    pane: 3,
+                    tab: 1,
+                    window: 1,
+                    cmd: capture,
+                    command: Some((*line).into()),
+                    cwd: Some("/srv/app".into()),
+                    started: now + capture,
+                    cols: 80,
+                    rows: 24,
+                    ..CommandBegin::default()
+                })),
+                CaptureEvent::Data(OutputData {
+                    capture,
+                    pane: 3,
+                    ms: 1,
+                    bytes: output.to_vec(),
+                }),
+                CaptureEvent::End(CommandEnd {
+                    capture,
+                    pane: 3,
+                    state: EndState::Finished,
+                    exit: Some(0),
+                    finished: now + capture + 1,
+                    total_bytes: output.len() as u64,
+                    typed_by: vec![],
+                }),
+            ];
+            let _ = r.on_capture(&batch);
+        }
+        r.end("1.6.0", false).unwrap();
+        drop(opened.lock);
+    }
+
+    /// The screen's side: its navigation, asking the reading.
+    struct Screen {
+        nav: ViewNav,
+        tx: Sender<ToReader>,
+        news: Arc<Mutex<Vec<HistoryNews>>>,
+        sources: Vec<HistorySources>,
+    }
+
+    impl Screen {
+        fn apply(&mut self, fx: Vec<ViewEffect>) {
+            for e in fx {
+                if let ViewEffect::Ask { id, request, .. } = e {
+                    let prepare = self.nav.preparer(id);
+                    let _ = self.tx.send(ToReader::Ask {
+                        id,
+                        request,
+                        prepare,
+                    });
+                }
+            }
+        }
+
+        /// Takes the reading's news on the client's thread until `done`.
+        fn until(&mut self, b: &Bridge, what: &str, done: impl Fn(&ViewNav) -> bool) {
+            let end = Instant::now() + Duration::from_secs(60);
+            loop {
+                let _ = b.take_updates();
+                let news = std::mem::take(&mut *hub_lock(&self.news));
+                for n in news {
+                    match n {
+                        HistoryNews::Answer { id, answer } => {
+                            let fx = self.nav.answer_prepared(id, *answer);
+                            self.apply(fx);
+                        }
+                        HistoryNews::Invalidate(source) => {
+                            let fx = self.nav.invalidate(source.as_deref());
+                            self.apply(fx);
+                        }
+                        HistoryNews::Sources(s) => self.sources.push(s),
+                        HistoryNews::Failed(why) => panic!("{why}"),
+                        HistoryNews::Open(_) | HistoryNews::Switches { .. } => {}
+                    }
+                }
+                if done(&self.nav) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "{what} never came: {:?} {:?}",
+                    self.nav.status(),
+                    self.nav
+                        .hits_shown()
+                        .map(|h| h.iter().map(|h| h.title.clone()).collect::<Vec<_>>())
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn a_query_then_enter_then_enter_reaches_a_commands_details_over_the_attachment() {
+        // Broken, the History screen of the client would not reach the
+        // session daemon's audit log over its own attachment, or the path
+        // from a search to a command's play-by-play and its details would
+        // not work as in a window's History tab.
+        let root = crabitty_sessiond::testing::private_root().expect("a private folder");
+        let served = root.join("served");
+        write_log(
+            &served,
+            &[
+                ("cargo build", b"built\r\n"),
+                ("make test-marker", b"ok\r\n"),
+            ],
+        );
+        let log = crabitty_history::offline::OfflineLog::open(&served, None)
+            .expect("read")
+            .expect("a log");
+        let side = Arc::new(Mutex::new(Side {
+            server: Some((Server::new(), log.reader.clone(), log.serve_info())),
+            ..Side::default()
+        }));
+        let b = bridge(&side);
+        let hub = b.hub.clone();
+        let open: crabitty_history::host::OpenPipe =
+            Arc::new(move |within: Duration| hub.open(within));
+        // An empty data folder of its own: no windows' log, no marked
+        // computers, no key pins of the person's.
+        let data_root = root.join("data");
+        std::fs::create_dir_all(&data_root).unwrap();
+        let opts = crabitty_history::sources::ReadingOptions {
+            data_root: Some(data_root),
+            service: crabitty_history::sources::Service::Custom {
+                open,
+                machine: Some("box".into()),
+            },
+            ..crabitty_history::sources::ReadingOptions::default()
+        };
+        let (tx, rx): (Sender<ToReader>, Receiver<ToReader>) = std::sync::mpsc::channel();
+        let news = Arc::new(Mutex::new(Vec::new()));
+        let out = news.clone();
+        let sources = HistorySources {
+            sessions_on: "box".into(),
+            windows: false,
+            here: "box".into(),
+            marked: 0,
+        };
+        let reading = std::thread::spawn(move || {
+            reading::run(opts, sources, rx, out, Arc::new(NoWake));
+        });
+        let (nav, fx) = ViewNav::new(
+            ViewStart::Search("test-marker".into()),
+            ShownZone::machine(),
+            80,
+        );
+        let mut screen = Screen {
+            nav,
+            tx,
+            news,
+            sources: Vec::new(),
+        };
+        screen.apply(fx);
+        screen.until(&b, "the command among the hits", |nav| {
+            nav.hits_shown()
+                .is_some_and(|h| h.iter().any(|h| h.title.contains("make test-marker")))
+        });
+        assert!(
+            screen.sources.iter().any(|s| s.sessions_on == "box"),
+            "the logs are named"
+        );
+        // Down to the command (the first hit says what is searched), then
+        // Enter: its pane's play-by-play.
+        let at = screen
+            .nav
+            .hits_shown()
+            .unwrap()
+            .iter()
+            .position(|h| h.title.contains("make test-marker"))
+            .unwrap();
+        for _ in 0..at {
+            let fx = screen.nav.key(ViewKey::Down);
+            screen.apply(fx);
+        }
+        let fx = screen.nav.key(ViewKey::Enter);
+        screen.apply(fx);
+        screen.until(&b, "the play-by-play", |nav| {
+            nav.page().is_some_and(|p| {
+                p.ids()
+                    .filter_map(|id| p.block(id))
+                    .any(|bl| bl.command.contains("make test-marker"))
+            })
+        });
+        // Enter again: the command's details.
+        let fx = screen.nav.key(ViewKey::Enter);
+        screen.apply(fx);
+        screen.until(&b, "the details", |nav| {
+            nav.details()
+                .is_some_and(|d| d.title.contains("make test-marker"))
+        });
+        let d = screen.nav.details().unwrap();
+        assert!(
+            d.actions
+                .iter()
+                .all(|(id, _)| id != "signin" && id != "accept"),
+            "{:?}",
+            d.actions
+        );
+        // The screen closes: the reading ends and lets its channel go.
+        drop(screen);
+        let end = Instant::now() + Duration::from_secs(30);
+        while !reading.is_finished() {
+            assert!(Instant::now() < end, "the reading did not end");
+            let _ = b.take_updates();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        reading.join().unwrap();
+        let _ = b.take_updates();
+        let s = side.lock().unwrap();
+        assert!(!s.opened.is_empty());
+        assert!(
+            s.opened
+                .iter()
+                .all(|(p, n)| p == crabitty_plugin_audit_log::remote::PLUGIN_ID
+                    && n == proto::CHANNEL),
+            "{:?}",
+            s.opened
+        );
+        drop(s);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

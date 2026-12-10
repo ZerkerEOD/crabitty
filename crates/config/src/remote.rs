@@ -488,6 +488,8 @@ pub const CLIENT_ACTION_IDS: &[&str] = &[
     // Brings a session, a tab or a pane of the same daemon into this
     // session (a prompt for its name).
     "bring_here",
+    // The History screen: the audit log's history search over the panes.
+    "history",
 ];
 
 /// The built-in prefix keys (spec 9.4), which `[client.prefix_keys]` is
@@ -540,6 +542,7 @@ pub const DEFAULT_PREFIX_KEYS: &[(&str, &str)] = &[
     ("P", "session_programs"),
     // Free: `b` parks a pane; one-character keys are case-sensitive.
     ("B", "bring_here"),
+    ("h", "history"),
     (":", "open_palette"),
     ("r", "redraw"),
     ("?", "key_help"),
