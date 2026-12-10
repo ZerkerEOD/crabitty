@@ -251,6 +251,32 @@ const OUTPUT_V2: [(&str, Ty); 15] = concat(&[
     OUT,
 ]);
 
+/// `remote` (version 2, revision 2): what this terminal knows about the
+/// ssh connection a command or a slice ran in.
+const REMOTE: Fields = &[
+    ("run", Ty::S),
+    ("pane", Ty::U),
+    ("cmd", Ty::U),
+    ("from", Ty::OptU),
+    ("via", Ty::S),
+    ("alias", Ty::S),
+    ("env", Ty::OptS),
+    ("target", Ty::OptS),
+    ("jump", Ty::OptS),
+    ("group", Ty::OptS),
+    ("marks", Ty::S),
+    ("parent_cmd", Ty::OptU),
+    ("source", Ty::S),
+];
+
+/// The revision of version 2 this code writes and reads (FORMAT.md): a
+/// revision adds kinds and never changes one, so a verifier of an earlier
+/// revision reads a later chain with the new kinds as unknown ones.
+pub const REVISION: u32 = 2;
+
+/// Kinds a revision of version 2 added, with the revision.
+const ADDED_IN: &[(&str, u32)] = &[("remote", 2)];
+
 /// Every kind of version 2 with its fields in order.
 pub const KINDS_V2: &[(&str, Fields)] = &[
     ("segment", SEGMENT),
@@ -325,6 +351,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
     ("key", KEY),
     ("retention", &RETENTION_V2),
     ("recording", RECORDING),
+    ("remote", REMOTE),
 ];
 
 /// The kinds table of a version.
@@ -344,6 +371,15 @@ pub fn schema(kind: &str) -> Option<Fields> {
 /// The fields of a known kind of version `v`.
 pub fn schema_v(v: u64, kind: &str) -> Option<Fields> {
     kinds(v)?.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+}
+
+/// The fields of a known kind of version `v` as revision `rev` of the
+/// format knew them (a kind added later is unknown there).
+pub fn schema_rev(v: u64, kind: &str, rev: u32) -> Option<Fields> {
+    if v == V2 && ADDED_IN.iter().any(|(k, r)| *k == kind && *r > rev) {
+        return None;
+    }
+    schema_v(v, kind)
 }
 
 /// Whether records of `kind` are signed.
@@ -603,6 +639,13 @@ fn to_val(ty: Ty, name: &str, j: &Json) -> Result<Val, ParseError> {
 
 /// Parses one line (without its line feed) strictly.
 pub fn parse_line(line: &[u8]) -> Result<Record, ParseError> {
+    parse_line_rev(line, REVISION)
+}
+
+/// [`parse_line`] as revision `rev` of the format reads a line: a kind a
+/// later revision added is an unknown kind (only its header is checked).
+/// What a verifier of that revision does with a newer chain.
+pub fn parse_line_rev(line: &[u8], rev: u32) -> Result<Record, ParseError> {
     if line.len() > MAX_LINE {
         return Err(ParseError::TooLong(line.len()));
     }
@@ -632,7 +675,7 @@ pub fn parse_line(line: &[u8]) -> Result<Record, ParseError> {
         .and_then(Json::as_str)
         .ok_or_else(|| bad("kind missing"))?
         .to_owned();
-    let rec = match schema_v(v, &kind) {
+    let rec = match schema_rev(v, &kind, rev) {
         Some(s) => {
             if map.len() != 5 + s.len() {
                 return Err(bad(format!("{kind}: wrong set of fields")));
@@ -1277,6 +1320,292 @@ pub mod body2 {
             ],
         )
     }
+
+    /// Longest `target` and `jump` of a `remote` record (bytes).
+    pub const MAX_TARGET: usize = 300;
+    /// Longest `group` of a `remote` record (bytes).
+    pub const MAX_GROUP: usize = 64;
+    /// Longest `env` of a `remote` record (bytes).
+    pub const MAX_ENV: usize = 80;
+    /// What `env` starts with: the ssh ran inside this WSL distribution.
+    pub const ENV_WSL: &str = "wsl:";
+    /// The one `via` this revision writes.
+    pub const VIA_SSH: &str = "ssh";
+    /// The command marks were sent to the host and loaded there.
+    pub const MARKS_INJECTED: &str = "injected";
+    /// No marks: the connection is plain.
+    pub const MARKS_PLAIN: &str = "plain";
+    /// No marks: entries are cut at each Enter.
+    pub const MARKS_FALLBACK_ENTER: &str = "fallback-enter";
+    /// Every `marks` value.
+    pub const MARKS: [&str; 3] = [MARKS_INJECTED, MARKS_PLAIN, MARKS_FALLBACK_ENTER];
+
+    /// Cleaned and cut to `max`; `None` when nothing is left.
+    fn tidy(s: Option<&str>, max: usize) -> Option<String> {
+        s.map(|x| crate::query::clean(x, max))
+            .filter(|x| !x.is_empty())
+    }
+
+    /// Whether `s` is a text a `remote` record may hold: not empty, at most
+    /// `max` bytes, nothing [`crate::query::clean`] would drop.
+    fn text_ok(s: &str, max: usize) -> bool {
+        !s.is_empty() && s.len() <= max && crate::query::clean(s, max) == s
+    }
+
+    fn env_ok(s: &str) -> bool {
+        text_ok(s, MAX_ENV) && s.strip_prefix(ENV_WSL).is_some_and(|d| !d.is_empty())
+    }
+
+    fn source_ok(s: &str) -> bool {
+        crabitty_plugin_api::id::PluginId::parse(s).is_ok()
+    }
+
+    /// What this terminal knows about a pane it opened with ssh: the facts
+    /// of the launch (the alias it connected to, the target `ssh -G` gave,
+    /// the jump host, the group), never what the host sent.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Via {
+        /// The ssh alias (the alias rule of [`crate::remote::alias_ok`]).
+        pub alias: String,
+        /// `wsl:<distribution>` when the ssh ran inside WSL.
+        pub env: Option<String>,
+        /// `user@hostname:port` as `ssh -G` gave it.
+        pub target: Option<String>,
+        /// The jump host.
+        pub jump: Option<String>,
+        /// The SSH Manager's group of the host when it connected.
+        pub group: Option<String>,
+        /// [`MARKS_INJECTED`], [`MARKS_PLAIN`] or [`MARKS_FALLBACK_ENTER`].
+        pub marks: String,
+        /// The id of the plugin that opened the pane.
+        pub source: String,
+    }
+
+    impl Via {
+        /// The facts of a pane, cleaned of control and direction-changing
+        /// characters and cut to their bounds. `None` when the alias, the
+        /// marks, the source or a given `env` is not one a `remote` record
+        /// may hold (it would not decode).
+        pub fn new(
+            alias: &str,
+            env: Option<&str>,
+            target: Option<&str>,
+            jump: Option<&str>,
+            group: Option<&str>,
+            marks: &str,
+            source: &str,
+        ) -> Option<Self> {
+            if !crate::remote::alias_ok(alias) || !MARKS.contains(&marks) || !source_ok(source) {
+                return None;
+            }
+            let env = match env {
+                None => None,
+                Some(e) => {
+                    let e = tidy(Some(e), MAX_ENV)?;
+                    if !env_ok(&e) {
+                        return None;
+                    }
+                    Some(e)
+                }
+            };
+            Some(Self {
+                alias: alias.to_owned(),
+                env,
+                target: tidy(target, MAX_TARGET),
+                jump: tidy(jump, MAX_TARGET),
+                group: tidy(group, MAX_GROUP),
+                marks: marks.to_owned(),
+                source: source.to_owned(),
+            })
+        }
+
+        /// The WSL distribution, when the ssh ran inside WSL.
+        pub fn wsl(&self) -> Option<&str> {
+            self.env.as_deref()?.strip_prefix(ENV_WSL)
+        }
+    }
+
+    /// A `remote` record: [`Via`] beside one command (`cmd` > 0, written
+    /// right after its `begin`) or one slice (`cmd` 0, `from` its start,
+    /// written right after its `output`).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Remote {
+        /// The run.
+        pub run: String,
+        /// The pane.
+        pub pane: u64,
+        /// The command's count; 0 for a slice.
+        pub cmd: u64,
+        /// The slice's start (ms); `None` for a command.
+        pub from: Option<u64>,
+        /// What this terminal knows.
+        pub via: Via,
+        /// The local command this one ran under, when it is nested.
+        pub parent_cmd: Option<u64>,
+    }
+
+    /// Why a `remote` record does not decode (the field at fault).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RemoteError(pub &'static str);
+
+    impl std::fmt::Display for RemoteError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "not a valid remote record: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for RemoteError {}
+
+    impl Remote {
+        /// The record the writer appends right after `b`'s `begin` record
+        /// (`b.cmd` is at least 1, as every `begin` has).
+        pub fn after_begin(b: &Begin, via: &Via, parent_cmd: Option<u64>) -> Self {
+            Self {
+                run: b.run.clone(),
+                pane: b.pane,
+                cmd: b.cmd,
+                from: None,
+                via: via.clone(),
+                parent_cmd,
+            }
+        }
+
+        /// The record the writer appends right after a slice's `output`
+        /// record (`run`, `pane` and `from` as that record has them).
+        pub fn after_slice(run: &str, pane: u64, from: u64, via: &Via) -> Self {
+            Self {
+                run: run.to_owned(),
+                pane,
+                cmd: 0,
+                from: Some(from),
+                via: via.clone(),
+                parent_cmd: None,
+            }
+        }
+
+        /// The body to append.
+        pub fn body(&self) -> Body {
+            let v = &self.via;
+            Body::new_v(
+                V2,
+                "remote",
+                vec![
+                    s(&self.run),
+                    Val::U(self.pane),
+                    Val::U(self.cmd),
+                    ou(self.from),
+                    s(VIA_SSH),
+                    s(&v.alias),
+                    os(v.env.as_deref()),
+                    os(v.target.as_deref()),
+                    os(v.jump.as_deref()),
+                    os(v.group.as_deref()),
+                    s(&v.marks),
+                    ou(self.parent_cmd),
+                    s(&v.source),
+                ],
+            )
+        }
+
+        /// Reads a `remote` record strictly: exactly its fields in their
+        /// order, each within its bound and of its form. Everything in it
+        /// is still untrusted text to a reader.
+        pub fn decode(r: &super::Record) -> Result<Self, RemoteError> {
+            let e = RemoteError;
+            if r.v != V2 || r.kind != "remote" {
+                return Err(e("kind"));
+            }
+            let names: Vec<&str> = r.fields.iter().map(|(n, _)| n.as_str()).collect();
+            let want: Vec<&str> = super::REMOTE.iter().map(|(n, _)| *n).collect();
+            if names != want {
+                return Err(e("fields"));
+            }
+            let opt_s = |n: &'static str| -> Result<Option<&str>, RemoteError> {
+                match r.get(n) {
+                    Some(Val::S(x)) => Ok(Some(x.as_str())),
+                    Some(Val::Null) => Ok(None),
+                    _ => Err(e(n)),
+                }
+            };
+            let opt_u = |n: &'static str| -> Result<Option<u64>, RemoteError> {
+                match r.get(n) {
+                    Some(Val::U(x)) => Ok(Some(*x)),
+                    Some(Val::Null) => Ok(None),
+                    _ => Err(e(n)),
+                }
+            };
+            let run = r
+                .str("run")
+                .filter(|x| crate::runinfo::is_run_id(x))
+                .ok_or(e("run"))?;
+            let pane = r.u64("pane").ok_or(e("pane"))?;
+            let cmd = r.u64("cmd").ok_or(e("cmd"))?;
+            let from = opt_u("from")?;
+            if (cmd == 0) != from.is_some() {
+                return Err(e("from"));
+            }
+            if r.str("via") != Some(VIA_SSH) {
+                return Err(e("via"));
+            }
+            let alias = r
+                .str("alias")
+                .filter(|a| crate::remote::alias_ok(a))
+                .ok_or(e("alias"))?;
+            let env = opt_s("env")?;
+            if env.is_some_and(|x| !env_ok(x)) {
+                return Err(e("env"));
+            }
+            let target = opt_s("target")?;
+            if target.is_some_and(|x| !text_ok(x, MAX_TARGET)) {
+                return Err(e("target"));
+            }
+            let jump = opt_s("jump")?;
+            if jump.is_some_and(|x| !text_ok(x, MAX_TARGET)) {
+                return Err(e("jump"));
+            }
+            let group = opt_s("group")?;
+            if group.is_some_and(|x| !text_ok(x, MAX_GROUP)) {
+                return Err(e("group"));
+            }
+            let marks = r
+                .str("marks")
+                .filter(|m| MARKS.contains(m))
+                .ok_or(e("marks"))?;
+            let parent_cmd = opt_u("parent_cmd")?;
+            let source = r
+                .str("source")
+                .filter(|x| source_ok(x))
+                .ok_or(e("source"))?;
+            Ok(Self {
+                run: run.to_owned(),
+                pane,
+                cmd,
+                from,
+                via: Via {
+                    alias: alias.to_owned(),
+                    env: env.map(str::to_owned),
+                    target: target.map(str::to_owned),
+                    jump: jump.map(str::to_owned),
+                    group: group.map(str::to_owned),
+                    marks: marks.to_owned(),
+                    source: source.to_owned(),
+                },
+                parent_cmd,
+            })
+        }
+
+        /// Reads a `remote` record's line ([`super::parse_line`], then
+        /// [`Remote::decode`]).
+        pub fn from_line(line: &[u8]) -> Result<Self, RemoteError> {
+            let r = super::parse_line(line).map_err(|_| RemoteError("line"))?;
+            Self::decode(&r)
+        }
+    }
+
+    /// `remote`.
+    pub fn remote(r: &Remote) -> Body {
+        r.body()
+    }
 }
 
 #[cfg(test)]
@@ -1366,6 +1695,20 @@ mod tests {
                     encrypt: true,
                 },
             ),
+            body2::remote(&body2::Remote::after_begin(
+                &begin,
+                &body2::Via::new(
+                    "web1",
+                    None,
+                    Some("alice@web1:22"),
+                    None,
+                    Some("acme"),
+                    body2::MARKS_INJECTED,
+                    "io.example.ssh",
+                )
+                .expect("valid facts"),
+                None,
+            )),
         ];
         for shared in [
             body::segment(0, "start", None),

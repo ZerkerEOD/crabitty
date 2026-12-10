@@ -11,6 +11,12 @@ Version 2 adds a lock, several chains in one folder, a link from a new chain to 
 it, and more fields about who ran a command and where its output is. Logs written in version 1
 stay as they are: they are read and verified by the version 1 rules, which this page keeps.
 
+This page describes version 2, **revision 2**. A revision adds record kinds and never changes a
+kind or the `v` field, so no new chain is started. Revision 2 adds the kind `remote` (section
+3.2): what the terminal knows about the ssh connection a command ran in. A verifier of
+revision 1 reads a `remote` record as a kind it does not know: it still checks the record's
+place in the chain (rules 2 and 4) and counts it.
+
 ## 1. Files
 
 The plugin's data folder holds:
@@ -125,6 +131,25 @@ digits); a type with `?` may also be `null`.
 | `output` | `run` (string), `pane`, `from`, `to` (u64: ms), then the output fields |
 | `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`), `folder` (string?: null for the chain's own output folder, else the output folder of an ended secondary instance, section 6) |
 | `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string: `admin`, `not-admin` or `unknown`, as far as the writer knows the reader), `admin` (bool), `requests`, `bytes` (u64: requests answered and bytes sent so far), `ended` (string?: null when opened; when closed `normal`, `refused`, `detached`, `plugin-gone`, `limit` or `malformed`) |
+| `remote` (revision 2) | `run` (string), `pane` (u64), `cmd` (u64: the command's count; 0 for a slice), `from` (u64?: the slice's start; null for a command), `via` (`ssh`), `alias` (string), `env` (string?: `wsl:<distribution>` when the ssh ran inside WSL), `target` (string?: `user@hostname:port` as `ssh -G` gave it), `jump` (string?: the jump host), `group` (string?: the host's group in the SSH Manager), `marks` (`injected`, `plain` or `fallback-enter`), `parent_cmd` (u64?: the local command this one ran under), `source` (string: the id of the plugin that opened the pane) |
+
+**The `remote` record.** In a pane the terminal opened itself with ssh (from the SSH Manager), the
+writer appends one `remote` record right after each `begin` record (same `run`, `pane` and
+`cmd`, `from` null) and right after each slice's `output` record (`cmd` 0, `from` the slice's
+`from`). Its fields are known to the terminal that started the ssh: it chose the alias and read
+the target from the ssh configuration. The `begin` and `command` fields of the same command
+(`host`, `command`, `cwd`, `exit` and the output) are what the host on the other end sent, and
+that host can forge them. `marks` says how commands were told apart: `injected` (the command
+marks were sent to the host's shell for this login and came back), `plain` (not sent: the pane
+is one entry), `fallback-enter` (not sent: entries are cut at each Enter).
+
+Bounds a reader holds a `remote` record to (a record outside them is ignored by the index and
+not shown as a fact): `run` 16 lower-case hex digits; `cmd` 0 exactly when `from` is set;
+`alias` 1 to 255 bytes of ASCII letters, digits, `.`, `-`, `_`, `@` and `:`, not starting with
+`-`; `target` and `jump` at most 300 bytes, `group` at most 64, `env` at most 80 and starting
+`wsl:` with a name after it, none of them empty or holding a control or direction-changing
+character; `source` a plugin id (reverse DNS: at least three dot-separated parts of `a-z`,
+`0-9` and `-`, 5 to 64 bytes).
 
 The **output fields**, in order: `out_state` (string), `out_frame` (string?: the frame id,
 32 hex digits), `out_hash` (hash?), `out_file` (string?: the output file's name), `out_offset`
@@ -153,7 +178,7 @@ against `out_hash`; with it, the hash confirms nothing to anyone who cannot read
 outputs hash differently.
 
 The current writer fills `session`, `chain`, `pane`, `begin`, `command`, `output` (slices of
-panes without shell integration), `output-retention` and `settings`. `access` is written by the
+panes without shell integration), `output-retention`, `settings` and `remote`. `access` is written by the
 instance whose log another reads over the `audit` channel (PROTOCOL.md): one record when the
 channel opens (also when the reader is refused) and one when it closes.
 
@@ -203,7 +228,7 @@ Version 1 kinds that differ (read in version 1 chains only):
 | `capability` | `plugin`, `capability` (strings), `count` (u64), `first`, `last` (u64 ms); defined, never written |
 
 A verifier accepts kinds it does not know (it still checks their chain) and reports how
-many it saw.
+many it saw. A verifier of revision 1 does so with `remote` records.
 
 ### 3.3 The chain record
 
@@ -316,7 +341,15 @@ reported with its segment, line number (from 1), and `seq` when known.
 Reported besides the first break: number of records and segments, first and last `seq`,
 signed and unsigned checkpoints, the key, gap counts by reason, the number of records after
 the last signed record (**unsigned tail**), whether the chain ends with a `shutdown` or
-`export` checkpoint (**sealed**), the format version, the forks, and a version 2 chain's link.
+`export` checkpoint (**sealed**), the format version, the forks, a version 2 chain's link, and
+the **findings**.
+
+A finding is not a break: the chain still verifies, and verification goes on. Revision 2 has one:
+**orphan-remote**, a `remote` record whose `cmd` is not 0 and names no command of its `run` and
+`pane` that has a `begin` record and no `command` record yet. It is looked for only for runs whose
+`session` `start` record is in the part verified (an earlier `begin` may have been removed or not
+exported); the verifier follows at most 65 536 open commands. Each finding is reported with its
+segment, line and `seq`.
 
 ### 5.1 What is and is not detectable
 
@@ -349,7 +382,8 @@ Not detected from the files alone:
   retention removed it, the chain says so (section 6) and the link check reports when.
 - Anything written before the plugin saw it: the terminal side supplies command text,
   directories and exit codes, and a program can forge shell integration marks and the folder
-  it reports.
+  it reports. In a pane connected with ssh the host on the other end supplies them; only the
+  `remote` record's fields come from the terminal itself.
 
 ### 5.2 Links
 
@@ -583,12 +617,22 @@ loses nothing. The writer of the index reads only complete lines of the chain an
 files again from the chain whenever they do not match it. Nothing in them is not in the chain
 (command lines are the redacted ones the records hold).
 
+Only the instance that holds the data folder's `LOCK` writes `index/`. Another process that reads
+the log (a command, an agent's tool) never takes the lock, never creates `index/` and never cuts,
+extends or rewrites an index file: when the files match the chain it reads the header once, then
+the rows and text the header counts (bytes after them are left alone: the owner may be appending)
+and keeps the rows of newer records in its own memory; when they are missing, of another layout,
+shorter than the header says or do not match, it builds an index in its own memory from the
+newest segments of the chain, at most 64 MiB of them, and says that older entries were not
+searched. Segments and index files are opened for reading only; on Windows they are opened so
+that a writer, and the removal of a segment by retention, are not blocked by the reader.
+
 `<chain>.rows` starts with a 192-byte header, all integers little-endian:
 
 | Bytes | What |
 |---|---|
 | 0..8 | `auditidx` |
-| 8..12 | layout version (u32): 1 |
+| 8..12 | layout version (u32): 2 (an index of another layout is built again by its owner) |
 | 12..16 | row size (u32): 96 |
 | 16..24 | the segment index the index starts at |
 | 24..56 | the SHA-256 of that segment's first line |
@@ -608,14 +652,16 @@ The index matches the chain when the line at the recorded last position still ha
 recorded hash, the files are at least as long as the header says, and the first segment, if it
 is still there, starts with the recorded line. Bytes past the header's counts are cut.
 
-Then one 96-byte row per `command`, `begin`, `session` and `gap` record, in chain order:
+Then one 96-byte row per `command`, `begin`, `session`, `gap` and `output` record, in chain
+order (an `output` record, a slice, has the kind bits of `command`, flag 16, `cmd` 0, and its
+`from` and `to` as start and end):
 
 | Bytes | What |
 |---|---|
 | 0..8 | `started` (ms); a `session` or `gap` record's `t` |
 | 8..16 | `finished` (ms), 0 when not ended |
 | 16..20 | `exit` (i32, clamped) |
-| 20..24 | flags: bits 0-1 the kind (0 `command`, 1 `begin`, 2 `session`, 3 `gap`); 2 exit known; 3 elevated; 4 only `requested`; 5 a `begin` whose command ended; 6 output stored; 7 output cut; 8 `superseded`; 9 `interrupted`; 10 `pane-exited`; 11 run set; 12 a `session` `end`; 13 a version 1 record; 14 a `begin` whose run ended before its `command` came |
+| 20..24 | flags: bits 0-1 the kind (0 `command`, 1 `begin`, 2 `session`, 3 `gap`); 2 exit known; 3 elevated; 4 only `requested`; 5 a `begin` whose command ended; 6 output stored; 7 output cut; 8 `superseded`; 9 `interrupted`; 10 `pane-exited`; 11 run set; 12 a `session` `end`; 13 a version 1 record; 14 a `begin` whose run ended before its `command` came; 15 a `remote` record labels the row (its text has the `via` field); 16 a slice |
 | 24..32 | `pane` |
 | 32..40 | `run` as a number |
 | 40..48 | `cmd` |
@@ -629,5 +675,11 @@ Then one 96-byte row per `command`, `begin`, `session` and `gap` record, in chai
 
 A row's text is its searchable fields joined by a zero byte: `command` (at most 4096 bytes),
 `cwd`, `host`, `user`, `session_name`, `window_title`, `tab_title` (each at most 256 bytes); a
-gap's text is its `reason` and `detail`. Whoever shows a row reads the record at its offset and
-checks the hash prefix; a row that does not match makes the whole index be built again.
+gap's text is its `reason` and `detail`; a slice's text is seven empty fields. A row that a
+`remote` record labels (flag 15) has an eighth field, `via`: the record's `alias`, `target` and
+`group`, each without control or direction-changing characters and at most 256 bytes, joined
+by the byte `0x1F`. The index puts it on the `begin` row the record follows, on the `command`
+row that ends that `begin`, and on the slice's row. When the row was written before the
+`remote` record was read, its text is written again, with the field, at the end of the text
+file, and the row is changed to point at it. Whoever shows a row reads the record at its offset
+and checks the hash prefix; a row that does not match makes the whole index be built again.

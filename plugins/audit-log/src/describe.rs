@@ -333,6 +333,68 @@ pub fn typed_by(list: &[String]) -> Option<String> {
     (!words.is_empty()).then(|| words.join(", "))
 }
 
+/// The plugin id of the bundled SSH Manager (the `source` of the `remote`
+/// records of the panes it opens).
+pub const SSH_MANAGER: &str = "io.zerkersec.ssh-manager";
+
+/// The label of what this terminal knows about a connection.
+pub const KNOWN_LABEL: &str = "Known to this terminal";
+/// The label of what the host on the other end said.
+pub const REPORTED_LABEL: &str = "Reported by the host (it can forge these)";
+
+/// What the person reads about a command's command marks.
+pub fn marks_sentence(marks: &str) -> &'static str {
+    match marks {
+        crate::record::body2::MARKS_INJECTED => "Command marks: sent to the host.",
+        crate::record::body2::MARKS_FALLBACK_ENTER => {
+            "Command marks: not sent; entries are cut at each Enter."
+        }
+        _ => "Command marks: not sent.",
+    }
+}
+
+/// The two blocks of Details for a command or a slice that ran over a
+/// connection this terminal opened with ssh, each as (label, text): what
+/// this terminal knows (it started the ssh), then what the host reported
+/// (the record's host, folder, command line, exit status and output).
+pub fn remote_blocks(v: &crate::record::body2::Via) -> [(String, String); 2] {
+    let mut known = String::from("Connected with ssh");
+    if let Some(d) = v.wsl() {
+        known.push_str(&format!(" in WSL ({d})"));
+    }
+    known.push_str(&format!(" to {}", v.alias));
+    match (&v.target, &v.jump) {
+        (Some(t), Some(j)) => known.push_str(&format!(" ({t}, through {j})")),
+        (Some(t), None) => known.push_str(&format!(" ({t})")),
+        (None, Some(j)) => known.push_str(&format!(" (through {j})")),
+        (None, None) => {}
+    }
+    if v.source == SSH_MANAGER {
+        known.push_str(" from the SSH Manager.");
+    } else {
+        known.push_str(" from another plugin.");
+    }
+    known.push(' ');
+    known.push_str(marks_sentence(&v.marks));
+    [
+        (KNOWN_LABEL.to_owned(), known),
+        (
+            REPORTED_LABEL.to_owned(),
+            "Host, folder, command, exit status and output.".to_owned(),
+        ),
+    ]
+}
+
+/// [`remote_blocks`] as two sentences, each its label and its text:
+/// "Known to this terminal: connected with ssh to …".
+pub fn remote_sentences(v: &crate::record::body2::Via) -> [String; 2] {
+    remote_blocks(v).map(|(label, text)| {
+        let mut c = text.chars();
+        let first = c.next().map(|f| f.to_lowercase().collect::<String>());
+        format!("{label}: {}{}", first.unwrap_or_default(), c.as_str())
+    })
+}
+
 /// How a command's record closed, in words; `None` for its end mark.
 pub fn end_state(state: Option<&str>) -> Option<&'static str> {
     match state? {
@@ -627,6 +689,13 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
                 _ => format!("Recording of pane {p} reached its size limit"),
             })
         }
+        "remote" => match crate::record::body2::Remote::decode(r) {
+            Ok(x) => {
+                let [known, _] = remote_sentences(&x.via);
+                Text::new(format!("Connected with ssh to {}", x.via.alias)).more(known)
+            }
+            Err(_) => Text::new("A connection over ssh"),
+        },
         "capability" => Text::new(format!(
             "Plugin {} used a permission {}",
             r.str("plugin").unwrap_or(""),
