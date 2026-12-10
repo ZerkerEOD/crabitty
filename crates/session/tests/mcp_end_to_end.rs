@@ -165,7 +165,31 @@ fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
     let d = ask(1, "server/discover", &format!(r#"{{"_meta":{META}}}"#));
     assert_eq!(d["result"]["supportedVersions"][0], "2026-07-28");
     let l = ask(2, "tools/list", &format!(r#"{{"_meta":{META}}}"#));
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 7);
+    // `mcp` with no flags reaches this account's own daemon, asks for every
+    // right and holds no token: the seven pane tools and the three history
+    // tools.
+    let names: Vec<&str> = l["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "session_list",
+            "pane_capture",
+            "pane_read",
+            "pane_wait",
+            "pane_commands",
+            "pane_send",
+            "pane_run",
+            "history_search",
+            "history_show",
+            "history_pane"
+        ],
+        "{l}"
+    );
     let s = ask(
         3,
         "tools/call",

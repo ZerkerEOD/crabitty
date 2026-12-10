@@ -116,3 +116,25 @@ fn messages_seeds_reach_every_kind() {
         split_reached.len()
     );
 }
+
+/// Broken, this shows the decoder taking an ssh intent that opens no pane
+/// (the regression input kept for it would decode), or that input no
+/// longer reaching the check it was kept for (refused for another reason,
+/// such as its framing). Inputs the decoder must refuse are kept under
+/// `fuzz/regressions/messages/`, never among the seeds, which must each
+/// decode to their kind (`messages_seeds_reach_every_kind`).
+#[test]
+fn the_ssh_intent_that_opens_no_pane_stays_refused() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fuzz/regressions/messages/intent-ssh-not-a-pane");
+    let data = std::fs::read(&path).unwrap();
+    let wire = crabitty_session_proto::fuzz::messages_wire(&data).expect("two bytes or more");
+    let mut d = crabitty_session_proto::fuzz::messages_decoder();
+    d.push(&wire).expect("framing");
+    assert_eq!(
+        d.next(),
+        Err(crabitty_session_proto::ProtoError::Malformed(
+            "an ssh intent opens a pane"
+        ))
+    );
+}

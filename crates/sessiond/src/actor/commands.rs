@@ -981,11 +981,23 @@ impl Actor {
         }
     }
 
+    /// Before a respawn ends pane `p` (which forgets its state): the
+    /// connection it made, without command marks (those are sent only by
+    /// a launch the plugin asks for at that moment), kept for the spawn
+    /// that starts it again ([`remote_for_spawn`](Self::remote_for_spawn)
+    /// takes it). Nothing for a pane that was no connection.
+    pub(crate) fn keep_remote_for_respawn(&mut self, p: PaneId) {
+        if let Some(v) = self.panes.get(&p).and_then(|st| st.records.via.as_ref()) {
+            self.pane_remotes.insert(p, Box::new(v.plain()));
+        }
+    }
+
     /// The connection the pane `p` starts now makes (`spawn_with`): a
     /// respawn of a pane that had one makes it again with its facts and
-    /// without command marks (those are sent only by a launch the plugin
-    /// asks for at that moment); else the one the request being carried
-    /// out asked for, taken once.
+    /// without command marks (kept by
+    /// [`keep_remote_for_respawn`](Self::keep_remote_for_respawn), or the
+    /// pane's own when it was not ended first); else the one the request
+    /// being carried out asked for, taken once.
     pub(super) fn remote_for_spawn(
         &mut self,
         p: PaneId,

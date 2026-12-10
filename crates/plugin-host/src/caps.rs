@@ -211,19 +211,14 @@ impl GrantSet {
     }
 
     /// `pane.open` for a profile (`exe` = `None`) or explicit argv whose
-    /// executable basename is `exe`.
-    /// A Windows program's basename carries `.exe` (`wsl.exe`), which the
-    /// manifest leaves out (`pane.open:wsl`): either form matches.
+    /// executable basename is `exe`, compared as the system compares
+    /// program names ([`program_is`]).
     pub fn pane_open(&self, exe: Option<&str>) -> Check {
-        let bare = exe.map(|e| match e.len().checked_sub(4) {
-            Some(n) if e.is_char_boundary(n) && e[n..].eq_ignore_ascii_case(".exe") => &e[..n],
-            _ => e,
-        });
         let ok = self.find(|c| match (c, exe) {
             (Capability::PaneOpen { .. }, None) => true,
-            (Capability::PaneOpen { executables }, Some(e)) => executables
-                .iter()
-                .any(|x| x == e || Some(x.as_str()) == bare),
+            (Capability::PaneOpen { executables }, Some(e)) => {
+                executables.iter().any(|x| program_is(x, e, cfg!(windows)))
+            }
             _ => false,
         });
         if ok {
@@ -273,6 +268,23 @@ impl GrantSet {
             .map(|c| c.name().to_owned())
             .collect()
     }
+}
+
+/// Whether the program whose executable's basename is `exe` is the program
+/// `name` a manifest's `pane.open:` grants. On Windows (`windows`) program
+/// names do not differ by case, and a program's file carries `.exe`
+/// (`WSL.EXE`), which the manifest leaves out (`pane.open:wsl`): either
+/// form matches, in any case. On other systems the names are the same, or
+/// it is another program (`ssh.exe` and `SSH` are not `ssh` there).
+fn program_is(name: &str, exe: &str, windows: bool) -> bool {
+    if !windows {
+        return name == exe;
+    }
+    let bare = match exe.len().checked_sub(4) {
+        Some(n) if exe.is_char_boundary(n) && exe[n..].eq_ignore_ascii_case(".exe") => &exe[..n],
+        _ => exe,
+    };
+    name.eq_ignore_ascii_case(exe) || name.eq_ignore_ascii_case(bare)
 }
 
 #[cfg(test)]
@@ -509,16 +521,57 @@ mod tests {
     }
 
     /// Broken, this shows the SSH Manager's WSL connection (`wsl.exe -d …
-    /// -- ssh -- <alias>`, granted as `pane.open:wsl`) refused on Windows,
-    /// or the `.exe` rule widened to another program's name.
+    /// -- ssh -- <alias>`, granted as `pane.open:wsl`) refused on Windows
+    /// (also when the file's name is written in capitals), the `.exe` rule
+    /// widened to another program's name, or a manifest granting more on
+    /// Linux or macOS than the program it names (`ssh.exe` or `SSH` for
+    /// `pane.open:ssh`, which are other programs there).
     #[test]
     fn pane_open_takes_a_windows_program_by_its_name_without_exe() {
+        let windows_ok = ["wsl", "wsl.exe", "WSL.EXE", "Wsl", "ssh.exe", "SSH"];
+        let never = [
+            "sh.exe",
+            "wsl.exe.exe",
+            "wslexe",
+            ".exe",
+            "wsl.ex",
+            "sh",
+            "",
+        ];
+        // The rule of each system, checked on every system.
+        for ok in windows_ok {
+            assert!(
+                ["ssh", "wsl"].iter().any(|n| program_is(n, ok, true)),
+                "{ok}"
+            );
+        }
+        for ok in ["wsl", "ssh"] {
+            assert!(["ssh", "wsl"].iter().any(|n| program_is(n, ok, false)));
+        }
+        for bad in ["wsl.exe", "WSL.EXE", "Wsl", "ssh.exe", "SSH"] {
+            assert!(
+                !["ssh", "wsl"].iter().any(|n| program_is(n, bad, false)),
+                "{bad}"
+            );
+        }
+        for bad in never {
+            for windows in [true, false] {
+                assert!(
+                    !["ssh", "wsl"].iter().any(|n| program_is(n, bad, windows)),
+                    "{bad} {windows}"
+                );
+            }
+        }
+        // The grant, by the rule of the system the test runs on.
         let m = manifest(&["pane.open:ssh,wsl"], "component");
         let g = GrantSet::compute(&m, TrustLevel::Bundled, &[]);
-        for ok in ["wsl", "wsl.exe", "WSL.EXE", "ssh.exe"] {
+        for ok in ["wsl", "ssh"] {
             assert_eq!(g.pane_open(Some(ok)), Check::Granted, "{ok}");
         }
-        for bad in ["sh.exe", "wsl.exe.exe", "wslexe", ".exe", "wsl.ex"] {
+        for e in windows_ok {
+            assert_eq!(g.pane_open(Some(e)) == Check::Granted, cfg!(windows), "{e}");
+        }
+        for bad in never {
             assert!(matches!(g.pane_open(Some(bad)), Check::Denied(_)), "{bad}");
         }
     }

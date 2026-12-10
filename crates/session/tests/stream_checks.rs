@@ -489,13 +489,21 @@ fn a_line_read_and_sent_back_is_typed_and_the_log_verifies() {
 
 // ------------------------------------------------------------ forged marks
 
-/// Shell marks printed by `cat` of a file make records like real ones
-/// (the exit code the file claims), and a run never reports such an end
-/// as confirmed: a run of the `cat` itself says `confirmed: false`, and a
-/// run while the file's marks claim a prompt (the shell still busy) is
-/// refused.
+/// Broken, this shows shell marks that a program prints (`cat` of a file
+/// holding them, without the pane's secret) ending a run early, giving it
+/// the exit status they claim or cutting its output, adding a record of
+/// the pane's own with their claimed status, or making the pane look as
+/// if it were at a prompt while the shell's command still runs.
+///
+/// The bundled bash signs its marks with the pane's secret, so the marks
+/// in the file are not the shell's: inside a command the shell signed they
+/// are entries under that command (in the audit log, with the command as
+/// their parent), and the pane's records, its prompt state and its runs
+/// follow the signed marks only. A run of the `cat` therefore ends at the
+/// shell's own end, with `cat`'s own status, all of what `cat` printed as
+/// its output, and an end the shell confirmed.
 #[test]
-fn forged_marks_make_records_and_no_confirmed_run() {
+fn forged_marks_cannot_end_or_falsify_a_run() {
     needs_tools!();
     let Some(root) = bash_root("stream_checks::forged_marks") else {
         return;
@@ -508,52 +516,101 @@ fn forged_marks_make_records_and_no_confirmed_run() {
     )
     .unwrap();
     let cat = format!("cat {}", forged.display());
-    let forged_records = |root: &Root| -> usize {
+    let records = |root: &Root| -> Vec<serde_json::Value> {
         let r = root.ctl(&["commands", "-t", "work", "--json"]);
         assert_eq!(r.code, 0, "{r}");
-        json(&r)["records"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|rec| rec["exit_code"] == 42)
-            .count()
+        json(&r)["records"].as_array().cloned().unwrap_or_default()
     };
     let mut c = bash_client(&root);
 
     let r = run_at_prompt(&root, &mut c, &["run", "-t", "work", "--json", &cat]);
+    assert_eq!(r.code, 0, "{r}");
     let v = json(&r);
-    assert_eq!(v["confirmed"], false, "{r}");
-    // Records appear for the file's marks.
-    root.wait_until("a record of the file's marks", || {
-        forged_records(&root) >= 1
-    });
+    // The shell's own end: `cat` succeeded, whatever the file claims.
+    assert_eq!(v["finished"], true, "{r}");
+    assert_eq!(v["still_running"], false, "{r}");
+    assert_eq!(v["end"], "finished", "{r}");
+    assert_eq!(v["exit_code"], 0, "{r}");
+    assert_eq!(v["matched"], true, "{r}");
+    // Everything `cat` printed, the text after the claimed end included:
+    // the claimed end did not cut the output.
+    assert_eq!(
+        v["output"].as_str().map(str::trim_end),
+        Some("$ forged-command\nforged output\n$"),
+        "{r}"
+    );
+    // Exactly one end and one prompt, both the shell's: confirmed.
+    assert_eq!(v["confirmed"], true, "{r}");
+    // The pane's records: the run's, with `cat`'s status; none with the
+    // status the file claims, and none other than the shell's commands.
+    let list = records(&root);
+    let mine = list
+        .iter()
+        .find(|rec| rec["id"] == v["record"])
+        .unwrap_or_else(|| panic!("the run's record in {list:?}"));
+    assert_eq!(mine["exit_code"], 0, "{mine}");
+    assert_eq!(mine["command"].as_str(), Some(cat.as_str()), "{mine}");
+    assert!(
+        !list
+            .iter()
+            .any(|rec| rec["exit_code"] == 42 || rec["command"].as_str() == Some("forged-command")),
+        "{list:?}"
+    );
 
-    // The file again, then the shell stays busy under the claimed prompt.
+    // The file again, then the shell stays busy under the prompt the file
+    // claims: no run is typed while the shell's command runs.
     let r = typed(
         &root,
         &mut c,
         &["send", "-t", "work", "--enter", &format!("{cat}; sleep 30")],
     );
     assert_eq!(r.code, 0, "{r}");
-    root.wait_until("a second record of the file's marks", || {
-        forged_records(&root) >= 2
+    root.wait_until("the file's text shown again", || {
+        rows(&capture(&root, "work"))
+            .iter()
+            .filter(|row| row.as_str() == "forged output")
+            .count()
+            >= 2
     });
-    let r = typed(&root, &mut c, &["run", "-t", "work", "--json", "true"]);
-    if r.code == REFUSED_CODE {
-        assert!(
-            matches!(error_name(&r).as_str(), "not_at_prompt" | "line_not_empty"),
-            "{r}"
-        );
-    } else {
-        assert_eq!(json(&r)["confirmed"], false, "{r}");
+    // For a while after the claimed prompt came: refused every time, as
+    // the shell is not at a prompt, and nothing typed.
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        let r = typed(&root, &mut c, &["run", "-t", "work", "--json", "true"]);
+        assert_eq!(r.code, REFUSED_CODE, "{r}");
+        assert_eq!(error_name(&r), "not_at_prompt", "{r}");
     }
+    let list = records(&root);
+    assert!(
+        !list.iter().any(|rec| rec["exit_code"] == 42
+            || rec["command"].as_str() == Some("forged-command")
+            || rec["command"].as_str() == Some("true")),
+        "{list:?}"
+    );
 }
 
 // ------------------------------------------------------------------ MCP
 
+/// The tools `mcp` lists for the account's own daemon with every right
+/// asked for and no token, in their order.
+const NAMES_ALL: [&str; 10] = [
+    "session_list",
+    "pane_capture",
+    "pane_read",
+    "pane_wait",
+    "pane_commands",
+    "pane_send",
+    "pane_run",
+    "history_search",
+    "history_show",
+    "history_pane",
+];
+
 const META: &str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"e2e","version":"1"}}"#;
 
-/// An MCP host lists seven tools, reads a pane, and a `pane_run` is typed
+/// An MCP host lists the seven pane tools and the three history tools
+/// (the server reaches the account's own daemon with every right), reads a
+/// pane, and a `pane_run` is typed
 /// at once with nobody asked: the client at the session sees the server
 /// (labelled with the host's name) in its list and is never asked, and
 /// the exit code and output come back.
@@ -611,7 +668,17 @@ fn an_mcp_run_is_typed_with_no_question() {
         v
     };
     send(1, "tools/list", &format!(r#"{{"_meta":{META}}}"#));
-    assert_eq!(answer(1)["result"]["tools"].as_array().unwrap().len(), 7);
+    // The seven pane tools and, as the server reaches this account's own
+    // daemon with every right asked for and no token, the three history
+    // tools.
+    let listed = answer(1);
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, NAMES_ALL, "{listed}");
     send(
         2,
         "tools/call",

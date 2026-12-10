@@ -1506,9 +1506,10 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     // account identifier at 0xD6 and the one with the applied list at 0xD7,
     // the twelve of bring here, who shows a session and the machine's
     // figures (0xBA to 0xBD, 0xC2 to 0xC9), and the two of whether the
-    // daemon could read its config file (0xCA, 0xCB), and the one of panes
-    // connected with ssh (0xCC).
-    assert_eq!(samples.len(), 122);
+    // daemon could read its config file (0xCA, 0xCB), and the two of panes
+    // connected with ssh (the intent at 0xCC, a session layout's
+    // connections at 0xCD).
+    assert_eq!(samples.len(), 123);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
