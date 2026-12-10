@@ -14,8 +14,13 @@
 //! `session end` and a `plugin-disabled` gap right after the end. The
 //! `unclean-shutdown` gap the next run writes marks the run before it as
 //! not shut down cleanly. Checkpoints and pane records are housekeeping.
+//!
+//! A command or slice of a pane this terminal opened with ssh has a
+//! `remote` record beside it: that record is not a row of its own (it is
+//! housekeeping), its row carries the badge "{alias} via ssh" instead when
+//! both are in the same segment.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 
 use crate::clock::LocalTime;
@@ -35,6 +40,20 @@ pub const SOURCE: &str = "local";
 
 /// The detail of a row written by a second process into the same chain.
 pub const FOREIGN: &str = "Written by a second process at the same time";
+
+/// `remote` records of one segment looked at for the badges, at most.
+pub const MAX_SEGMENT_VIAS: usize = 65_536;
+
+/// The badge of a command or slice of a pane this terminal opened with
+/// ssh: what it knows (the alias it connected to), never what the host
+/// said.
+pub fn via_badge(alias: &str) -> String {
+    format!("{} via ssh", record::clip(alias, 255))
+}
+
+/// What a `remote` record labels: (run, pane, command count, slice start);
+/// a command's has start 0, a slice's count 0.
+type ViaKey = (String, u64, u64, u64);
 
 /// A record's position, as a row id names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +245,9 @@ struct Scanner<'a> {
     read_out: bool,
     state: ScanState,
     view: &'a View<'a>,
+    /// The aliases of the loaded segment's `remote` records, by what they
+    /// label (at most [`MAX_SEGMENT_VIAS`]).
+    vias: HashMap<ViaKey, String>,
 }
 
 /// Whether run rows pass the filter: only filters on time do.
@@ -260,10 +282,44 @@ struct At {
     line: u64,
 }
 
+/// The `remote` records of a segment's bytes, by what they label. Each is
+/// read strictly ([`record::body2::Remote::decode`]); one that does not
+/// decode labels nothing.
+fn segment_vias(data: &[u8]) -> HashMap<ViaKey, String> {
+    const NEEDLE: &[u8] = b"\"kind\":\"remote\"";
+    let mut out = HashMap::new();
+    for line in data.split(|&b| b == b'\n') {
+        if out.len() >= MAX_SEGMENT_VIAS {
+            break;
+        }
+        if !line.windows(NEEDLE.len()).any(|w| w == NEEDLE) {
+            continue;
+        }
+        if let Ok(x) = record::body2::Remote::from_line(line) {
+            out.insert((x.run, x.pane, x.cmd, x.from.unwrap_or(0)), x.via.alias);
+        }
+    }
+    out
+}
+
+/// What a `remote` record of `r` would label: a command's or a slice's.
+fn via_key(r: &Record) -> Option<ViaKey> {
+    let run = r.str("run")?.to_owned();
+    let pane = r.u64("pane")?;
+    match r.kind.as_str() {
+        "command" => Some((run, pane, r.u64("cmd").filter(|c| *c > 0)?, 0)),
+        "output" => Some((run, pane, 0, r.u64("from")?)),
+        _ => None,
+    }
+}
+
 impl<'a> Scanner<'a> {
     fn row(&self, r: &Record, prev: Option<&Record>, at: &At) -> Keyed {
         let mut row = record_row(r, prev, self.view.local, self.view.now);
         row.id = self.id(at.seg, at.line);
+        if let Some(alias) = via_key(r).and_then(|k| self.vias.get(&k)) {
+            row.badges.push(via_badge(alias));
+        }
         if self.part == Part::Foreign {
             label_foreign(&mut row);
         }
@@ -299,6 +355,7 @@ impl<'a> Scanner<'a> {
             .iter()
             .filter(|&&b| b == b'\n')
             .count() as u64;
+        self.vias = segment_vias(&self.data[..self.end]);
     }
 
     /// The next record of this stream backwards, with where it is.
@@ -501,9 +558,11 @@ impl<'a> Scanner<'a> {
                 if kind == "command" {
                     run.commands += 1;
                 }
-                // A command's start is in its `command` record; only the
-                // full list (housekeeping) shows `begin` rows.
-                if kind != "pane" && kind != "begin" && self.accepts(&r) {
+                // A command's start is in its `command` record, and what
+                // this terminal knows of its connection is the row's
+                // badge; only the full list (housekeeping) shows `begin`
+                // and `remote` rows.
+                if kind != "pane" && kind != "begin" && kind != "remote" && self.accepts(&r) {
                     let row = self.row(&r, None, at);
                     self.state.out.push_back(row);
                 }
@@ -744,6 +803,7 @@ pub fn page(
                 read_out: false,
                 state: ScanState::default(),
                 view,
+                vias: HashMap::new(),
             };
             match saved {
                 None if from.is_some() => {
