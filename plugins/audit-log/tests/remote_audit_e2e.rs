@@ -403,6 +403,37 @@ fn the_window_reads_the_service_log_over_the_channel() {
             .any(|r| r.row.title == "e2e-history-marker" && r.row.id.starts_with("local|log2@")),
         "{list:?}"
     );
+    // `SearchIn`: the daemon narrows by names itself (no note that the
+    // rows were narrowed here), and the names reach it.
+    let scope_with = |names: Vec<String>| crabitty_plugin_audit_log::scope::Scope {
+        local: vec![crabitty_plugin_audit_log::scope::LocalSource::Service],
+        hosts_filter: names,
+        ..Default::default()
+    };
+    let marker = Filter::text("e2e-history-marker");
+    for (names, found) in [
+        (Vec::new(), true),
+        (vec!["no-such-name.example".to_owned()], false),
+    ] {
+        let scope = scope_with(names);
+        let until = Instant::now() + SLOW;
+        let p = loop {
+            assert!(Instant::now() < until, "no answer to SearchIn");
+            let p = svc
+                .query_api()
+                .search_scope(&mut b, &scope, &marker, None, 50);
+            if !p.pending {
+                break p;
+            }
+            let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+        };
+        assert_eq!(!p.rows.is_empty(), found, "{p:?}");
+        assert_ne!(
+            p.note.as_deref(),
+            Some(crabitty_plugin_audit_log::remote::NOTE_FILTERED_HERE),
+            "the daemon was asked without the names"
+        );
+    }
     let block = page
         .blocks
         .iter()

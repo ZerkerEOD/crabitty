@@ -205,6 +205,10 @@ impl crabitty_plugin_audit_log::service::Host for FakeHost {
                 w
             }
             "timers.start" => Ok::<u64, WitError>(3).to_bytes(),
+            // A host contacted quietly: a channel that never answers.
+            "channels4.open-host-quiet" => {
+                Ok::<u64, WitError>(900 + self.calls.len() as u64).to_bytes()
+            }
             "log.write" => Vec::new(),
             _ => Ok::<(), WitError>(()).to_bytes(),
         })
