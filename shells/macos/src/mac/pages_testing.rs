@@ -152,6 +152,34 @@ pub fn perform(key: u64, id: &str) {
     }
 }
 
+/// What the view tab terminal window `key` shows holds (its query, hits
+/// with the selected one, the timeline's title and selected block, the
+/// display pane's rows), read from the model the window draws it from;
+/// `None` when the window shows no view tab. The same reading the Windows
+/// shell writes into its test report.
+pub fn view_facts(key: u64) -> Option<crabitty_core::views::ViewFacts> {
+    window::with_shell(key, |s| s.terminal().and_then(|t| t.view_facts())).flatten()
+}
+
+/// A key a person presses in a view tab, by name: `up`, `down`, `enter`,
+/// `escape`, `backspace`. Sent as AppKit key events through the
+/// application to the window that has the keyboard, as the keyboard sends
+/// them ([`super::testing::press`]). Returns false for another name.
+pub fn press_named(name: &str) -> bool {
+    // The characters AppKit gives these keys (NSEvent.h function-key
+    // constants for the arrows).
+    let (code, chars) = match name {
+        "up" => (crate::keys::vk::UP_ARROW, "\u{F700}"),
+        "down" => (0x7D, "\u{F701}"),
+        "enter" => (crate::keys::vk::RETURN, "\r"),
+        "escape" => (crate::keys::vk::ESCAPE, "\u{1b}"),
+        "backspace" => (crate::keys::vk::DELETE, "\u{7f}"),
+        _ => return false,
+    };
+    super::testing::press(code, chars, 0);
+    true
+}
+
 /// Shows a notification as the core's policy hands one over, about the
 /// focused pane of terminal window `key`.
 pub fn notify(key: u64, title: &str) {

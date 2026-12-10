@@ -413,12 +413,18 @@ fn code_of(c: char) -> Option<u16> {
 /// Types `text` (lower-case letters, digits and spaces) and Return into the
 /// window that has the keyboard. Call on the main thread.
 pub fn type_line(text: &str) {
+    type_text(text);
+    press(0x24, "\r", 0);
+}
+
+/// Types `text` (lower-case letters, digits and spaces) into the window
+/// that has the keyboard, without Return. Call on the main thread.
+pub fn type_text(text: &str) {
     for c in text.chars() {
         if let Some(code) = code_of(c) {
             press(code, &c.to_string(), 0);
         }
     }
-    press(0x24, "\r", 0);
 }
 
 /// Sends a Command key (`c` is the character, `code` its key code, with
