@@ -1951,3 +1951,62 @@ pub(super) fn adopt_pane(
     };
     Ok((a, via_display))
 }
+
+#[cfg(test)]
+mod pane_remote_tests {
+    use super::*;
+
+    fn adopted() -> Adopted {
+        Adopted {
+            pty: None,
+            #[cfg(windows)]
+            claim: None,
+            refused: None,
+            terminal: crabitty_vt_core::Terminal::new(crabitty_vt_core::Config::default()),
+            launch: crabitty_core::PaneLaunch::default(),
+            pending: Vec::new(),
+            exit: None,
+            size: crabitty_pty::WinSize::default(),
+        }
+    }
+
+    fn frame(pane: u64, alias: &str) -> wire::PaneRemoteMsg {
+        wire::PaneRemoteMsg {
+            session: 1,
+            pane,
+            remote: crabitty_session_proto::remote::RemoteSpawn {
+                alias: alias.into(),
+                wsl_distro: None,
+                marks: crabitty_session_proto::remote::SshMarks::Posix,
+                target: None,
+                jump: None,
+                group: Some("Clients".into()),
+                source: "dev.example.ssh".into(),
+            },
+        }
+    }
+
+    /// Broken, this shows a pane taken over in a live upgrade losing the
+    /// connection it makes (its later commands would carry no label, and a
+    /// respawn would run a plain shell), a connection attached to a pane
+    /// that was not sent, or one the new daemon would not accept from a
+    /// window taken without the same checks.
+    #[test]
+    fn a_handed_panes_connection_stays_with_it() {
+        let table = Adoptions::default();
+        lock(&table).insert((SessionId(1), PaneId(2)), adopted());
+        pane_remote(&table, &frame(2, "web")).unwrap();
+        let got = lock(&table)
+            .get(&(SessionId(1), PaneId(2)))
+            .and_then(|a| a.launch.remote.clone())
+            .expect("the fact");
+        assert_eq!(got.alias, "web");
+        assert_eq!(got.marks, crabitty_core::remote_launch::RemoteMarks::Posix);
+        assert_eq!(got.group.as_deref(), Some("Clients"));
+        assert!(pane_remote(&table, &frame(3, "web")).is_err(), "not sent");
+        assert!(
+            pane_remote(&table, &frame(2, "-oProxyCommand=sh")).is_err(),
+            "checked again"
+        );
+    }
+}
