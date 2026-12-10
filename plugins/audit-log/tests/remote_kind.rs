@@ -571,8 +571,8 @@ fn layout_2_labels_begin_command_and_slice_rows_with_their_connection() {
     // The layout is the one this program writes (2 brought the `via` field,
     // 3 the `parent` field of the `nested` kind); never the layout 1 that
     // had no connection.
-    assert!(index::VERSION >= 2);
     assert_eq!(&b[8..12], &index::VERSION.to_le_bytes());
+    assert_ne!(&b[8..12], &1u32.to_le_bytes());
     let _ = std::fs::remove_dir_all(&data);
 }
 
