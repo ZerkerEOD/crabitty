@@ -30,7 +30,8 @@ use types.{pane-id};
 on-ssh-marks-failed: func(pane: pane-id, alias: string);
 ```
 
-A pane this plugin opened with `terminal3.open-ssh` and marks
+A pane this plugin opened with `terminal3.open-ssh` and marks (or
+one opened from a profile it contributed with them, `profiles2`)
 ended within seconds with an error and without a single command
 mark: the host most likely could not take them. Offer to connect
 again without marks. The alias is the one the plugin gave.

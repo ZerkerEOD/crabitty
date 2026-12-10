@@ -11,7 +11,7 @@ use crabitty_plugin_api::Capability;
 
 use super::HostLoop;
 use crate::caps::Check;
-use crate::env::{PluginShared, lock};
+use crate::env::PluginShared;
 
 impl HostLoop {
     /// What `shares.read` needs to know of `plugin`: its trust, its
@@ -89,7 +89,11 @@ impl HostLoop {
     }
 
     /// The command marks of `pane` failed: told to `plugin`'s current
-    /// instance when it opened that pane, to nobody else.
+    /// instance, to nobody else. `plugin` is the source the terminal
+    /// itself wrote into the pane's launch (the plugin that called
+    /// `open-ssh`, or that contributed the profile the pane was opened
+    /// from), so a pane the plugin does not hold an id for (one opened in
+    /// a new window, or from its profile) is told too.
     pub(super) fn ssh_marks_failed(&mut self, plugin: &str, pane: u64, alias: &str) {
         let Some(sh) = self
             .slots
@@ -99,9 +103,6 @@ impl HostLoop {
         else {
             return;
         };
-        if !lock(&sh.owned_panes).contains(&pane) {
-            return;
-        }
         sh.ext.ext6.push_marks_failed(pane, alias);
         sh.nudge();
     }

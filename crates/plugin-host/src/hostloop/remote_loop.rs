@@ -1626,6 +1626,57 @@ mod tests {
         assert!(ends(&h, 3).is_empty(), "running again: it opens");
     }
 
+    /// Broken, this would show what the terminal knows about an ssh pane
+    /// kept from a plugin that is granted capture but stores no output
+    /// now (its commands would lose their label), given to a plugin
+    /// without the grant, or a marks failure dropped for a pane the
+    /// plugin holds no id for (one opened in a new window or from its
+    /// profile), so that host would never be set to connect without
+    /// them; or told to a plugin that did not open it.
+    #[test]
+    fn ssh_pane_facts_and_a_marks_failure_reach_the_plugins_they_are_for() {
+        use crabitty_core::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks, ViaMarks};
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.log",
+            "\"daemon\"",
+            &["terminal.capture"],
+            "",
+        )));
+        h.add_entry(entry(manifest("dev.example.ssh", "\"daemon\"", &[], "")));
+        h.add_entry(entry(manifest("dev.example.other", "\"daemon\"", &[], "")));
+        h.check_availability();
+        let log = instance(&mut h, "dev.example.log");
+        let ssh = instance(&mut h, "dev.example.ssh");
+        let other = instance(&mut h, "dev.example.other");
+        let launch = RemoteLaunch::new(
+            "web",
+            RemoteEnv::Native,
+            RemoteMarks::Posix,
+            None,
+            None,
+            None,
+            "dev.example.ssh",
+        )
+        .unwrap();
+        assert!(!log.ext.ext6.waiting());
+        // The plugin granted capture never asked for output: it is told
+        // all the same. A plugin without the grant is not.
+        h.pane_via(crabitty_core::plugins::PaneVia {
+            pane: PaneId(7),
+            launch,
+            marks: ViaMarks::Injected,
+        });
+        assert!(log.ext.ext6.waiting(), "granted capture, storing no output");
+        assert!(!ssh.ext.ext6.waiting(), "no grant");
+        assert!(!other.ext.ext6.waiting(), "no grant");
+        // The marks failed in a pane the plugin holds no id for.
+        assert!(lock(&ssh.owned_panes).is_empty());
+        h.ssh_marks_failed("dev.example.ssh", 7, "web");
+        assert!(ssh.ext.ext6.waiting(), "the plugin the launch names");
+        assert!(!other.ext.ext6.waiting(), "another plugin");
+    }
+
     /// Without `peers` every kind opens a channel, as before the key.
     #[test]
     fn a_channel_without_peers_opens_as_before() {
