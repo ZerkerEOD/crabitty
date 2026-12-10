@@ -2677,3 +2677,64 @@ pub fn launch_session(launch: &LaunchOptions, config: &Config) -> Option<WindowR
         remote: None,
     })
 }
+
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks, ViaMarks};
+
+    fn via(marks: RemoteMarks, now: Instant) -> ViaPane {
+        ViaPane::new(
+            RemoteLaunch::new("web", RemoteEnv::Native, marks, None, None, None, "p.x.y").unwrap(),
+            now,
+        )
+    }
+
+    /// Broken, this shows one of the conditions of a fast failure enough
+    /// on its own (a person who logs out at once, a host without marks
+    /// asked for, a slow failure, a host that did mark) to offer a plain
+    /// connection and tell the plugin that marks failed.
+    #[test]
+    fn a_fast_failure_needs_every_condition() {
+        let t0 = Instant::now();
+        let soon = t0 + Duration::from_millis(500);
+        let v = via(RemoteMarks::Posix, t0);
+        assert!(v.fast_failure(soon, Some(255), None));
+        assert!(v.fast_failure(soon, None, Some(9)), "a signal");
+        assert!(!v.fast_failure(soon, Some(0), None), "status 0");
+        assert!(!v.fast_failure(soon, None, None), "no status known");
+        assert!(
+            !v.fast_failure(t0 + FAST_FAILURE, Some(255), None),
+            "too late"
+        );
+        assert!(!via(RemoteMarks::Plain, t0).fast_failure(soon, Some(255), None));
+        let mut marked = via(RemoteMarks::PowerShell, t0);
+        marked.mark_seen = true;
+        assert!(!marked.fast_failure(soon, Some(255), None), "a mark came");
+        assert_eq!(v.plain().marks, RemoteMarks::Plain);
+        assert_eq!(v.plain().alias, "web");
+    }
+
+    /// Broken, this shows `injected` claimed before a mark came or for a
+    /// launch without marks, the capture's choice not to keep unmarked
+    /// panes ignored, or an unchanged mode told again.
+    #[test]
+    fn the_marks_mode_follows_the_launch_the_marks_and_the_capture() {
+        let t0 = Instant::now();
+        let mut v = via(RemoteMarks::Posix, t0);
+        assert_eq!(v.changed(true), Some(ViaMarks::FallbackEnter));
+        assert_eq!(v.changed(true), None, "told once");
+        assert_eq!(v.changed(false), Some(ViaMarks::Plain));
+        v.mark_seen = true;
+        assert_eq!(v.changed(false), Some(ViaMarks::Injected));
+        assert_eq!(v.via(true).marks, ViaMarks::Injected);
+        let mut p = via(RemoteMarks::Plain, t0);
+        p.mark_seen = true;
+        assert_eq!(p.mode(true), ViaMarks::FallbackEnter);
+        assert_eq!(p.mode(false), ViaMarks::Plain);
+        // What the person reads names the action.
+        let b = marks_refused_banner();
+        assert!(b.starts_with(MARKS_REFUSED), "{b}");
+        assert!(b.contains("connect without command marks"), "{b}");
+    }
+}

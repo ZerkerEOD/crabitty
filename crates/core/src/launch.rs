@@ -5169,3 +5169,62 @@ mod session_tests {
         assert!(parse_args(words(&["--session-note"])).is_err());
     }
 }
+
+#[cfg(test)]
+mod remote_wire_tests {
+    use super::*;
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+
+    /// Broken, this shows a connection's facts changed on their way to the
+    /// session daemon (another alias, distribution or marks), or the
+    /// daemon taking an alias that ssh would read as an option, a
+    /// distribution name with a separator, or uncleaned texts.
+    #[test]
+    fn a_connection_reaches_the_daemon_whole_and_is_checked_there() {
+        for (env, marks) in [
+            (RemoteEnv::Native, RemoteMarks::Plain),
+            (
+                RemoteEnv::Wsl {
+                    distro: "Ubuntu-24.04".into(),
+                },
+                RemoteMarks::Posix,
+            ),
+            (RemoteEnv::Native, RemoteMarks::PowerShell),
+        ] {
+            let l = RemoteLaunch::new(
+                "me@web",
+                env,
+                marks,
+                Some("me@web.example:22"),
+                Some("hop"),
+                Some("Clients"),
+                "dev.example.ssh",
+            )
+            .unwrap();
+            assert_eq!(remote_from_wire(&remote_to_wire(&l)), Ok(l));
+        }
+        let ok = remote_to_wire(
+            &RemoteLaunch::new(
+                "web",
+                RemoteEnv::Native,
+                RemoteMarks::Posix,
+                None,
+                None,
+                None,
+                "dev.example.ssh",
+            )
+            .unwrap(),
+        );
+        let mut bad = ok.clone();
+        bad.alias = "-oProxyCommand=sh".into();
+        assert!(remote_from_wire(&bad).is_err());
+        let mut bad = ok.clone();
+        bad.wsl_distro = Some("a b".into());
+        assert!(remote_from_wire(&bad).is_err());
+        let mut dirty = ok.clone();
+        dirty.group = Some("Clients\u{1b}[2J\n".into());
+        let got = remote_from_wire(&dirty).unwrap().group.unwrap();
+        assert!(got.starts_with("Clients"), "{got:?}");
+        assert!(!got.chars().any(char::is_control), "{got:?}");
+    }
+}
