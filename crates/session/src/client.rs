@@ -3039,7 +3039,7 @@ mod history_tests {
     use crabitty_core::shown_time::ShownZone;
     use crabitty_core::views::ViewStart;
     use crabitty_core::views::nav::{ViewEffect, ViewKey, ViewNav};
-    use crabitty_history::host::{Pipe, open_kind};
+    use crabitty_history::host::open_kind;
     use crabitty_plugin_audit_log::proto::{self, ServeInfo, Server, ServerIo};
     use crabitty_plugin_audit_log::reader::{Ask, Reader, Ticket};
     use crabitty_plugin_audit_log::record::Body as RecordBody;
