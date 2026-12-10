@@ -63,10 +63,15 @@ answer came.
 | 8 | `Cancel`: request id (u32) | (empty) |
 | 9 | `Records`: list filter (3.7), cursor (string? ≤ 512), limit (u32, 1 to 500) | rows (list ≤ 500 of 3.8), next (string? ≤ 512) |
 | 10 | `Export`: cursor (string? ≤ 64), max (u32, 1 to 40 960) | chain (string ≤ 64: a chain folder name), bytes (≤ 40 960), next (string? ≤ 64), cut (bool) |
+| 11 | `SearchIn`: filter (3.1) followed by its names (list ≤ 64 of strings ≤ 255), connection alias (string? ≤ 255) and group (string? ≤ 64) (3.9), cursor (string? ≤ 512), limit (u32, 1 to 500) | as `Search`, each row followed by its connection (3.9) |
+| 12 | `DetailsVia`: row id (string ≤ 128) | as `Details`, followed by the line of the command's `remote` record (string? ≤ 65 536) |
+| 13 | `TimelineVia`: as `Timeline` | as `Timeline`, each row followed by its connection (3.9) |
 
 `Hello`'s "what it can do" names the requests the server knows besides `Hello` and `Cancel`:
-`search`, `timeline`, `details`, `output`, `panes`, `verify`, and `records` and `export` from the
-version of the plugin that added each. A server that does not know a request answers `unsupported` (section 4)
+`search`, `timeline`, `details`, `output`, `panes`, `verify`, and `records`, `export`,
+`search-in`, `details-via` and `timeline-via` from the version of the plugin that added each. A
+reader sends ops 11 to 13 only to a server that names them, and only to the session service of
+its own machine (section 3.9). A server that does not know a request answers `unsupported` (section 4)
 and keeps the channel open, so a reader can ask an older server and say what it cannot do.
 
 A search page is newest first; `next` continues below its last row, and the same cursor gives
@@ -150,6 +155,24 @@ one line is longer than a page; `next` continues after it, and the last page has
 are the chain's lines exactly, records of every kind, never stored output or a recording. A
 window that is a session of the server puts them in its own export (FORMAT.md section 1.2).
 
+### 3.9 Names and connections (ops 11 to 13)
+
+A reader that searches its own machine's logs for the commands that ran on some other computers
+narrows the search by names: a row matches when the host its shell reported equals one of the
+names, or the alias of the ssh connection the terminal opened for it does (whole names, without
+regard to case). The connection alias and the group narrow the same way, by the connection the
+terminal opened. These names describe the person's own computers: a reader sends them only to
+the session service of its own machine, never over ssh to another computer. A server without
+`search-in` gets op 2 instead, with the plain filter, and the reader narrows the rows itself.
+
+A row's connection is an option of: alias (string ≤ 255, the ssh alias rule), target (string? ≤
+256: `user@hostname:port`) and group (string? ≤ 256). It is what the terminal of the serving
+machine knew when it opened the connection, not what the remote shell said. A reader keeps it
+only from its own machine's session service; from any other server it drops it. A `DetailsVia`
+answer adds the line of the `remote` record (FORMAT.md) of the command; the reader uses it only
+when it parses as such a record of the same run, pane and command, and leaves it out of the
+proof. A server whose `DetailsVia` answer would not fit 48 KiB leaves that line out.
+
 ## 4. Errors and limits
 
 An error answer is op `0xFF` with a code (byte) and a sentence (string ≤ 512):
@@ -179,6 +202,9 @@ in this one), and never uses a remote string as a file name or a format.
 
 The first `Hello` of a host pins its public key (`remotes/<hex>.pin`, FORMAT.md section 1); a
 later key that differs keeps the pin and marks the host until the person accepts the new key.
+The machine name a host's `Hello` gives is kept beside the pin (`remotes/<hex>.name`, cleaned, at
+most 255 bytes, readable by the owner only), to match the reader's own records of commands that
+ran there; nothing else a host says is kept.
 The details of a host's record are built from the proof's first line, not from anything else
 the host says, and the proof is checked: every line parses as a record, links to the line
 before it (its `prev` is that line's hash and its `seq` one more), and the last line, when
