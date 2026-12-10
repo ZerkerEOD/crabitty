@@ -309,6 +309,40 @@ pub trait PluginBridge: Send {
         self.channel_ended(chan, reason);
     }
 
+    /// [`channel_failed`](Self::channel_failed) with why as a kind too,
+    /// when the connector knows one (plugin API 1.6,
+    /// `channels4.close-kind`). Default:
+    /// [`channel_failed`](Self::channel_failed), the kind dropped.
+    fn channel_failed_kind(
+        &mut self,
+        chan: u64,
+        reason: ChannelEnd,
+        why: &str,
+        kind: Option<ReachKind>,
+    ) {
+        let _ = kind;
+        self.channel_failed(chan, reason, why);
+    }
+
+    /// What the terminal knows about the connection of a pane opened for a
+    /// plugin with ssh facts ([`PluginRequest::OpenSsh`], or a contributed
+    /// profile with them): told by the window or the session daemon when
+    /// such a pane opens and again when its marks change (plugin API 1.6,
+    /// `capture2-guest.on-pane-via`). The host keeps it until the pane
+    /// closes and gives it to every plugin that captures output. Default:
+    /// ignored.
+    fn pane_via(&mut self, via: PaneVia) {
+        let _ = via;
+    }
+
+    /// A pane opened with command marks for `plugin`
+    /// ([`PluginRequest::OpenSsh`]) ended within seconds with an error
+    /// and no mark (plugin API 1.6, `terminal3-guest.on-ssh-marks-failed`;
+    /// delivered to `plugin` only). Default: ignored.
+    fn ssh_marks_failed(&mut self, plugin: &str, pane: PaneId, alias: &str) {
+        let _ = (plugin, pane, alias);
+    }
+
     /// Bus events (spec 12) for plugins subscribed through `events2`, and
     /// for `onEvent:<pattern>` activation. Default: ignored.
     fn bus_events(&mut self, events: &[BusEvent]) {
@@ -434,6 +468,80 @@ pub enum ChannelEnd {
     Detached,
 }
 
+/// Why a channel to a host closed or could not be opened, as a kind (plugin
+/// API 1.6, `channels4.reach-kind`). The names (`as_str`) are those of the
+/// plugin API and of the session transport's own kind: the connector
+/// converts by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReachKind {
+    /// The host did not answer, refused, is not known by name, or the time
+    /// ran out.
+    Offline,
+    /// The host wants a sign-in that is not given without asking.
+    NeedsSignIn,
+    /// The host's key is not known yet.
+    HostKeyUnknown,
+    /// The host's key is not the one known for it.
+    HostKeyChanged,
+    /// The terminal's program is not installed there.
+    NoProgram,
+    /// The terminal there is too old.
+    TooOld,
+    /// The daemon there does not run the serving plugin.
+    NoPlugin,
+    /// The daemon there refused the channel.
+    Refused,
+    /// Anything else.
+    Other,
+}
+
+impl ReachKind {
+    /// Every kind, in the plugin API's order.
+    pub const ALL: [Self; 9] = [
+        Self::Offline,
+        Self::NeedsSignIn,
+        Self::HostKeyUnknown,
+        Self::HostKeyChanged,
+        Self::NoProgram,
+        Self::TooOld,
+        Self::NoPlugin,
+        Self::Refused,
+        Self::Other,
+    ];
+
+    /// The plugin API's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::NeedsSignIn => "needs-sign-in",
+            Self::HostKeyUnknown => "host-key-unknown",
+            Self::HostKeyChanged => "host-key-changed",
+            Self::NoProgram => "no-program",
+            Self::TooOld => "too-old",
+            Self::NoPlugin => "no-plugin",
+            Self::Refused => "refused",
+            Self::Other => "other",
+        }
+    }
+
+    /// The kind with this name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == name)
+    }
+}
+
+/// What the terminal knows about the connection of one pane
+/// ([`PluginBridge::pane_via`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneVia {
+    /// The pane.
+    pub pane: PaneId,
+    /// The connection as the plugin asked for it, checked and cleaned.
+    pub launch: crate::remote_launch::RemoteLaunch,
+    /// What became of the command marks.
+    pub marks: crate::remote_launch::ViaMarks,
+}
+
 /// What the API 1.1 interfaces ask of the process
 /// ([`PluginBridge::take_remote_requests`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -494,6 +602,11 @@ pub enum RemoteRequest {
         plugin: String,
         /// Channel name.
         name: String,
+        /// `channels4.open-host-quiet` (plugin API 1.6): no question to
+        /// the person (no password, passphrase or host key window), and
+        /// the open is given up after this many milliseconds (1000 to
+        /// 30000). `None`: an ordinary open.
+        quiet: Option<u32>,
     },
     /// A plugin raised a bus event (`events2.emit`): the core raises it on
     /// its bus. The data's every field is marked untrusted.
@@ -1097,6 +1210,11 @@ pub struct ProfileContribution {
     pub theme: Option<String>,
     /// Palette keywords.
     pub keywords: String,
+    /// The connection of a profile contributed with ssh facts (plugin API
+    /// 1.6, `profiles2`): `argv` is then its plain form, and a window
+    /// that knows the facts opens it as [`PluginRequest::OpenSsh`] opens a
+    /// pane.
+    pub ssh: Option<crate::remote_launch::RemoteLaunch>,
 }
 
 /// Lifecycle state shown on the plugin page.
@@ -1465,6 +1583,26 @@ pub enum PluginRequest {
         /// 0 tab, 1 split right, 2 split down, 3 window.
         placement: u8,
     },
+    /// Open a pane that connects with ssh (`terminal3.open-ssh`, plugin
+    /// API 1.6; checked by the host: the capability, the alias, the texts,
+    /// marks only for bundled plugins). Answered like
+    /// [`PluginRequest::OpenPane`], with [`PluginBridge::pane_opened`] and
+    /// the same token. The window or the daemon builds the program and its
+    /// arguments; until command marks are built there it opens
+    /// [`RemoteLaunch::plain_argv`](crate::remote_launch::RemoteLaunch::plain_argv)
+    /// ([`PluginRequest::ssh_as_plain_open`]).
+    OpenSsh {
+        /// Plugin.
+        plugin: String,
+        /// Reply token.
+        token: u64,
+        /// The connection.
+        launch: crate::remote_launch::RemoteLaunch,
+        /// Window.
+        window: Option<WindowId>,
+        /// 0 tab, 1 split right, 2 split down, 3 window.
+        placement: u8,
+    },
     /// Focus a pane.
     Focus(PaneId),
     /// Type or paste into a pane (`pty.write`, checked by the host).
@@ -1501,6 +1639,33 @@ pub enum PluginRequest {
         /// What was not done and why, plain text, as whole sentences.
         message: String,
     },
+}
+
+impl PluginRequest {
+    /// An [`OpenSsh`](Self::OpenSsh) as the [`OpenPane`](Self::OpenPane)
+    /// of its plain connection (same plugin, token, window and placement;
+    /// no profile, no folder); every other request as it is.
+    #[must_use]
+    pub fn ssh_as_plain_open(self) -> Self {
+        match self {
+            Self::OpenSsh {
+                plugin,
+                token,
+                launch,
+                window,
+                placement,
+            } => Self::OpenPane {
+                plugin,
+                token,
+                profile: None,
+                argv: Some(launch.plain_argv()),
+                cwd: None,
+                window,
+                placement,
+            },
+            other => other,
+        }
+    }
 }
 
 /// The action of the palette entry that opens a plugin's view:
@@ -2096,5 +2261,72 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         let (values, _) = effective_settings(&page, None);
         assert_eq!(values[0].1, PluginValue::Integer(3));
+    }
+
+    /// Broken, this shows the core's kinds out of step with the plugin
+    /// API's nine names (the connector converts by name, so a kind would
+    /// arrive as another or as nothing).
+    #[test]
+    fn reach_kinds_are_the_plugin_apis_nine_names() {
+        let names: Vec<&str> = ReachKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "offline",
+                "needs-sign-in",
+                "host-key-unknown",
+                "host-key-changed",
+                "no-program",
+                "too-old",
+                "no-plugin",
+                "refused",
+                "other"
+            ]
+        );
+        for k in ReachKind::ALL {
+            assert_eq!(ReachKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(ReachKind::parse("Offline"), None);
+    }
+
+    /// Broken, this shows an ssh pane opened with anything but the plain
+    /// connection the core built (an argv from elsewhere, a profile or a
+    /// folder), or its reply token, window or placement lost, so the
+    /// plugin would never learn its pane.
+    #[test]
+    fn an_ssh_open_becomes_the_open_of_its_plain_connection() {
+        use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+        let launch = RemoteLaunch::new(
+            "web",
+            RemoteEnv::Native,
+            RemoteMarks::Posix,
+            None,
+            None,
+            None,
+            "dev.example.ssh",
+        )
+        .unwrap();
+        let r = PluginRequest::OpenSsh {
+            plugin: "dev.example.ssh".into(),
+            token: 9,
+            launch,
+            window: Some(WindowId(2)),
+            placement: 1,
+        }
+        .ssh_as_plain_open();
+        assert_eq!(
+            r,
+            PluginRequest::OpenPane {
+                plugin: "dev.example.ssh".into(),
+                token: 9,
+                profile: None,
+                argv: Some(vec!["ssh".into(), "--".into(), "web".into()]),
+                cwd: None,
+                window: Some(WindowId(2)),
+                placement: 1,
+            }
+        );
+        let other = PluginRequest::Focus(PaneId(1));
+        assert_eq!(other.clone().ssh_as_plain_open(), other);
     }
 }

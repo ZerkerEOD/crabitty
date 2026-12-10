@@ -89,6 +89,7 @@ pub mod plugins;
 pub mod profile;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod project_layout;
+pub mod remote_launch;
 pub mod restore;
 pub mod search;
 pub mod selection;

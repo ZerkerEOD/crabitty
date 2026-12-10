@@ -2163,7 +2163,11 @@ impl LinkShared {
     }
 
     fn fail(&self, cause: ChannelCloseCause, reason: String) {
-        self.push(ChannelUpdate::Closed { cause, reason });
+        self.push(ChannelUpdate::Closed {
+            cause,
+            reason,
+            kind: None,
+        });
         self.waker.wake();
     }
 }
@@ -2470,6 +2474,7 @@ impl Connector {
                             link.push(ChannelUpdate::Closed {
                                 cause,
                                 reason: close_reason(h, cause, &e),
+                                kind: None,
                             });
                             got = true;
                             ended.push(*key);
@@ -3343,6 +3348,7 @@ mod host_channel_tests {
         l.push(ChannelUpdate::Closed {
             cause: ChannelCloseCause::Normal,
             reason: String::new(),
+            kind: None,
         });
         assert_eq!(l.take().len(), 17);
         assert!(l.has_room());
@@ -3557,7 +3563,7 @@ mod host_channel_tests {
         let end = Instant::now() + Duration::from_secs(20);
         loop {
             for u in link.take_updates() {
-                if let ChannelUpdate::Closed { cause, reason } = u {
+                if let ChannelUpdate::Closed { cause, reason, .. } = u {
                     return (cause, reason);
                 }
             }
