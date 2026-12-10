@@ -671,6 +671,40 @@ pub fn encode_batch(batch: &[Event]) -> Vec<u8> {
     batch.to_vec().to_bytes()
 }
 
+/// Longest text of a `pane-via` looked at before it is cleaned (the host
+/// bounds every field far below this; a longer one is cut first, so
+/// cleaning stays cheap whatever arrives).
+pub const MAX_VIA_TEXT: usize = 1024;
+
+/// One `capture2-guest.on-pane-via` entry (API 1.6) as a `remote`
+/// record's facts: `(run, pane, facts)`. The host is trusted, but what it
+/// sends is still cleaned and bounded here: `None` when the run is not a
+/// run id, or the alias, the marks, the source or a given `env` is not one
+/// a `remote` record may hold. Such an entry is dropped, never written.
+pub fn pane_via(
+    v: &crabitty_plugin_rpc::hosts::PaneVia,
+) -> Option<(String, u64, crate::record::body2::Via)> {
+    if !crate::runinfo::is_run_id(&v.run) {
+        return None;
+    }
+    let cut = |s: &str| crate::record::clip(s, MAX_VIA_TEXT);
+    let opt = |s: &Option<String>| s.as_deref().map(cut);
+    let env = opt(&v.env);
+    let target = opt(&v.target);
+    let jump = opt(&v.jump);
+    let group = opt(&v.group);
+    let via = crate::record::body2::Via::new(
+        &cut(&v.alias),
+        env.as_deref(),
+        target.as_deref(),
+        jump.as_deref(),
+        group.as_deref(),
+        &cut(&v.marks),
+        &cut(&v.source),
+    )?;
+    Some((v.run.clone(), v.pane, via))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,5 +758,68 @@ mod tests {
             kinds::names(kinds::COMMANDS | kinds::RECORDING),
             vec!["commands", "recording"]
         );
+    }
+
+    fn via(alias: &str) -> crabitty_plugin_rpc::hosts::PaneVia {
+        crabitty_plugin_rpc::hosts::PaneVia {
+            run: "00000000000000aa".into(),
+            pane: 7,
+            alias: alias.into(),
+            env: Some("wsl:Ubuntu".into()),
+            target: Some("alice@web1.example:22".into()),
+            jump: None,
+            group: Some("clients".into()),
+            marks: "injected".into(),
+            source: "io.zerkersec.ssh-manager".into(),
+        }
+    }
+
+    // Broken, this would show a `pane-via` entry with a bad alias, run,
+    // marks, source or env kept (and later written as a record no reader
+    // decodes), or control characters and over-long text kept in the
+    // facts.
+    #[test]
+    fn a_pane_via_is_cleaned_and_a_bad_one_dropped() {
+        let (run, pane, v) = pane_via(&via("web1")).expect("valid facts");
+        assert_eq!((run.as_str(), pane), ("00000000000000aa", 7));
+        assert_eq!(v.alias, "web1");
+        assert_eq!(v.env.as_deref(), Some("wsl:Ubuntu"));
+        assert_eq!(v.group.as_deref(), Some("clients"));
+        assert_eq!(v.marks, "injected");
+
+        let mut x = via("web1");
+        x.target = Some(format!(
+            "alice@\u{1b}[2Jweb1\u{202e}:22{}",
+            "x".repeat(5000)
+        ));
+        x.group = Some("g\u{7}roup".into());
+        let (_, _, v) = pane_via(&x).expect("cleaned, not dropped");
+        let t = v.target.unwrap();
+        assert!(t.len() <= crate::record::body2::MAX_TARGET, "{}", t.len());
+        assert!(t.starts_with("alice@[2Jweb1:22"), "{t}");
+        assert!(!t.chars().any(char::is_control));
+        assert_eq!(v.group.as_deref(), Some("group"));
+
+        for bad in [
+            via("-oProxyCommand=x"),
+            via("web 1"),
+            via("web1\u{1b}"),
+            via(&"a".repeat(300)),
+            via(""),
+        ] {
+            assert!(pane_via(&bad).is_none(), "{:?}", bad.alias);
+        }
+        let mut x = via("web1");
+        x.run = "not a run".into();
+        assert!(pane_via(&x).is_none());
+        let mut x = via("web1");
+        x.marks = "always".into();
+        assert!(pane_via(&x).is_none());
+        let mut x = via("web1");
+        x.source = "Not A Plugin".into();
+        assert!(pane_via(&x).is_none());
+        let mut x = via("web1");
+        x.env = Some("docker:x".into());
+        assert!(pane_via(&x).is_none());
     }
 }
