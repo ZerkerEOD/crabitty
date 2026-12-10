@@ -978,9 +978,11 @@ impl HostLoop {
         if was != self.remote.capture.is_on() {
             self.update_subscriptions();
         }
-        // Capture starts for this instance: what is known about the ssh
-        // panes open now (API 1.6).
-        if on && !asked {
+        // This instance says what it wants captured: what is known about
+        // the ssh panes open now (API 1.6). Also when it wants no output:
+        // its command records are labelled with the connection all the
+        // same. While it keeps asking, nothing is sent again.
+        if !asked {
             self.vias_to(plugin);
         }
         self.pump_capture(Instant::now());

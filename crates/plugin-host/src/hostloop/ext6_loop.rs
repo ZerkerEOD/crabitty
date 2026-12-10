@@ -1,7 +1,8 @@
 //! The host thread's part of API 1.6: who publishes a share (for
 //! `shares.read` on a worker), what the terminal knows about the
-//! connection of ssh panes (kept per pane, given to the instances that
-//! capture output: `capture2-guest.on-pane-via`), and command marks that
+//! connection of ssh panes (kept per pane, given to the instances granted
+//! `terminal.capture`, whether or not they ask for output now:
+//! `capture2-guest.on-pane-via`), and command marks that
 //! failed (to the plugin that opened the pane:
 //! `terminal3-guest.on-ssh-marks-failed`).
 
@@ -29,7 +30,9 @@ impl HostLoop {
     }
 
     /// The current instances that get `pane-via`: granted
-    /// `terminal.capture` and capturing.
+    /// `terminal.capture`. Whether an instance asks for output now does
+    /// not matter: commands reach a plugin without it, and each is
+    /// labelled with its pane's connection.
     fn via_targets(&self) -> Vec<std::sync::Arc<PluginShared>> {
         self.slots
             .iter()
@@ -41,7 +44,7 @@ impl HostLoop {
                 matches!(
                     sh.grants.check(&Capability::TerminalCapture),
                     Check::Granted
-                ) && self.remote.capture.asked(&sh.id, sh.generation)
+                )
             })
             .collect()
     }
@@ -58,8 +61,9 @@ impl HostLoop {
         }
     }
 
-    /// Capture started for `plugin`'s current instance: every connection
-    /// known now.
+    /// `plugin`'s current instance said what it wants captured (on or
+    /// off): every connection known now, so an instance that started after
+    /// a pane opened learns of it.
     pub(super) fn vias_to(&mut self, plugin: &str) {
         if self.remote.vias.is_empty() {
             return;

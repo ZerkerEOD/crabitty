@@ -11,7 +11,8 @@ component exporting it links on hosts without it.
 
 Delivered for every pane opened with `terminal3.open-ssh` (or from a
 profile with ssh facts, `profiles2`) when it opens, for every such pane
-that exists when capture starts, and again when its `marks` change.
+that exists when the plugin calls `capture.set-capture` (on or off), and
+again when its `marks` change.
 Everything here is known to the terminal itself (it started the ssh),
 not told by the host.
 
