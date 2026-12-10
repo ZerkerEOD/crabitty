@@ -472,6 +472,17 @@ impl Sampler {
         )
     }
 
+    /// [`Sampler::new`] for a command in a pane the terminal connected
+    /// with ssh: the local program in the pane's foreground is ssh, not
+    /// the command, so no look is ever taken (a `sudo ssh` would otherwise
+    /// mark every command of the host as root). The `requested` mark the
+    /// line itself shows stays.
+    pub fn requested_only(start: Instant, command: Option<&str>) -> (Self, Option<Mark>) {
+        let (mut s, first) = Self::new(start, command);
+        s.stop();
+        (s, first)
+    }
+
     fn offset(n: u8) -> Duration {
         match n {
             0 => Duration::ZERO,
@@ -791,6 +802,25 @@ mod tests {
         // mark (the same account), and a process that is gone: none.
         assert_eq!(look_in(&t, std::process::id(), own_uid().unwrap()), None);
         assert_eq!(look_in(&t, u32::MAX - 1, 501), None);
+    }
+
+    /// Broken, this shows a command in a pane the terminal connected with
+    /// ssh looked at for elevated rights (the local foreground program is
+    /// ssh, so a `sudo ssh` would mark every remote command root), or the
+    /// `requested` mark of its own line lost.
+    #[test]
+    fn a_connected_panes_command_is_never_looked_at() {
+        let now = Instant::now();
+        let (s, first) = Sampler::requested_only(now, Some("ls -l"));
+        assert_eq!(s.due(), None, "no look is due");
+        assert_eq!(first, None);
+        let (s, first) = Sampler::requested_only(now, Some("sudo -i"));
+        assert_eq!(s.due(), None);
+        let first = first.expect("the line's own mark stays");
+        assert_eq!(s.strongest(), Some(&first));
+        // An ordinary command is looked at at once.
+        let (s, _) = Sampler::new(now, Some("ls -l"));
+        assert_eq!(s.due(), Some(now));
     }
 
     #[test]
