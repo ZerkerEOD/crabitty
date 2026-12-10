@@ -13,6 +13,8 @@
 //! - [`console`]: a Windows console's key records as the bytes a terminal
 //!   sends.
 //! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`]: the parts.
+//! - [`history`]: the History screen (`prefix h`): the audit log's history
+//!   search, drawn over the panes.
 //! - [`bar`]: the status line's figures, times and commands.
 //! - [`programs`]: the list of programs that control the session.
 //! - [`reload`]: which settings follow the config file while attached.
@@ -21,6 +23,7 @@ pub mod actions;
 pub mod bar;
 pub mod console;
 pub mod copy;
+pub mod history;
 pub mod link;
 
 pub mod programs;
@@ -36,6 +39,8 @@ pub mod tray;
 mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod tests;
 

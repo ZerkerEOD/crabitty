@@ -637,7 +637,19 @@ pub trait ClientLink: Send {
     fn end_all(&self) -> Result<(), String> {
         Err(NO_END_ALL.to_owned())
     }
+    /// Opens a reading of the audit log for the History screen
+    /// ([`super::history`]): the session daemon's log over this
+    /// attachment, this computer's windows when the client runs on the
+    /// daemon's computer as its account, and the marked computers of the
+    /// computer the client runs on. `Err`: nothing was opened; the
+    /// sentence says why.
+    fn history(&self) -> Result<Box<dyn super::history::HistoryReader>, String> {
+        Err(NO_HISTORY.to_owned())
+    }
 }
+
+/// Why a link that cannot read the audit log does not.
+pub const NO_HISTORY: &str = "The audit log cannot be read from this session.";
 
 /// Why a link that cannot move tabs and panes between sessions does not.
 pub const NO_MOVES: &str = "This session cannot move tabs or panes to or from other sessions.";

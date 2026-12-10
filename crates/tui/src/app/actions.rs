@@ -96,6 +96,8 @@ pub enum Action {
     EndAllSessions,
     /// `detach_pane`: the focused pane into a session of its own.
     DetachPane,
+    /// `history`: the History screen opens, or closes when it is open.
+    History,
     /// `paste`, `copy` and others that have no meaning in the terminal
     /// client: a message, nothing else.
     Unavailable(String),
@@ -180,6 +182,7 @@ pub fn parse(action: &str) -> Option<Action> {
         "bring_here" => Action::BringHere,
         "session_end_all" => Action::EndAllSessions,
         "detach_pane" => Action::DetachPane,
+        "history" => Action::History,
         other if crabitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
             Action::Unavailable(other.to_owned())
         }
@@ -225,6 +228,7 @@ pub const PALETTE_IDS: &[&str] = &[
     "bring_here",
     "detach_pane",
     "session_end_all",
+    "history",
 ];
 
 /// Palette entries matching `query`: every character of the query in order
