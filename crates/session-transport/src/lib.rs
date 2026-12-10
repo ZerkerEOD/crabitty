@@ -24,7 +24,8 @@
 //!   Root's own service on macOS is always that detached spawn. No system
 //!   refuses a service that runs as root ([`root_service_refusal`]).
 //! - **SSH** ([`connect_ssh`]): the argv of spec 7.2 ([`ssh_args`]), the
-//!   askpass environment ([`ssh_env`]), [`validate_alias`],
+//!   askpass environment ([`ssh_env`], [`ssh_env_removed`]),
+//!   [`validate_alias`],
 //!   [`validate_remote_command`] and the stderr classifier
 //!   ([`classify_ssh_stderr`]). A failed `ssh` surfaces as a read or write
 //!   error carrying [`TransportError::Ssh`] ([`ssh_failure`]).
@@ -66,8 +67,8 @@ pub use net::{
     format_endpoint, parse_endpoint,
 };
 pub use ssh::{
-    SshOptions, connect_ssh_with, remote_words, ssh_args, ssh_env, ssh_failure,
-    validate_remote_command,
+    QUIET_ENV_REMOVED, SshOptions, connect_ssh_with, remote_words, ssh_args, ssh_env,
+    ssh_env_removed, ssh_failure, validate_remote_command,
 };
 
 /// Why the session daemon may not run as root on `os` (a
@@ -725,6 +726,11 @@ pub struct SshTarget {
     /// sessiond --stdio`. Otherwise exactly these remote words replace it
     /// (`tmux -C attach …` for spec 11.1; [`remote_words`] checks them).
     pub extra: Vec<String>,
+    /// Seconds `ssh` waits for the connection to be set up
+    /// (`-o ConnectTimeout=<n>`, at least 1); `None`: the user's own
+    /// configuration decides. A quiet connection (one that must never ask
+    /// anything) has no `askpass` and `Some(4)` here.
+    pub connect_timeout: Option<u16>,
 }
 
 impl std::fmt::Debug for SshTarget {
@@ -735,6 +741,7 @@ impl std::fmt::Debug for SshTarget {
             .field("askpass", &self.askpass.is_some())
             .field("tool", &self.tool)
             .field("extra", &self.extra)
+            .field("connect_timeout", &self.connect_timeout)
             .finish()
     }
 }

@@ -167,18 +167,56 @@ fn batch_mode(t: &SshTarget, windows: bool) -> bool {
     windows || t.askpass.is_none()
 }
 
+/// The variables taken out of `ssh`'s inherited environment for a quiet
+/// run ([`ssh_env_removed`]). `BatchMode=yes` keeps `ssh` from asking for
+/// a password, a passphrase or a host key, but `ssh` may still run the
+/// askpass program in batch mode to show a security key's touch request
+/// when `SSH_ASKPASS` and a display are set, and `SSH_ASKPASS_REQUIRE`
+/// (ssh(1)) can make it use one where it otherwise would not. Without these
+/// four, `ssh` itself opens no askpass window. Outside its reach: an
+/// agent's own confirmation dialogs, and a `ProxyCommand` or `Match exec`
+/// in the person's configuration.
+pub const QUIET_ENV_REMOVED: [&str; 4] = [
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+];
+
+/// Whether this run is quiet: batch mode and a connect timeout, the shape
+/// a caller that must never show a prompt or wait long gives its target.
+fn quiet(t: &SshTarget, windows: bool) -> bool {
+    batch_mode(t, windows) && t.connect_timeout.is_some()
+}
+
+/// The inherited variables [`connect_ssh_with`] removes before it runs
+/// `ssh`: [`QUIET_ENV_REMOVED`] for a quiet run (batch mode, which a target
+/// without askpass always has, and a connect timeout), on every system;
+/// nothing otherwise (an ordinary run keeps the caller's environment, as
+/// the agent and a security key's notice need).
+#[must_use]
+pub fn ssh_env_removed(t: &SshTarget, windows: bool) -> &'static [&'static str] {
+    if quiet(t, windows) {
+        &QUIET_ENV_REMOVED
+    } else {
+        &[]
+    }
+}
+
 /// `ssh`'s arguments after the program name (spec 7.2):
 ///
 /// ```text
 /// [-F <config>] -T -a -x -o ClearAllForwardings=yes -o ServerAliveInterval=10
-///   -o ServerAliveCountMax=3 -o BatchMode=no -o RemoteCommand=none
-///   -o PermitLocalCommand=no [-o ControlMaster=no -o ControlPath=none]
-///   -- <alias> <remote words>
+///   -o ServerAliveCountMax=3 -o BatchMode=no [-o ConnectTimeout=<n>]
+///   -o RemoteCommand=none -o PermitLocalCommand=no
+///   [-o ControlMaster=no -o ControlPath=none] -- <alias> <remote words>
 /// ```
 ///
-/// `BatchMode=yes` on Windows and without askpass; the `ControlMaster`
-/// and `ControlPath` options on Unix only (Windows OpenSSH has no
-/// connection sharing). The alias is validated and always follows `--`.
+/// `BatchMode=yes` on Windows and without askpass; `ConnectTimeout` when
+/// [`SshTarget::connect_timeout`] is set (0 is passed as 1: `ssh` would
+/// read 0 as no limit of ours); the `ControlMaster` and `ControlPath`
+/// options on Unix only (Windows OpenSSH has no connection sharing). The
+/// alias is validated and always follows `--`.
 pub fn ssh_args(
     t: &SshTarget,
     o: &SshOptions,
@@ -204,14 +242,19 @@ pub fn ssh_args(
     for s in ["-T", "-a", "-x"] {
         a.push(s.into());
     }
+    let timeout = t
+        .connect_timeout
+        .map(|n| format!("ConnectTimeout={}", n.max(1)));
     let mut opts = vec![
         "ClearAllForwardings=yes",
         "ServerAliveInterval=10",
         "ServerAliveCountMax=3",
         batch,
-        "RemoteCommand=none",
-        "PermitLocalCommand=no",
     ];
+    if let Some(timeout) = &timeout {
+        opts.push(timeout.as_str());
+    }
+    opts.extend(["RemoteCommand=none", "PermitLocalCommand=no"]);
     if !windows {
         opts.extend(["ControlMaster=no", "ControlPath=none"]);
     }
@@ -231,7 +274,8 @@ pub fn ssh_args(
 /// [`AskpassEnv::env`](crate::AskpassEnv::env) (the per-run endpoint)
 /// except `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` themselves, which stay
 /// ours, and except names that are empty or hold `=` or NUL. On Windows,
-/// and without askpass, nothing (batch mode).
+/// and without askpass, nothing (batch mode); a quiet run also loses the
+/// inherited variables of [`ssh_env_removed`].
 pub fn ssh_env(t: &SshTarget, windows: bool) -> Result<Vec<(OsString, OsString)>, TransportError> {
     if batch_mode(t, windows) {
         return Ok(Vec::new());
@@ -306,6 +350,9 @@ pub fn connect_ssh_with(
     let args = ssh_args(t, o, windows)?;
     let env = ssh_env(t, windows)?;
     let mut cmd = Command::new(program(o));
+    for k in ssh_env_removed(t, windows) {
+        cmd.env_remove(k);
+    }
     cmd.args(&args)
         .envs(env)
         .stdin(Stdio::piped())
@@ -634,7 +681,134 @@ mod tests {
             )]))),
             tool: PathBuf::from("/usr/lib/app/app-plugin"),
             extra: Vec::new(),
+            connect_timeout: None,
         }
+    }
+
+    /// A quiet target: no askpass and a connect timeout of 4 seconds.
+    fn quiet_target(alias: &str) -> SshTarget {
+        let mut t = target(alias);
+        t.askpass = None;
+        t.connect_timeout = Some(4);
+        t
+    }
+
+    /// Broken, this shows the connect timeout missing from the argv when
+    /// it is set (a dead host then holds a search for the system's TCP
+    /// timeout, minutes), present when it is not (every ordinary
+    /// connection would get a limit nobody chose), out of its place before
+    /// `--`, or a zero passed through as "no limit".
+    #[test]
+    fn connect_timeout_is_passed_only_when_set() {
+        for windows in [false, true] {
+            let plain = strings(ssh_args(&target("h"), &SshOptions::default(), windows).unwrap());
+            assert!(
+                !plain.iter().any(|w| w.contains("ConnectTimeout")),
+                "{plain:?}"
+            );
+            let a = strings(ssh_args(&quiet_target("h"), &SshOptions::default(), windows).unwrap());
+            let at = a
+                .iter()
+                .position(|w| w == "ConnectTimeout=4")
+                .unwrap_or_else(|| panic!("no ConnectTimeout=4 in {a:?}"));
+            assert_eq!(a[at - 1], "-o", "{a:?}");
+            assert_eq!(a[at - 2], "BatchMode=yes", "{a:?}");
+            let dd = a.iter().position(|w| w == "--").unwrap();
+            assert!(at < dd, "{a:?}");
+            assert_eq!(
+                a.iter().filter(|w| w.contains("ConnectTimeout")).count(),
+                1,
+                "{a:?}"
+            );
+            // The rest of the argv is the ordinary one with batch mode.
+            let mut without = a;
+            without.remove(at);
+            without.remove(at - 1);
+            let mut batch = target("h");
+            batch.askpass = None;
+            assert_eq!(
+                without,
+                strings(ssh_args(&batch, &SshOptions::default(), windows).unwrap())
+            );
+            let mut t = quiet_target("h");
+            t.connect_timeout = Some(0);
+            let a = strings(ssh_args(&t, &SshOptions::default(), windows).unwrap());
+            assert!(a.contains(&"ConnectTimeout=1".to_owned()), "{a:?}");
+            t.connect_timeout = Some(u16::MAX);
+            let a = strings(ssh_args(&t, &SshOptions::default(), windows).unwrap());
+            assert!(a.contains(&"ConnectTimeout=65535".to_owned()), "{a:?}");
+        }
+    }
+
+    /// Broken, this shows a target without askpass that could still make
+    /// `ssh` or a helper ask on Linux, macOS or Windows: batch mode off,
+    /// an askpass variable set, or the inherited `SSH_ASKPASS`,
+    /// `SSH_ASKPASS_REQUIRE`, `DISPLAY` or `WAYLAND_DISPLAY` left for a
+    /// quiet run; or an ordinary run that lost the caller's environment.
+    #[test]
+    fn a_target_without_askpass_never_asks_on_any_system() {
+        // `false` is the Linux and macOS branch, `true` the Windows one.
+        for windows in [false, true] {
+            let mut batch = target("h");
+            batch.askpass = None;
+            for t in [&batch, &quiet_target("h")] {
+                let a = strings(ssh_args(t, &SshOptions::default(), windows).unwrap());
+                assert!(a.contains(&"BatchMode=yes".to_owned()), "{a:?}");
+                assert!(!a.contains(&"BatchMode=no".to_owned()), "{a:?}");
+                assert!(ssh_env(t, windows).unwrap().is_empty());
+            }
+            let removed = ssh_env_removed(&quiet_target("h"), windows);
+            for k in [
+                "SSH_ASKPASS",
+                "SSH_ASKPASS_REQUIRE",
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+            ] {
+                assert!(removed.contains(&k), "{k} kept ({windows})");
+            }
+            // Batch mode without a timeout is an ordinary run: it keeps
+            // the caller's environment.
+            assert!(ssh_env_removed(&batch, windows).is_empty());
+            assert!(ssh_env_removed(&target("h"), windows).is_empty());
+        }
+        // Windows is always in batch mode, so a timeout alone makes a
+        // quiet run there even with an askpass handed in.
+        let mut t = target("h");
+        t.connect_timeout = Some(4);
+        assert_eq!(ssh_env_removed(&t, true), QUIET_ENV_REMOVED.as_slice());
+        let a = strings(ssh_args(&t, &SshOptions::default(), true).unwrap());
+        assert!(a.contains(&"BatchMode=yes".to_owned()), "{a:?}");
+        // On Unix the same target asks through its askpass: not quiet.
+        assert!(ssh_env_removed(&t, false).is_empty());
+        let a = strings(ssh_args(&t, &SshOptions::default(), false).unwrap());
+        assert!(a.contains(&"BatchMode=no".to_owned()), "{a:?}");
+    }
+
+    /// Broken, this shows the fake host's "needs a password" text or a
+    /// missing remote program read as some other verdict, so a quiet
+    /// search would call a host offline that only wants a sign-in, or
+    /// the other way round.
+    #[test]
+    fn needs_password_and_missing_program_verdicts() {
+        assert_eq!(
+            classify("Permission denied (publickey,password).\n", Some(255)),
+            SshFailure::PermissionDenied
+        );
+        assert_eq!(
+            classify("Permission denied (publickey,password).\r\n", None),
+            SshFailure::PermissionDenied
+        );
+        assert_eq!(classify("", Some(127)), SshFailure::CommandNotFound);
+        assert_eq!(
+            classify("zsh:1: command not found: app\n", Some(127)),
+            SshFailure::CommandNotFound
+        );
+        // The same text from a remote program with its own status is not
+        // a sign-in verdict.
+        assert!(matches!(
+            classify("Permission denied (publickey,password).\n", Some(1)),
+            SshFailure::Other { .. }
+        ));
     }
 
     fn strings(v: Vec<OsString>) -> Vec<String> {

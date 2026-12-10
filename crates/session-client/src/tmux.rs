@@ -801,6 +801,7 @@ mod tests {
             askpass: None,
             tool: "/bin/true".into(),
             extra: w,
+            connect_timeout: None,
         };
         assert_eq!(
             crabitty_session_transport::remote_words(&target).unwrap(),

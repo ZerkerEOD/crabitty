@@ -984,6 +984,7 @@ pub(crate) mod common {
                         askpass: None,
                         tool: PathBuf::new(),
                         extra: Vec::new(),
+                        connect_timeout: None,
                     };
                     crabitty_session_transport::connect_ssh(&t)
                 }

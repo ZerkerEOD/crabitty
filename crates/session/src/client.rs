@@ -615,6 +615,7 @@ fn attach_tmux(
         askpass: env,
         tool,
         extra: Vec::new(),
+        connect_timeout: None,
     };
     let read_only = cfg.session.host.get(alias).is_some_and(|h| h.read_only);
     let (cols, rows) = term::size().unwrap_or((80, 24));

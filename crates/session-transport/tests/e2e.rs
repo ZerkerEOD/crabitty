@@ -647,6 +647,7 @@ mod linux {
             askpass: None,
             tool: PathBuf::from("/nonexistent/askpass"),
             extra: Vec::new(),
+            connect_timeout: None,
         }
     }
 

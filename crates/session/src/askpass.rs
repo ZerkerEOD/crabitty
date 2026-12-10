@@ -164,6 +164,7 @@ impl SshDialer {
                 askpass: env,
                 tool,
                 extra: Vec::new(),
+                connect_timeout: None,
             },
             options,
             prompts,
