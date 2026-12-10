@@ -106,6 +106,10 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 60
         run: cargo build --workspace --all-features --bins 2>&1 | tee test-logs/00-build-workspace.log
+      # The window tests include the history search in a window of the
+      # real program (shells/windows/tests/history_e2e.rs), which lays the
+      # launcher, its helpers and the audit log's program built above out
+      # in a folder of its own.
       - name: the rest of the pty crate, the window and graphics tests (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 30
@@ -182,7 +186,17 @@ jobs:
           --skip raw_mode_keys_resize_and_restore_inside_a_pseudoconsole
           --skip the_guardian_restores_the_console_after_the_client_is_killed
           --skip the_real_run_key_takes_a_test_value_and_gives_it_back
+          --skip the_history_command_prints_this_computers_rows_and_says_by_its_status_what_it_found
           2>&1 | tee test-logs/10-workspace.log
+      # The history command through the launcher built above, against a
+      # log in private folders: each step prints OBSERVED.
+      - name: the history command (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-history --test windows_command
+          -- --nocapture
+          2>&1 | tee test-logs/10a-history-command.log
       - name: service plugin tests (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
