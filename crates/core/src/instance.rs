@@ -1996,7 +1996,15 @@ impl LogInner {
         self.attached = false;
         self.held = false;
         self.start_hold_until = None;
-        self.missed += self.queue.len() as u64;
+        // A queued gap stands for the records it counted, not for one.
+        self.missed += self
+            .queue
+            .iter()
+            .map(|e| match e {
+                CommandEvent::Finished(_) => 1,
+                CommandEvent::Gap { missed } => *missed,
+            })
+            .sum::<u64>();
         self.queue.clear();
         self.queue_bytes = 0;
         // The 1.0 gap covers them: capture events are only for listeners.
@@ -2418,6 +2426,18 @@ mod tests {
         assert_eq!(log.drain(), [CommandEvent::Finished(record(-2))]);
         log.detach();
         assert!(!log.is_attached());
+        // A gap still queued when the listener leaves stands for the
+        // records it counted, not for one (a plugin that starts, has not
+        // subscribed yet and subscribes a moment later is told of every
+        // record from before it ran).
+        let log = CommandLog::new();
+        log.push(record(1));
+        log.push(record(2));
+        log.attach();
+        log.push(record(3));
+        log.detach();
+        log.attach();
+        assert_eq!(log.drain(), [CommandEvent::Gap { missed: 3 }]);
     }
 
     /// Broken, this shows a log handed to a starting plugin host not kept
