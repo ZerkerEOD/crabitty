@@ -957,15 +957,20 @@ fn a_flood_of_entries_goes_to_slices() {
     let mut f = Feeder::new(small(64 * 1024, 4096));
     f.t.set_mark_key(Some(KEY.as_bytes()));
     let n = MAX_MARKS_PER_SECOND as usize + 5;
-    let mut s = signed("C");
+    // One chunk per entry, as a reader gets them: the whole flood in one
+    // chunk holds more marks than the engine records for one chunk
+    // (`MAX_CAPTURE_MARKS`), and an overflowed chunk is not followed at
+    // all, which is another rule than the one tested here.
+    f.feed(&signed("C"));
     for i in 0..n {
-        s.extend_from_slice(&osc("A"));
+        let mut s = osc("A");
         s.extend_from_slice(&osc("C"));
         s.extend_from_slice(format!("out {i}\r\n").as_bytes());
         s.extend_from_slice(&osc("D;0"));
+        f.feed(&s);
     }
-    s.extend_from_slice(&signed("D;0"));
-    f.feed(&s);
+    f.feed(&signed("D;0"));
+    assert_eq!(f.pc.overflows(), 0, "no chunk overflowed");
     let bound = f.bind_all();
     assert_eq!(bound.len(), n + 1);
     let followed = MAX_MARKS_PER_SECOND as usize;
