@@ -48,7 +48,13 @@ struct Fake {
     /// The texts the status item was set to.
     status: Vec<String>,
     next_chan: u64,
+    /// The host answers `capture.run-info` (plugin API 1.3) as run
+    /// [`SSH_RUN`]: commands come from its capture events.
+    run_info: bool,
 }
+
+/// The run of a host that answers `capture.run-info`.
+const SSH_RUN: &str = "00000000000000bb";
 
 impl Fake {
     fn msgs(&self, chan: u64) -> Vec<Msg> {
@@ -64,6 +70,23 @@ impl Host for Fake {
     fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
         let ok = || Ok::<(), WitError>(()).to_bytes();
         Ok(match name {
+            n if n == crabitty_plugin_rpc::capture::names::RUN_INFO && self.run_info => {
+                Ok::<_, WitError>(crabitty_plugin_rpc::capture::RunDetails {
+                    run: SSH_RUN.into(),
+                    host: if self.gui {
+                        crabitty_plugin_rpc::capture::HostKind::Gui
+                    } else {
+                        crabitty_plugin_rpc::capture::HostKind::Daemon
+                    },
+                    machine: "box1".into(),
+                    user: "me".into(),
+                    uid: Some(1000),
+                    pid: 5,
+                    exe: "/usr/bin/term".into(),
+                    dev_build: false,
+                })
+                .to_bytes()
+            }
             n if n.starts_with("ui.") && !self.gui => {
                 Err::<(), WitError>(WitError::Unsupported("no UI in the session daemon".into()))
                     .to_bytes()
@@ -881,4 +904,140 @@ fn the_window_counts_what_the_service_records_for_its_panes() {
     );
     assert!(n.is_empty(), "{n:?}");
     assert_eq!(a.count(), 0);
+}
+
+/// The facts of an ssh pane as the host sends them (API 1.6).
+fn ssh_via(pane: u64, marks: &str) -> crabitty_plugin_rpc::hosts::PaneVia {
+    crabitty_plugin_rpc::hosts::PaneVia {
+        run: SSH_RUN.into(),
+        pane,
+        alias: "db1".into(),
+        env: None,
+        target: Some("root@db1.example:2222".into()),
+        jump: Some("bastion".into()),
+        group: Some("clients".into()),
+        marks: marks.into(),
+        source: "io.zerkersec.ssh-manager".into(),
+    }
+}
+
+fn ssh_command(svc: &mut Service, host: &mut Fake, capture: u64, pane: u64, cmd: u64) {
+    use crabitty_plugin_rpc::capture::{CaptureEvent, CommandBegin, CommandEnd, EndState};
+    let batch = vec![
+        CaptureEvent::Begin(Box::new(CommandBegin {
+            capture,
+            run: SSH_RUN.into(),
+            pane,
+            tab: 1,
+            window: 1,
+            cmd,
+            command: Some("psql -c 'select 1'".into()),
+            cwd: Some("/var/lib".into()),
+            host: Some("db1".into()),
+            started: 1000,
+            cols: 80,
+            rows: 24,
+            ..CommandBegin::default()
+        })),
+        CaptureEvent::End(CommandEnd {
+            capture,
+            pane,
+            state: EndState::Finished,
+            exit: Some(0),
+            finished: 2000,
+            total_bytes: 0,
+            typed_by: vec!["local".into()],
+        }),
+    ];
+    returned(svc.handle(
+        host,
+        crabitty_plugin_rpc::capture::names::ON_CAPTURE_EVENTS,
+        &(batch,).to_bytes(),
+    ));
+    if let Some(rec) = svc.recorder_mut() {
+        rec.write_held();
+    }
+}
+
+// Broken, this would show the session daemon's instance (which logs the
+// panes of session windows) not taking the facts of an ssh pane, writing
+// its commands without the `remote` record right after their `begin`, a
+// change of the marks mode rewriting a record already written, or the
+// facts kept after the pane closed.
+#[test]
+fn the_daemon_instance_writes_what_the_terminal_knows_of_an_ssh_pane() {
+    let dir = common::temp_dir("ssh-daemon");
+    let mut host = Fake {
+        run_info: true,
+        ..Fake::default()
+    };
+    let mut svc = Service::new(&dir);
+    returned(svc.handle(&mut host, "guest.activate", &common::activation()));
+    let r = svc.handle(
+        &mut host,
+        crabitty_plugin_rpc::hosts::names::ON_PANE_VIA,
+        &(vec![ssh_via(31, "injected")],).to_bytes(),
+    );
+    assert!(returned(r).is_empty());
+    assert_eq!(svc.recorder().unwrap().via_count(), 1);
+    ssh_command(&mut svc, &mut host, 1, 31, 1);
+    returned(svc.handle(
+        &mut host,
+        crabitty_plugin_rpc::hosts::names::ON_PANE_VIA,
+        &(vec![ssh_via(31, "fallback-enter")],).to_bytes(),
+    ));
+    ssh_command(&mut svc, &mut host, 2, 31, 2);
+    // A pane of the same session without facts.
+    ssh_command(&mut svc, &mut host, 3, 32, 1);
+    events(&mut svc, &mut host, &[Event::PaneClosed(31)]);
+    assert_eq!(svc.recorder().unwrap().via_count(), 0);
+    svc.quit(&mut host);
+
+    let recs = common::chain_records(&dir.join("log2"));
+    let session = recs.iter().find(|r| r.kind == "session").unwrap();
+    assert_eq!(session.str("host_kind"), Some("daemon"));
+    let trail: Vec<(String, u64, u64)> = recs
+        .iter()
+        .filter(|r| matches!(r.kind.as_str(), "begin" | "remote" | "command"))
+        .map(|r| {
+            (
+                r.kind.clone(),
+                r.u64("pane").unwrap_or(0),
+                r.u64("cmd").unwrap_or(0),
+            )
+        })
+        .collect();
+    let t = |k: &str, p: u64, c: u64| (k.to_owned(), p, c);
+    assert_eq!(
+        trail,
+        [
+            t("begin", 31, 1),
+            t("remote", 31, 1),
+            t("command", 31, 1),
+            t("begin", 31, 2),
+            t("remote", 31, 2),
+            t("command", 31, 2),
+            t("begin", 32, 1),
+            t("command", 32, 1),
+        ]
+    );
+    let marks: Vec<String> = recs
+        .iter()
+        .filter(|r| r.kind == "remote")
+        .map(|r| {
+            let x = crabitty_plugin_audit_log::record::body2::Remote::decode(r).unwrap();
+            assert_eq!(x.via.alias, "db1");
+            assert_eq!(x.via.target.as_deref(), Some("root@db1.example:2222"));
+            assert_eq!(x.via.jump.as_deref(), Some("bastion"));
+            assert_eq!(x.run, SSH_RUN);
+            x.via.marks
+        })
+        .collect();
+    assert_eq!(marks, ["injected", "fallback-enter"]);
+    let report = verify::verify_folder(&dir, &|_| Options::default()).expect("the folder reads");
+    assert!(report.ok(), "{report}");
+    for c in &report.chains {
+        assert_eq!(c.report.findings_total, 0, "{}", c.report);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
