@@ -11,7 +11,10 @@
 //! the display pane's rows; while none is, the rows of the focused pane.
 //! Each is what the window shows at that moment. Without the variable no
 //! file is written and nothing is read (one check of a value read once
-//! per process).
+//! per process). A release build never writes it at all: the variable is
+//! honoured only where debug assertions are on (the builds the tests
+//! run), so that no installed program can be made to write its screen
+//! into a file through its environment.
 //!
 //! The file is rewritten after a frame whose facts changed, in place (a
 //! reader holding it open never stops a write); its last line is `end`,
@@ -27,8 +30,14 @@ pub(crate) fn variable() -> String {
     format!("{}_TEST_VIEW_REPORT", crabitty_brand::ENV_PREFIX)
 }
 
-/// The file the variable names, read once per process.
+/// The file the variable names, read once per process. Only in a build
+/// with debug assertions, which is what the tests build and run: a
+/// released program writes what it shows nowhere, whatever its
+/// environment says.
 fn target() -> Option<&'static PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     static TARGET: OnceLock<Option<PathBuf>> = OnceLock::new();
     TARGET
         .get_or_init(|| {
