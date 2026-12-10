@@ -695,7 +695,10 @@ pub fn scope_hit_ahead(tab: &Tab, scope: &Scope) -> Hit {
 fn line_hit(title: String, words: &Words, tab: &Tab, summary: Option<&str>) -> Hit {
     Hit {
         source: SCOPE.to_owned(),
-        block: None,
+        // The page opens at its first line, with that line selected (a
+        // page opened without a line shows its last one selected, which is
+        // right for a pane's commands and wrong for a list of switches).
+        block: Some(line::LOCAL.to_owned()),
         title,
         detail: Some(match summary {
             Some(s) => format!("{SCOPE_DETAIL} {s}"),

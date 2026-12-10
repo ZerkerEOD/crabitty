@@ -1481,7 +1481,9 @@ fn the_first_hit_says_what_is_searched_for_each_switch_and_choice() {
         Some("2 computers searched, 1 offline."),
     );
     assert_eq!(h.source, history::SCOPE);
-    assert_eq!(h.block, None);
+    // It names the first line of its page: the page opens there, with the
+    // switches selected, not at its last computer.
+    assert_eq!(h.block.as_deref(), Some(history::line::LOCAL));
     assert_eq!(
         h.detail.as_deref(),
         Some("Press Enter to change what is searched. 2 computers searched, 1 offline.")
@@ -2458,7 +2460,7 @@ fn the_empty_query_starts_with_what_a_search_will_read_and_contacts_nothing() {
     let all = search_all(&mut svc, &mut h, "");
     let first = &all.hits[0];
     assert_eq!(first.source, history::SCOPE);
-    assert_eq!(first.block, None);
+    assert_eq!(first.block.as_deref(), Some(history::line::LOCAL));
     assert_eq!(first.title, "A search reads this computer.");
     assert_eq!(first.detail.as_deref(), Some(history::SCOPE_DETAIL));
     assert_eq!(all.hits[1].source, pane(1));
@@ -2582,8 +2584,19 @@ fn a_search_selects_its_first_result_with_the_line_about_it_one_up() {
     );
     // Up from it is the line; Enter there opens the page of what is
     // searched.
-    assert_eq!(all.hits[0].block, None);
+    assert_eq!(all.hits[0].block.as_deref(), Some(history::line::LOCAL));
     assert_eq!(scope_lines(&mut svc, &mut h)[0], "Search this computer: On");
+    // Opened at the line it names, the page starts at its first line.
+    let around = timeline(
+        &mut svc,
+        &mut h,
+        history::SCOPE,
+        Some(history::line::LOCAL),
+        Direction::Around,
+    )
+    .unwrap();
+    assert_eq!(around.blocks[0].id, history::line::LOCAL);
+    assert!(!around.older, "nothing is above the first line");
     // Another view, or a query whose first page was not the last one
     // answered: no selection of its own.
     assert_eq!(selected_at_first(&mut svc, &mut h, "other", "make"), None);
