@@ -371,6 +371,10 @@ impl Actor {
         let w = wire_pane(pane);
         let launch = self.pane_launch(w);
         let size = self.pane_handle(w).map_or((80, 24), |h| h.size());
+        // Ending the pane forgets its connection: kept first, plain, so the
+        // pane starts the same connection again (Enter on the banner of a
+        // host that refused the command marks).
+        self.keep_remote_for_respawn(w);
         self.end_pane(w);
         let _ = self.spawn(sid, pane, &launch, None, size, true);
         // Clients streaming the old instance get the new one.

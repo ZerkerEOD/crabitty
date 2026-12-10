@@ -1152,8 +1152,9 @@ fn only_a_connection_with_the_bit_gets_an_ssh_pane() {
 
 /// Broken, this shows a host that refused the command marks closing its
 /// pane (the person would never see why, nor be offered a plain
-/// connection), a respawn sending the marks again, or a plain end of a
-/// connection taken for such a refusal.
+/// connection), a respawn that does not start the connection again or
+/// sends the marks again, or a plain end of a connection (status 0, or
+/// ssh's own 255) taken for such a refusal.
 #[test]
 fn a_refused_connection_holds_and_respawns_without_marks() {
     use crabitty_session_proto::intent::{Intent, IntentOutcome};
@@ -1210,6 +1211,26 @@ fn a_refused_connection_holds_and_respawns_without_marks() {
     td.scripts().exit(q, 0);
     let seen = c.drain(Duration::from_millis(400));
     let refused = crabitty_core::instance::marks_refused_banner();
+    assert!(
+        !seen.iter().any(|e| matches!(
+            e,
+            crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(
+                ControlMsg::PaneMeta { meta, .. }
+            )) if meta.hold_text.as_deref() == Some(refused.as_str())
+        )),
+        "{seen:?}"
+    );
+
+    // Neither is ssh failing by itself (255 at once: the host down, a
+    // refused key): nothing is known about the marks.
+    assert!(matches!(
+        open_ssh(&c, 3, connection(SshMarks::Posix)),
+        IntentOutcome::Applied { .. }
+    ));
+    let s = *td.scripts().started().last().unwrap();
+    td.scripts()
+        .exit(s, crabitty_core::instance::SSH_OWN_FAILURE);
+    let seen = c.drain(Duration::from_millis(400));
     assert!(
         !seen.iter().any(|e| matches!(
             e,
