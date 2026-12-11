@@ -778,7 +778,7 @@ fn nothing_is_resealed_again_when_nothing_failed() {
             &k2,
         )
         .unwrap();
-    let entries = vec![paired_entry(&first, 1), paired_entry(&later, 2)];
+    let entries = [paired_entry(&first, 1), paired_entry(&later, 2)];
     host.svc
         .set_device_lookup(Arc::new(move |id: &crabitty_crypto::KeyId| {
             entries.iter().find(|e| e.key_id() == *id).cloned()
