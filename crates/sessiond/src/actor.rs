@@ -5355,6 +5355,14 @@ pub fn daemon_ports(
             r.reseal_on_epoch(e);
         }));
     }
+    // A failed re-seal is tried again after the relay's next successful
+    // heartbeat, with the device's entry as the registry gives it then.
+    if let Some(r) = relay.as_ref() {
+        let d = Arc::downgrade(&devices);
+        r.set_device_lookup(Arc::new(move |id: &crabitty_crypto::KeyId| {
+            d.upgrade()?.registry().lookup(id).cloned()
+        }));
+    }
     // `device.revoked` (15): a revocation or an expiry.
     if let Some(bus) = events.clone() {
         devices.on_revoked(Arc::new(
