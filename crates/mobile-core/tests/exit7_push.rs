@@ -191,8 +191,18 @@ fn phone_with_push(s: &Stack, name: &str, lag: Option<&AtomicU64>) -> (Phone, St
         l.store(31 * DAY_MS, Ordering::SeqCst);
     }
     let phone = Phone::new(name);
+    // Which step opened a connection that moved the epoch (a run shows it
+    // when a later step finds the epoch moved further than expected).
+    let step = |what: &str| {
+        eprintln!(
+            "exit7_push: {name}: after {what}: daemon epoch {}",
+            daemon_epoch(s.td(), &phone)
+        );
+    };
     let host = phone.pair(&inv.uri).id;
+    step("pairing");
     wait(phone.core.set_relay_url(Some(s.relay_with_credential()))).expect("relay URL set");
+    step("the relay URL");
     // The relay's unsigned routes of 18.5, through the phone's exchange.
     let info = wait(phone.core.relay_push_info()).expect("the relay answers the phone");
     assert!(
@@ -206,12 +216,14 @@ fn phone_with_push(s: &Stack, name: &str, lag: Option<&AtomicU64>) -> (Phone, St
     let mut settings = phone.core.settings();
     settings.push_enabled = true;
     phone.core.update_settings(settings).expect("settings");
+    step("notifications on");
     let token = format!("fake:{}", phone.device_key_id());
     wait(phone.core.push_register(PushRegistration {
         provider: PushProvider::Fake,
         token: token.clone(),
     }))
     .expect("push registration");
+    step("the push registration");
     let end = Instant::now() + 2 * SLOW;
     while phone.core.host(host.clone()).map(|h| h.push) != Some(PushState::On) {
         assert!(
@@ -232,6 +244,7 @@ fn phone_with_push(s: &Stack, name: &str, lag: Option<&AtomicU64>) -> (Phone, St
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    step("push on");
     (phone, host, token)
 }
 
@@ -399,8 +412,7 @@ fn epoch_report(td: &TestDaemon, phone: &Phone) -> String {
         "daemon: {daemon}\nphone key names: {names:?}\nphone events: {:?}\n\
          daemons.json: {}\npush.json: {}",
         phone.events.0.snapshot(),
-        std::fs::read_to_string(phone.state_dir().join("device/daemons.json"))
-            .unwrap_or_default(),
+        std::fs::read_to_string(phone.state_dir().join("device/daemons.json")).unwrap_or_default(),
         std::fs::read_to_string(phone.state_dir().join("mobile/push.json")).unwrap_or_default(),
     )
 }
