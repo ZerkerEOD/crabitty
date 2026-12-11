@@ -566,23 +566,36 @@ fn an_epoch_rollover_reseals_the_watch_and_the_next_notice_opens() {
             .attach(&host, AttachTarget::Existing { id: id.clone() }, false)
             .expect("attached");
         until("live", T, || matches!(t.state(), ConnState::Live { .. }));
-        until("the daemon's next epoch", T, || {
+        until_epochs("the daemon's next epoch", T, s.td(), &phone, || {
             daemon_epoch(s.td(), &phone) > before
         });
         let e = daemon_epoch(s.td(), &phone);
-        until("the phone derived the same epoch", T, || {
-            phone_has_epoch(&phone, &host, e)
-        });
+        // The daemon records the acknowledgement too before the next
+        // attachment: an epoch still unacknowledged there would be
+        // repeated, not rolled over.
+        until_epochs(
+            "the phone derived the same epoch and the daemon has its acknowledgement",
+            T,
+            s.td(),
+            &phone,
+            || {
+                phone_has_epoch(&phone, &host, e)
+                    && daemon_entry(s.td(), &phone)
+                        .is_some_and(|d| d.notify_epoch == e && !d.epoch_unacked)
+            },
+        );
         t.detach();
     }
     let now = daemon_epoch(s.td(), &phone);
     assert!(
         now >= watch_epoch + 2,
-        "two rollovers after the watch: {watch_epoch} -> {now}"
+        "two rollovers after the watch: {watch_epoch} -> {now}\n{}",
+        epoch_report(s.td(), &phone)
     );
     assert!(
         !phone_has_epoch(&phone, &host, watch_epoch),
-        "the phone no longer holds the watch's first epoch ({watch_epoch})"
+        "the phone no longer holds the watch's first epoch ({watch_epoch})\n{}",
+        epoch_report(s.td(), &phone)
     );
 
     drop(s.td.take());
