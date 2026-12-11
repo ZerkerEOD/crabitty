@@ -967,8 +967,9 @@ impl RelayService {
         *lock(&self.core.devices) = Some(f);
     }
 
-    /// Whether a re-seal for `id` is still to be tried again (tests).
-    #[cfg(test)]
+    /// Whether a re-seal for `id` is still to be tried again (tests; the
+    /// relay tests are Unix only).
+    #[cfg(all(test, unix))]
     pub(crate) fn reseal_pending(&self, id: &crabitty_crypto::KeyId) -> bool {
         lock(&self.core.reseal_due).contains(id)
     }
