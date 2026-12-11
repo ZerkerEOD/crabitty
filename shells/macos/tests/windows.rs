@@ -364,8 +364,8 @@ mod mac {
                     .map_or_else(String::new, |p| p.display().to_string())
             ),
         );
-        // The app answers a second launch within a tenth of a second, or
-        // says that the window was not confirmed and may still open. This
+        // The app answers a second launch within a second, or says that
+        // the window was not confirmed and may still open. This
         // step is about the join, so the launch waits until the main thread
         // answers at once: not in the middle of the first window's start.
         let mut quick = 0;

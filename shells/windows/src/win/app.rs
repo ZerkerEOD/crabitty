@@ -1048,7 +1048,7 @@ impl App {
                     // The core's checks: an unknown profile or an
                     // unusable directory fails here, and nothing is
                     // opened or spawned, so the reply never waits for a
-                    // pane spawn (REPLY_TIMEOUT is 100 ms).
+                    // pane spawn (REPLY_TIMEOUT is a second).
                     match self.instance.check_open(&open, &config) {
                         Err(m) => inc.reply(Response::Failed(m)),
                         Ok(target) => {

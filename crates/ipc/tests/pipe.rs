@@ -38,6 +38,12 @@ fn request() -> Request {
 type Shared = Arc<Mutex<Option<crabitty_ipc::Server>>>;
 
 fn serve(listener: Listener) -> (Shared, std::thread::JoinHandle<()>) {
+    serve_slow(listener, Duration::ZERO)
+}
+
+/// As [`serve`], with a UI thread that is busy for `busy` before it
+/// answers a request.
+fn serve_slow(listener: Listener, busy: Duration) -> (Shared, std::thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel::<()>();
     let tx = Mutex::new(tx);
     let server = Arc::new(Mutex::new(Some(
@@ -54,6 +60,7 @@ fn serve(listener: Listener) -> (Shared, std::thread::JoinHandle<()>) {
             let Some(s) = guard.as_ref() else { break };
             while let Some(i) = s.try_next() {
                 assert!(matches!(i.request, InstanceRequest::Open(_)));
+                std::thread::sleep(busy);
                 i.reply(Response::Done);
             }
         }
@@ -92,6 +99,26 @@ fn round_trip_second_bind_and_shutdown() {
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     }
+}
+
+/// Broken, this shows a second launch told "not confirmed in time" (and
+/// ending with a failure) because the app was busy for a third of a second
+/// when the request came.
+#[test]
+fn a_ui_that_is_busy_for_a_moment_still_confirms() {
+    let name = pipe_name("busy");
+    let listener = Listener::bind_at(&name).expect("bind");
+    let (server, ui) = serve_slow(listener, Duration::from_millis(300));
+    let t = Instant::now();
+    assert_eq!(connect_at(&name, &request(), APP).unwrap(), Response::Done);
+    assert!(
+        t.elapsed() >= Duration::from_millis(300),
+        "{:?}",
+        t.elapsed()
+    );
+    let taken = server.lock().unwrap().take();
+    taken.unwrap().shutdown();
+    let _ = ui.join();
 }
 
 #[test]

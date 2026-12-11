@@ -603,7 +603,7 @@ mod tests {
         ServeOptions {
             sessions: true,
             windows: true,
-            promote_reply: Some(Duration::from_millis(600)),
+            promote_reply: Some(REPLY_TIMEOUT + Duration::from_millis(600)),
             ..ServeOptions::default()
         }
     }
@@ -710,7 +710,8 @@ mod tests {
                             "late" => {
                                 let r = i.replier();
                                 std::thread::spawn(move || {
-                                    std::thread::sleep(Duration::from_millis(300));
+                                    // Later than a plain request is waited for.
+                                    std::thread::sleep(REPLY_TIMEOUT + Duration::from_millis(200));
                                     r.reply(Response::Promoted(session));
                                 });
                             }

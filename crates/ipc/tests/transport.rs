@@ -95,6 +95,12 @@ struct TestServer {
 
 impl TestServer {
     fn start(listener: Listener, answer: Option<Response>) -> Self {
+        Self::start_slow(listener, answer, Duration::ZERO)
+    }
+
+    /// As [`TestServer::start`], with a UI thread that is busy for `busy`
+    /// before it answers a request.
+    fn start_slow(listener: Listener, answer: Option<Response>, busy: Duration) -> Self {
         let (wake_tx, wake_rx) = mpsc::channel::<()>();
         let wake_tx = Mutex::new(wake_tx);
         let server = listener
@@ -116,6 +122,7 @@ impl TestServer {
                         .lock()
                         .unwrap()
                         .push((incoming.request.clone(), incoming.peer_pid));
+                    std::thread::sleep(busy);
                     match &answer {
                         Some(r) => incoming.reply(r.clone()),
                         // Never answer (but keep the request alive).
@@ -419,12 +426,35 @@ fn a_ui_that_does_not_answer_gets_failed_after_the_reply_timeout() {
     let t = Instant::now();
     let r = connect_at(&rt.endpoint, &open_request(), APP).unwrap();
     assert!(matches!(r, Response::Failed(_)), "{r:?}");
+    let took = t.elapsed();
     assert!(
-        t.elapsed() < Duration::from_millis(400),
+        took >= crabitty_ipc::REPLY_TIMEOUT
+            && took < crabitty_ipc::REPLY_TIMEOUT + Duration::from_millis(400),
+        "{took:?}"
+    );
+    assert_eq!(server.requests().len(), 1, "still queued for the UI");
+}
+
+/// Broken, this shows a second launch told "not confirmed in time" (and
+/// ending with a failure) because the app was busy for a third of a second
+/// when the request came: its first window still starting, or a slow
+/// machine.
+#[test]
+fn a_ui_that_is_busy_for_a_moment_still_confirms() {
+    let rt = Runtime::new("busyui");
+    let _server = TestServer::start_slow(
+        Listener::bind_at(&rt.endpoint).unwrap(),
+        Some(Response::Done),
+        Duration::from_millis(300),
+    );
+    let t = Instant::now();
+    let r = connect_at(&rt.endpoint, &open_request(), APP).unwrap();
+    assert_eq!(r, Response::Done);
+    assert!(
+        t.elapsed() >= Duration::from_millis(300),
         "{:?}",
         t.elapsed()
     );
-    assert_eq!(server.requests().len(), 1, "still queued for the UI");
 }
 
 #[test]

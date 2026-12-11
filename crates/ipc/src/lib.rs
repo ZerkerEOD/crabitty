@@ -197,12 +197,16 @@ pub const MAX_APP_VERSION_BYTES: usize = 64;
 pub const HELLO_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The server answers every request within this time (spec 10.4) or sends
-/// [`Response::Failed`]; opening the window continues asynchronously.
-pub const REPLY_TIMEOUT: Duration = Duration::from_millis(100);
+/// [`Response::Failed`]; opening the window continues asynchronously. A
+/// second: an app that is busy for a moment (its first window still
+/// starting, a slow machine) still confirms, and a second launch is not
+/// told of a failure that is none; an app that is stuck is noticed a second
+/// later than it could be.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the client waits for the [`Response`] after sending its
 /// request (the server's [`REPLY_TIMEOUT`] plus scheduling slack).
-pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// How long the server waits for the UI thread's answer to a
 /// [`Request::Promote`]: the answer comes when the hand-over's outcome is
