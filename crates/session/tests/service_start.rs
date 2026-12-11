@@ -75,6 +75,44 @@ fn a_detached_service_shows_a_bind_error_and_quiets_its_streams_only_after_its_b
     let _ = first.wait();
 }
 
+/// `kill-server` returns when the service's process has ended, not when
+/// the service has answered: the process is a child of this test, so its
+/// end shows without waiting (`try_wait`), right after the command.
+///
+/// Broken, this shows the command returning while the service still ends
+/// its sessions and holds its socket: a script that stops the service and
+/// starts it again then meets "already running", and an installer finds
+/// its programs in use.
+#[test]
+fn kill_server_returns_when_the_services_process_has_ended() {
+    needs_tools!();
+    let root = Root::new("");
+    for round in 0..2 {
+        let mut service = root
+            .command(&["daemon", "--foreground"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the service");
+        root.wait_until("the service answers", || root.ctl(&["ls"]).code == 0);
+        assert!(
+            service.try_wait().expect("wait").is_none(),
+            "round {round}: the service runs (a start right after a stop found nothing in its way)"
+        );
+        // Sessions to end on the way out.
+        for name in ["one", "two"] {
+            let made = root.ctl(&["new", "-d", "-s", name]);
+            assert_eq!(made.code, 0, "{made}");
+        }
+        let stop = root.ctl(&["kill-server", "-y"]);
+        assert_eq!(stop.code, 0, "{stop}");
+        assert!(
+            service.try_wait().expect("wait").is_some(),
+            "round {round}: kill-server returned while the service's process still ran"
+        );
+    }
+}
+
 #[test]
 fn the_service_removes_the_toolkit_variables_a_window_sets_for_itself() {
     needs_tools!();

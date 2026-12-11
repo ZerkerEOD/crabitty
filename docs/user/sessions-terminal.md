@@ -112,6 +112,11 @@ each session with what runs in it and whether a client is attached, and asks onc
 sessions? [y/N]"). `-y` skips the question; without a terminal it refuses unless you pass `-y`.
 `-H HOST` ends the sessions of a host's daemon.
 
+On this computer `kill-server` returns when the daemon's process has ended, so a start right
+after it never meets the old daemon. If the process is still there after 30 seconds, the command
+fails and says so. With `-H HOST` it returns when the daemon has answered; the daemon ends a
+moment later.
+
 When the command runs inside one of the sessions, that session ends last, since its end takes the
 command's own terminal away. A session that ended by itself while the command went through the
 list is reported as such. An adopted tmux session is let go: tmux keeps it, and only Crabitty's

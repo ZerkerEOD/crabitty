@@ -59,6 +59,13 @@ pub mod winprocess {
         Foreground, command_line, current_folder, foreground, image_name, machine_name,
     };
 }
+// Waiting for another process to end (a command that stops the session
+// daemon returns when the daemon's process has ended): a pidfd on Linux,
+// a kqueue on macOS, a process handle on Windows.
+#[cfg(unix)]
+pub use sys::handover::ProcessEnd;
+#[cfg(windows)]
+pub use sys::winproc::ProcessEnd;
 // Who is at the other end of a Unix socket (peer credentials): the one
 // function every endpoint of the workspace asks.
 #[cfg(unix)]

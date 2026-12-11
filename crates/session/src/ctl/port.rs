@@ -59,6 +59,22 @@ pub(crate) trait Port {
     fn features(&self) -> u64 {
         features::OFFERED
     }
+    /// Starts watching the process of the daemon at the other end, so that
+    /// [`Port::daemon_ended`] can wait for its end. Only a port to this
+    /// computer's own daemon can: the default (a port over SSH, a
+    /// scripted port) watches nothing.
+    fn watch_daemon(&mut self) {}
+    /// Waits until the process [`Port::watch_daemon`] watches has ended, at
+    /// most `limit`: whether it has. `None` when nothing is watched: this
+    /// port cannot tell.
+    fn daemon_ended(&mut self, limit: std::time::Duration) -> Option<bool> {
+        let _ = limit;
+        None
+    }
+    /// The id of the process [`Port::watch_daemon`] watches, for a message.
+    fn daemon_pid(&self) -> Option<u32> {
+        None
+    }
     /// Sends a message without waiting for an answer (`ScreenWatch`,
     /// `ScreenAck`). The default (a scripted port) sends nothing.
     fn send(&mut self, c: ControlMsg) -> Result<(), ClientError> {
@@ -301,10 +317,18 @@ impl Connector for Live {
             }
         }
         .map_err(ClientError::Transport)?;
-        Ok(Box::new(LivePort(Connection::open(
-            transport,
-            self.hello(),
-        )?)))
+        // This computer's own daemon is the process at the other end of
+        // the local endpoint; over SSH that process is the bridge.
+        let daemon = if host.is_none() {
+            transport.peer().pid
+        } else {
+            None
+        };
+        Ok(Box::new(LivePort {
+            conn: Connection::open(transport, self.hello())?,
+            daemon,
+            watch: None,
+        }))
     }
 
     fn local_endpoint(&self) -> Option<PathBuf> {
@@ -434,15 +458,22 @@ fn local_endpoint() -> Result<Endpoint, TransportError> {
 }
 
 /// A live connection.
-struct LivePort(Connection);
+struct LivePort {
+    conn: Connection,
+    /// The process of this computer's own daemon at the other end, as the
+    /// local endpoint named it.
+    daemon: Option<u32>,
+    /// The watch on that process ([`Port::watch_daemon`]).
+    watch: Option<crabitty_pty::ProcessEnd>,
+}
 
 impl Port for LivePort {
     fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError> {
-        self.0.list(dormant)
+        self.conn.list(dormant)
     }
 
     fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError> {
-        self.0.control(c)
+        self.conn.control(c)
     }
 
     fn control_within(
@@ -450,34 +481,50 @@ impl Port for LivePort {
         c: ControlMsg,
         wait: std::time::Duration,
     ) -> Result<ControlMsg, ClientError> {
-        self.0.control_within(c, wait)
+        self.conn.control_within(c, wait)
     }
 
     fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
-        self.0.subscribe_events(filter)
+        self.conn.subscribe_events(filter)
     }
 
     fn daemon_epoch(&self) -> u64 {
-        self.0.server().daemon_epoch
+        self.conn.server().daemon_epoch
     }
 
     fn features(&self) -> u64 {
-        self.0.server().features
+        self.conn.server().features
+    }
+
+    fn watch_daemon(&mut self) {
+        // A watch that cannot be opened leaves nothing to wait for: the
+        // command then returns as it did before there was one.
+        self.watch = self
+            .daemon
+            .and_then(|pid| crabitty_pty::ProcessEnd::watch(pid).ok());
+    }
+
+    fn daemon_ended(&mut self, limit: std::time::Duration) -> Option<bool> {
+        self.watch.as_ref().map(|w| w.wait(limit))
+    }
+
+    fn daemon_pid(&self) -> Option<u32> {
+        self.watch.as_ref().and(self.daemon)
     }
 
     fn send(&mut self, c: ControlMsg) -> Result<(), ClientError> {
-        self.0.send_call(c)
+        self.conn.send_call(c)
     }
 
     fn next(&mut self, deadline: std::time::Instant) -> Result<Option<ControlMsg>, ClientError> {
-        self.0.next_control(deadline)
+        self.conn.next_control(deadline)
     }
 
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {
         // Waits as long as it takes (keepalives answer the daemon's pings
         // inside `Connection`); `None` only when the daemon closed.
         loop {
-            match self.0.next_event(std::time::Duration::from_secs(3600)) {
+            match self.conn.next_event(std::time::Duration::from_secs(3600)) {
                 Ok(Some(json)) => return Ok(Some(json)),
                 Ok(None) => {}
                 Err(ClientError::Transport(_)) => return Ok(None),

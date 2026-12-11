@@ -55,6 +55,12 @@ struct Script {
     /// running), and how often it was asked.
     started: Option<Started>,
     starts: usize,
+    /// Whether the daemon's process ends within the wait once it is
+    /// watched (`None`: the port cannot tell), how many requests had been
+    /// sent each time the watch began, and the waits asked for.
+    ended: Option<bool>,
+    watched: Vec<usize>,
+    waits: Vec<std::time::Duration>,
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +84,20 @@ impl Fake {
 
     fn fail_control(&self, e: impl Fn() -> ClientError + Send + 'static) {
         self.0.lock().unwrap().control_error = Some(Box::new(e));
+    }
+
+    /// The daemon's process can be watched, and ends within the wait or
+    /// does not.
+    fn ends(&self, within_the_wait: bool) -> &Self {
+        self.0.lock().unwrap().ended = Some(within_the_wait);
+        self
+    }
+
+    /// How many requests had been sent each time the daemon's process
+    /// began to be watched, and the waits for its end.
+    fn watched(&self) -> (Vec<usize>, Vec<std::time::Duration>) {
+        let s = self.0.lock().unwrap();
+        (s.watched.clone(), s.waits.clone())
     }
 
     fn sent(&self) -> Vec<ControlMsg> {
@@ -186,6 +206,28 @@ impl Port for FakePort {
 
     fn daemon_epoch(&self) -> u64 {
         99
+    }
+
+    fn watch_daemon(&mut self) {
+        let mut s = self.0.lock().unwrap();
+        if s.ended.is_some() {
+            let sent = s.sent.len();
+            s.watched.push(sent);
+        }
+    }
+
+    fn daemon_ended(&mut self, limit: std::time::Duration) -> Option<bool> {
+        let mut s = self.0.lock().unwrap();
+        if s.watched.is_empty() {
+            return None;
+        }
+        s.waits.push(limit);
+        s.ended
+    }
+
+    fn daemon_pid(&self) -> Option<u32> {
+        let s = self.0.lock().unwrap();
+        (!s.watched.is_empty()).then_some(4242)
     }
 }
 
@@ -1032,6 +1074,70 @@ fn kill_server_and_sessiond_stop_confirm_then_send() {
     let f = Fake::with(sessions());
     assert_eq!(run(&["kill-server", "-y", "-H", "h"], &f).code, 0);
     assert_eq!(f.connects()[0].0.as_deref(), Some("h"));
+}
+
+/// On this computer `kill-server` and `sessiond --stop` are done when the
+/// service's process has ended, which is after its answer: it is watched
+/// from before the request and waited for. A process still there after
+/// the wait is a failure that says so. Over SSH nothing can be watched,
+/// and the command returns with the answer as before.
+///
+/// Broken, this shows a script that stops the service and starts it
+/// again meeting the old one still running ("already running"), or an
+/// installer that finds its programs in use right after the stop.
+#[test]
+fn kill_server_waits_until_the_local_service_has_ended() {
+    for args in [&["kill-server", "-y"][..], &["sessiond", "--stop", "-y"]] {
+        // It ended within the wait.
+        let f = Fake::with(sessions());
+        f.ends(true);
+        let r = run(args, &f);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.err);
+        assert!(r.err.is_empty(), "{}", r.err);
+        let (watched, waits) = f.watched();
+        assert_eq!(watched, [0], "watched before the request is sent");
+        assert_eq!(waits, [std::time::Duration::from_secs(30)]);
+        assert_eq!(f.sent(), [ControlMsg::KillServer { confirm: true }]);
+        // It closed the connection before its answer was read: waited for
+        // all the same.
+        let f = Fake::with(sessions());
+        f.ends(true);
+        f.fail_control(|| {
+            ClientError::Transport(crabitty_session_transport::TransportError::Io(
+                std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "closed"),
+            ))
+        });
+        assert_eq!(run(args, &f).code, 0, "{args:?}");
+        assert_eq!(f.watched().1.len(), 1);
+        // Still running after the wait.
+        let f = Fake::with(sessions());
+        f.ends(false);
+        let r = run(args, &f);
+        assert_eq!(r.code, exit_code::FAILURE, "{args:?}");
+        assert!(
+            r.err.contains(
+                "the session daemon was told to stop, but it is still running after 30 seconds \
+                 (process 4242)"
+            ),
+            "{}",
+            r.err
+        );
+        // A refused request is not waited for.
+        let f = Fake::with(sessions());
+        f.ends(false);
+        f.fail_control(|| ClientError::Timeout);
+        assert_ne!(run(args, &f).code, 0);
+        assert!(f.watched().1.is_empty(), "no wait after a failed request");
+    }
+    // Over SSH: nothing is watched, and the answer ends the command.
+    let f = Fake::with(sessions());
+    f.ends(false);
+    assert_eq!(run(&["kill-server", "-y", "-H", "h"], &f).code, 0);
+    assert_eq!(f.watched(), (Vec::new(), Vec::new()));
+    // A port that cannot watch (no process id): as before.
+    let f = Fake::with(sessions());
+    assert_eq!(run(&["kill-server", "-y"], &f).code, 0);
+    assert_eq!(f.watched(), (Vec::new(), Vec::new()));
 }
 
 /// The service stops as soon as it has answered: when it closed the

@@ -198,7 +198,8 @@ error such as another daemon already running is shown) and nothing after that.
 ```sh
 crabitty sessiond --start      # start it if it is not running, and say how
 crabitty sessiond --status     # running at <socket>: N sessions (D dormant), C clients
-crabitty sessiond --stop       # same as kill-server on this host (asks; -y skips the question)
+crabitty sessiond --stop       # same as kill-server on this host (asks; -y skips the question);
+                               # returns when the daemon's process has ended
 crabitty sessiond --verify-log # check the access log, with or without the daemon (see Security notes)
 crabitty sessiond --upgrade    # hand the sessions to a newly installed daemon (see Upgrades)
 ```

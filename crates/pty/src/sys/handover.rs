@@ -552,6 +552,71 @@ pub fn watch_process(pid: u32, started_us: Option<u64>) -> io::Result<ProcWatch>
     }
 }
 
+/// A watch on another process, to wait for its end. Opened while the
+/// process runs, it names that process and no later one with the same
+/// id: on Linux a pidfd, on macOS a kqueue with the exit registered.
+///
+/// A process that ended and was not reaped yet has ended: the watch says
+/// so at once, and none is opened on it.
+#[derive(Debug)]
+pub struct ProcessEnd(ProcWatch);
+
+impl ProcessEnd {
+    /// A watch on process `pid`.
+    ///
+    /// # Errors
+    /// `NotFound`: no such process runs (it has ended). `Unsupported`: a
+    /// system without such a watch. Anything else as the system gave it.
+    pub fn watch(pid: u32) -> io::Result<Self> {
+        let gone = || io::Error::new(io::ErrorKind::NotFound, "the process has ended");
+        #[cfg(target_os = "linux")]
+        {
+            match watch_process(pid, None) {
+                Ok(w) => Ok(Self(w)),
+                Err(e) if e.raw_os_error() == Some(Errno::SRCH.raw_os_error()) => Err(gone()),
+                Err(e) => Err(e),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // The watch first, then the look: a process that ends between
+            // the two is seen by the watch.
+            let watch = kq::register(pid)?;
+            match super::facts::bsd_info(pid)? {
+                Some(i) if i.status != crate::process::SZOMB => Ok(Self(watch)),
+                _ => Err(gone()),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (pid, gone);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "no process watch on this system",
+            ))
+        }
+    }
+
+    /// Waits until the process has ended, at most `limit`; whether it has.
+    #[must_use]
+    pub fn wait(&self, limit: Duration) -> bool {
+        let end = std::time::Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let wait = rustix::event::Timespec {
+                tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: i64::from(left.subsec_nanos()),
+            };
+            let mut p = [PollFd::new(&self.0, PollFlags::IN)];
+            match rustix::event::poll(&mut p, Some(&wait)) {
+                Ok(n) => return n > 0,
+                Err(Errno::INTR) if !left.is_zero() => {}
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
 /// The executable this process runs, as the system names it: Linux
 /// `/proc/self/exe`, macOS `proc_pidpath` of this process; elsewhere
 /// unknown.
@@ -1522,6 +1587,43 @@ pub fn claim_channel() -> io::Result<UnixStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Broken, this shows a command that stops the session daemon
+    /// returning while the daemon still runs, or waiting its whole limit
+    /// for a daemon that ended at once, or taking a process that is gone
+    /// for one that runs.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_process_end_watch_waits_for_that_process() {
+        // This process runs.
+        let me = ProcessEnd::watch(std::process::id()).expect("a watch on this process");
+        assert!(!me.wait(Duration::from_millis(50)));
+        assert!(!me.wait(Duration::ZERO));
+        // A child that ends while it is watched.
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 0.4"])
+            .spawn()
+            .expect("sh starts");
+        let watch = ProcessEnd::watch(child.id()).expect("a watch on the child");
+        assert!(!watch.wait(Duration::from_millis(20)), "it still sleeps");
+        let started = std::time::Instant::now();
+        assert!(watch.wait(Duration::from_secs(20)), "it ended");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the wait ends with the process, not with its limit"
+        );
+        // Ended and not reaped yet: it has ended.
+        match ProcessEnd::watch(child.id()) {
+            Ok(again) => assert!(again.wait(Duration::ZERO)),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}"),
+        }
+        let _ = child.wait();
+        // Reaped: no such process.
+        let gone = ProcessEnd::watch(child.id())
+            .map(|_| ())
+            .map_err(|e| e.kind());
+        assert_eq!(gone, Err(io::ErrorKind::NotFound));
+    }
 
     /// Whether `fd` is readable now.
     fn readable(fd: BorrowedFd<'_>) -> bool {
