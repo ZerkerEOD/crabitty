@@ -225,7 +225,11 @@ fn an_unpaired_connection_may_send_only_pair_request() {
     let _d = Deadline::arm(c.shutdown_handle(), T);
     send(&mut c, &frame(pair_request())).unwrap();
     assert_eq!(read_control(&mut c), None);
-    assert!(wait_until(T, || rig.listen.counters().unpaired_closed == 3));
+    assert!(
+        wait_until(T, || rig.listen.counters().unpaired_closed == 3),
+        "{:?}",
+        rig.listen.counters()
+    );
     assert!(rig.devices.seen().is_empty());
     assert!(rig.served.try_recv().is_err());
 }
@@ -283,7 +287,11 @@ fn a_revoked_key_is_told_it_is_not_paired() {
         assert_eq!(read_control(&mut c), Some(not_paired_error()));
         assert_eq!(read_control(&mut c), None, "closed");
     }
-    assert!(wait_until(T, || rig.listen.counters().unpaired_closed == 4));
+    assert!(
+        wait_until(T, || rig.listen.counters().unpaired_closed == 4),
+        "{:?}",
+        rig.listen.counters()
+    );
     assert!(rig.devices.seen().is_empty());
     assert!(rig.served.try_recv().is_err());
 }
@@ -301,10 +309,14 @@ fn a_refused_proof_closes_and_counts() {
         Some(ControlMsg::Error { .. })
     ));
     assert_eq!(read_control(&mut c), None);
-    assert!(wait_until(T, || {
-        let k = rig.listen.counters();
-        k.auth_failures == 1 && k.unpaired_closed == 1
-    }));
+    assert!(
+        wait_until(T, || {
+            let k = rig.listen.counters();
+            k.auth_failures == 1 && k.unpaired_closed == 1
+        }),
+        "{:?}",
+        rig.listen.counters()
+    );
     assert!(rig.served.try_recv().is_err());
 }
 
@@ -326,7 +338,11 @@ fn a_silent_unpaired_connection_is_closed_at_its_lifetime() {
     let mut c = rig.client(&identity()).unwrap();
     send(&mut c, &frame(client_hello(ClientKind::Mobile))[..5]).unwrap();
     assert!(closed_within(c, T));
-    assert!(wait_until(T, || rig.listen.counters().unpaired_closed == 2));
+    assert!(
+        wait_until(T, || rig.listen.counters().unpaired_closed == 2),
+        "{:?}",
+        rig.listen.counters()
+    );
 }
 
 #[test]
@@ -349,7 +365,11 @@ fn unpaired_connections_are_rate_limited_per_source() {
     let _d = Deadline::arm(c.shutdown_handle(), T);
     let _ = send(&mut c, &frame(client_hello(ClientKind::Mobile)));
     assert_eq!(read_control(&mut c), None);
-    assert!(wait_until(T, || rig.listen.counters().rate_limited == 1));
+    assert!(
+        wait_until(T, || rig.listen.counters().rate_limited == 1),
+        "{:?}",
+        rig.listen.counters()
+    );
     // A paired device is not an unpaired connection.
     let dev = rig.paired();
     let _c = rig.client(&dev).unwrap();
@@ -489,7 +509,11 @@ fn a_client_hello_over_8_kib_is_closed() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(closed_within(sock, T));
-    assert!(wait_until(T, || rig.listen.counters().auth_failures == 1));
+    assert!(
+        wait_until(T, || rig.listen.counters().auth_failures == 1),
+        "{:?}",
+        rig.listen.counters()
+    );
     assert_eq!(rig.listen.handshakes_running(), 0);
 }
 
@@ -677,10 +701,14 @@ fn failures_are_summarised_not_logged_one_by_one() {
         s.set_read_timeout(Some(T)).unwrap();
         assert!(closed_within(s, T));
     }
-    assert!(wait_until(T, || {
-        let k = listen.counters();
-        k.auth_failures == 1 && k.rate_limited == 30
-    }));
+    assert!(
+        wait_until(T, || {
+            let k = listen.counters();
+            k.auth_failures == 1 && k.rate_limited == 30
+        }),
+        "{:?}",
+        listen.counters()
+    );
     assert!(wait_until(T, || !records.lock().unwrap().is_empty()));
     std::thread::sleep(Duration::from_millis(900));
     let recs = records.lock().unwrap().clone();

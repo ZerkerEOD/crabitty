@@ -2,10 +2,12 @@
 //! the handshake and unpaired rate limits, the ClientHello size cap, the
 //! failure summary in the access log with no per-event records; plus the
 //! unpaired path continuing as an attach connection through the daemon's
-//! real connection layer, and every descriptor closed after a storm of bad
+//! real connection layer, the bound on a device key's live connections,
+//! and every descriptor closed after a storm of bad
 //! clients. Loopback only (127.0.0.1, ports the OS picks). Most tests run
 //! a listener over the listener's fake registry
-//! (`listen::testkit::FakeDevices`) to count precisely;
+//! (`listen::testkit::FakeDevices`) and a held clock for the rate
+//! buckets, to count precisely whatever the machine's speed;
 //! `the_daemons_wired_listener_limits_and_logs_one_summary` runs the same
 //! limits against the daemon's own wired listener (`TestOptions.
 //! tls_listen`: its device registry and its access-log file).
@@ -38,6 +40,22 @@ fn serial() -> MutexGuard<'static, ()> {
     M.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The listener's clock for its rate buckets, held still: time passes
+/// for them only when a test moves it, so a slow machine gives no token
+/// back during a test.
+#[derive(Clone)]
+struct Clock(Arc<Mutex<Instant>>);
+
+impl Clock {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) += by;
+    }
+}
+
 struct Rig {
     _daemon: TestDaemon,
     listen: Listen,
@@ -45,6 +63,7 @@ struct Rig {
     devices: Arc<FakeDevices>,
     records: Arc<Mutex<Vec<AccessRecord>>>,
     addr: std::net::SocketAddr,
+    clock: Clock,
 }
 
 fn rig(limits: NetLimits) -> Rig {
@@ -58,6 +77,8 @@ fn rig(limits: NetLimits) -> Rig {
     let devices = FakeDevices::accepting();
     let records = Arc::new(Mutex::new(Vec::new()));
     let r = Arc::clone(&records);
+    let clock = Clock(Arc::new(Mutex::new(Instant::now())));
+    let held = clock.clone();
     let listen = Listen::new(ListenDeps {
         daemon_key: key.clone(),
         devices: devices.clone(),
@@ -71,7 +92,7 @@ fn rig(limits: NetLimits) -> Rig {
         alert: None,
         log: Arc::new(|_: &str| {}),
         limits,
-        clock: Arc::new(Instant::now),
+        clock: Arc::new(move || held.now()),
     })
     .expect("listener");
     listen
@@ -88,7 +109,20 @@ fn rig(limits: NetLimits) -> Rig {
         devices,
         records,
         addr,
+        clock,
     }
+}
+
+/// What the listener shows now, for a failure message: its counters, its
+/// live connections and handshakes, and the time since `start`.
+fn seen(rig: &Rig, start: Instant) -> String {
+    format!(
+        "counters {:?}, {} live connections, {} handshakes running, {:?} since the test began",
+        rig.listen.counters(),
+        rig.listen.live_connections(),
+        rig.listen.handshakes_running(),
+        start.elapsed()
+    )
 }
 
 impl Rig {
@@ -98,32 +132,132 @@ impl Rig {
     ) -> Result<crabitty_session_tls::TlsTransport, crabitty_session_tls::TlsError> {
         tls_client(self.addr, dev.clone(), self.key.public())
     }
+
+    /// A device key the registry knows.
+    fn paired(&self) -> Arc<crabitty_crypto::Identity> {
+        let d = identity();
+        self.devices.add(&d.public(), Role::ReadWrite, false);
+        d
+    }
+
+    /// `n` handshakes from this source, each with a new paired key, all
+    /// accepted.
+    fn handshakes_pass(&self, n: usize, what: &str, start: Instant) {
+        for i in 1..=n {
+            let c = self.client(&self.paired());
+            assert!(
+                c.is_ok(),
+                "{what}: handshake {i} of {n} failed: {:?}; {}",
+                c.err(),
+                seen(self, start)
+            );
+        }
+    }
+
+    /// One more handshake from this source, refused by the rate limit:
+    /// the rate-limited count becomes `count`.
+    fn handshake_refused(&self, count: u64, what: &str, start: Instant) {
+        let c = self.client(&self.paired());
+        assert!(
+            c.is_err(),
+            "{what}: the handshake succeeded; {}",
+            seen(self, start)
+        );
+        let err = c.err();
+        assert!(
+            wait_until(T, || self.listen.counters().rate_limited == count),
+            "{what}: refused ({err:?}), but the rate-limited count is not {count}; {}",
+            seen(self, start)
+        );
+    }
 }
 
 #[test]
 fn handshakes_per_source_follow_the_spec_burst() {
+    // Broken, this shows a source given more (or fewer) than 20 handshakes
+    // at once or more than 10 a minute after them, or a refusal the
+    // listener does not count once.
     let _s = serial();
     let rig = rig(NetLimits::default());
-    let dev = identity();
-    rig.devices.add(&dev.public(), Role::ReadWrite, false);
-    // 6.3: per source address 10 a minute, burst 20.
     let start = Instant::now();
-    for i in 0..20 {
-        let c = rig.client(&dev);
-        assert!(c.is_ok(), "handshake {i}: {:?}", c.err());
+    // 6.3: per source address 10 a minute, burst 20. The listener's clock
+    // stands still unless moved here, so the machine's speed gives no
+    // token back. A new key for every connection: the per-device bound
+    // (8 live connections) counts a closed connection until the daemon
+    // has noticed its close, and is not what this test is about.
+    rig.handshakes_pass(20, "the burst", start);
+    rig.handshake_refused(1, "the 21st within the minute", start);
+    rig.clock.advance(Duration::from_millis(5_900));
+    rig.handshake_refused(2, "5.9 s after the burst", start);
+    rig.clock.advance(Duration::from_millis(100));
+    rig.handshakes_pass(1, "6 s after the burst: one token back", start);
+    rig.handshake_refused(3, "right after it", start);
+    // Ten idle minutes give the burst back, and no more than the burst.
+    rig.clock.advance(Duration::from_secs(600));
+    rig.handshakes_pass(20, "after ten idle minutes", start);
+    rig.handshake_refused(4, "the 21st after ten idle minutes", start);
+}
+
+#[test]
+fn a_device_key_holds_at_most_8_live_connections() {
+    // Broken, this shows a device holding a ninth connection through the
+    // daemon's connection layer, the ninth's close not counted as
+    // rate-limited, or a place that does not come back when a connection
+    // ends.
+    let _s = serial();
+    let rig = rig(NetLimits::default());
+    let start = Instant::now();
+    let dev = rig.paired();
+    let mut held = Vec::new();
+    for i in 1..=8 {
+        let mut c = rig.client(&dev).expect("handshake");
+        let d = Deadline::arm(c.shutdown_handle(), T);
+        send(&mut c, &frame(client_hello(ClientKind::Mobile))).expect("hello");
+        let got = read_control(&mut c);
+        assert!(
+            matches!(got, Some(ControlMsg::ServerHello { .. })),
+            "connection {i} of the device: {got:?}; {}",
+            seen(&rig, start)
+        );
+        held.push((c, d));
     }
-    let looped = start.elapsed();
-    let at_loop_end = (rig.listen.counters(), rig.listen.live_connections());
-    let c = rig.client(&dev);
-    assert!(c.is_err(), "the 21st within the minute");
-    let err = c.err();
+    // The ninth passes its handshake, then the listener closes it.
+    let mut ninth = rig.client(&dev).expect("the ninth's handshake");
+    let _d = Deadline::arm(ninth.shutdown_handle(), T);
+    let _ = send(&mut ninth, &frame(client_hello(ClientKind::Mobile)));
+    let got = read_control(&mut ninth);
+    assert_eq!(
+        got,
+        None,
+        "the ninth live connection; {}",
+        seen(&rig, start)
+    );
     assert!(
         wait_until(T, || rig.listen.counters().rate_limited == 1),
-        "the 21st failed ({err:?}) but the rate-limited count is not 1: now {:?}; \
-         at the loop's end (it took {looped:?}) {:?} with {} live connections",
-        rig.listen.counters(),
-        at_loop_end.0,
-        at_loop_end.1,
+        "the ninth is counted as rate-limited; {}",
+        seen(&rig, start)
+    );
+    // One ends; once the daemon has noticed, its place is free again.
+    drop(held.pop());
+    assert!(
+        wait_until(T, || rig.listen.live_connections() == 7),
+        "one of eight closed; {}",
+        seen(&rig, start)
+    );
+    let mut again = rig.client(&dev).expect("handshake");
+    let _d2 = Deadline::arm(again.shutdown_handle(), T);
+    send(&mut again, &frame(client_hello(ClientKind::Mobile))).expect("hello");
+    let got = read_control(&mut again);
+    assert!(
+        matches!(got, Some(ControlMsg::ServerHello { .. })),
+        "the place came back: {got:?}; {}",
+        seen(&rig, start)
+    );
+    assert_eq!(
+        rig.listen.counters().rate_limited,
+        1,
+        "{}",
+        seen(&rig, start)
     );
 }
 
@@ -131,6 +265,7 @@ fn handshakes_per_source_follow_the_spec_burst() {
 fn unpaired_connections_follow_the_spec_limits() {
     let _s = serial();
     let rig = rig(NetLimits::default());
+    let start = Instant::now();
     // 6.3: per source 5 unpaired a minute; each may send only PairRequest.
     for i in 0..5 {
         let mut c = rig.client(&identity()).expect("handshake");
@@ -156,11 +291,37 @@ fn unpaired_connections_follow_the_spec_limits() {
     let mut c = rig.client(&identity()).expect("handshake");
     let _d = Deadline::arm(c.shutdown_handle(), T);
     let _ = send(&mut c, &frame(client_hello(ClientKind::Mobile)));
-    assert_eq!(read_control(&mut c), None, "the sixth unpaired in a minute");
-    assert!(wait_until(T, || {
-        let k = rig.listen.counters();
-        k.rate_limited == 1 && k.unpaired_closed == 6
-    }));
+    assert_eq!(
+        read_control(&mut c),
+        None,
+        "the sixth unpaired in a minute; {}",
+        seen(&rig, start)
+    );
+    assert!(
+        wait_until(T, || {
+            let k = rig.listen.counters();
+            k.rate_limited == 1 && k.unpaired_closed == 6
+        }),
+        "one refused, six closed unpaired; {}",
+        seen(&rig, start)
+    );
+    // 12 s on the held clock: one unpaired connection more.
+    rig.clock.advance(Duration::from_secs(12));
+    let mut c = rig.client(&identity()).expect("handshake");
+    let _d = Deadline::arm(c.shutdown_handle(), T);
+    send(&mut c, &frame(client_hello(ClientKind::Mobile))).expect("hello");
+    let got = read_control(&mut c);
+    assert!(
+        matches!(got, Some(ControlMsg::ServerHello { .. })),
+        "12 s later: {got:?}; {}",
+        seen(&rig, start)
+    );
+    assert_eq!(
+        rig.listen.counters().rate_limited,
+        1,
+        "{}",
+        seen(&rig, start)
+    );
     assert!(rig.devices.seen().is_empty());
 }
 
@@ -222,7 +383,11 @@ fn a_client_hello_over_8_kib_closes() {
         start.elapsed() < T,
         "closed by the cap, long before the 120 s handshake deadline"
     );
-    assert!(wait_until(T, || rig.listen.counters().auth_failures == 1));
+    assert!(
+        wait_until(T, || rig.listen.counters().auth_failures == 1),
+        "{:?}",
+        rig.listen.counters()
+    );
 }
 
 /// Exit test 12 against the daemon's wired listener: its registry, its
@@ -249,10 +414,14 @@ fn the_daemons_wired_listener_limits_and_logs_one_summary() {
         let s = TcpStream::connect(addr).expect("connect");
         drop(s);
     }
-    assert!(wait_until(T, || {
-        let k = listen.counters();
-        k.auth_failures == 20 && k.rate_limited == 5
-    }));
+    assert!(
+        wait_until(T, || {
+            let k = listen.counters();
+            k.auth_failures == 20 && k.rate_limited == 5
+        }),
+        "{:?}",
+        listen.counters()
+    );
     let log = td
         .state_dir()
         .join(crabitty_sessiond::persist::SESSIOND_DIR)
@@ -288,10 +457,14 @@ fn failures_reach_the_access_log_as_one_summary() {
         s.set_read_timeout(Some(T)).expect("timeout");
         drop(s);
     }
-    assert!(wait_until(T, || {
-        let k = rig.listen.counters();
-        k.auth_failures == 20 && k.rate_limited == 5
-    }));
+    assert!(
+        wait_until(T, || {
+            let k = rig.listen.counters();
+            k.auth_failures == 20 && k.rate_limited == 5
+        }),
+        "{:?}",
+        rig.listen.counters()
+    );
     assert!(wait_until(T, || !rig.records.lock().unwrap().is_empty()));
     std::thread::sleep(Duration::from_millis(1200));
     let recs = rig.records.lock().unwrap().clone();
