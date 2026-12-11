@@ -534,8 +534,13 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
     c.type_("echo before-$((20+1))\n");
     c.wait_text("before-21");
     // The shell stops reading; 64 KiB of input waits, most of it in the
-    // daemon's writer queue (the PTY holds about 4 KiB).
-    c.type_("stty raw -echo; sleep 2; head -c 65536 | wc -c; stty sane\n");
+    // daemon's writer queue (the PTY holds about 4 KiB). The count is
+    // written as a product, so that only `wc`'s answer puts "65536" on
+    // the screen: with the number in the command itself, the wait below
+    // was over at once, the next line was typed while `head` still read,
+    // and `head` took it with its last read (seen twice on slow machines:
+    // "again printed: not within 30s").
+    c.type_("stty raw -echo; sleep 2; head -c $((16*4096)) | wc -c; stty sane\n");
     std::thread::sleep(Duration::from_millis(300));
     for _ in 0..16 {
         c.pane().write(vec![b'x'; 4096]);
@@ -559,6 +564,12 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
         c.connected() && c.seen.restored.load(Ordering::Relaxed) > 0
     });
     c.wait_text("65536");
+    // `stty sane` has run and the shell is at its prompt again.
+    c.wait("the prompt after the count", |c| {
+        let t = c.text();
+        let t = t.trim_end();
+        t.ends_with('$') || t.ends_with('#')
+    });
     // Same shell, no longer the old daemon's child; output continues.
     assert!(alive(pid));
     assert_ne!(ppid(pid), Some(old_pid));

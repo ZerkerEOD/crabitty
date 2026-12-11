@@ -607,8 +607,27 @@ fn sharing_between_real_accounts() {
         let out = r.cli(o, &["new", "-s", n, "-d"]);
         assert!(ok(&out), "new -s {n}: {}", text(&out));
     }
-    let out = r.cli(o, &["access", "allow", &g1.name, "-t", "work"]);
-    assert!(ok(&out), "{}", text(&out));
+    // The command waits two seconds for the daemon to apply the list and
+    // says so when it has not. This is the daemon's first change, right
+    // after its start and two new sessions; on a slow machine that took
+    // longer once, and the answer about the folder never came. What is
+    // asked here is what the daemon says about the folder, not how fast:
+    // the same list is given again until the daemon has applied it. The
+    // later steps keep their own checks that a change is applied in time.
+    let t0 = Instant::now();
+    let mut tries = 0;
+    let out = loop {
+        tries += 1;
+        let out = r.cli(o, &["access", "allow", &g1.name, "-t", "work"]);
+        assert!(ok(&out), "{}", text(&out));
+        if !text(&out).contains("has not applied") || t0.elapsed() > T {
+            break out;
+        }
+    };
+    println!(
+        "OBSERVED: the first access change was applied after {tries} command(s), {:?}",
+        t0.elapsed()
+    );
     assert!(
         text(&out).contains("sharing is not working"),
         "the squatted folder: {}",
