@@ -549,6 +549,11 @@ fn an_epoch_rollover_reseals_the_watch_and_the_next_notice_opens() {
         .expect("listed")
         .id
         .clone();
+    // The short connections so far (the push link, the session list) may
+    // have closed before their announcement arrived; the daemon repeats an
+    // unacknowledged epoch instead of rolling over, so one connection that
+    // reads everything settles it first.
+    next_connection_settles_the_epoch(&s, &phone, &host, "rollover-settle");
     let watch_epoch = daemon_epoch(s.td(), &phone);
     // Two terminal attachments, each starting a new epoch; the second
     // ends the 31-day lag, so no later connection rolls over.
