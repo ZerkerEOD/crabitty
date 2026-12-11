@@ -409,13 +409,20 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
         .collect();
     assert_eq!(recs.len(), 1);
     // The command records.
-    let seg = std::fs::read_dir(f.data().join("log2"))
+    // Every segment in order of name: a run that crosses midnight has two,
+    // and the commands are in the older one.
+    let mut segs: Vec<PathBuf> = std::fs::read_dir(f.data().join("log2"))
         .unwrap()
         .flatten()
-        .next()
-        .unwrap()
-        .path();
-    let text = std::fs::read_to_string(seg).unwrap();
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    segs.sort();
+    assert!(!segs.is_empty(), "no segment was written");
+    let text: String = segs
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
     let cmds: Vec<record::Record> = text
         .lines()
         .filter_map(|l| record::parse_line(l.as_bytes()).ok())
