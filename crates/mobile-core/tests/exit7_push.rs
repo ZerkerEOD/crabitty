@@ -30,7 +30,15 @@
 //!   only if the relay re-sealed the watch (18.3, DAEMON7).
 //! - `a_new_epoch_announced_on_the_push_link_reaches_the_phone`: the
 //!   first connection after the epoch ended is the push registration's
-//!   own; the next rule push is sealed under the new epoch and must open.
+//!   own. That short link may close before the announcement arrives, so
+//!   the phone holds the key the daemon seals with (the previous epoch's
+//!   until the phone acknowledges) and the next rule push opens; the
+//!   phone's next connection settles the new epoch, and a push sealed
+//!   under it opens with that epoch's key alone.
+//! - `a_missed_epoch_announcement_is_repeated_at_the_next_connection`: the
+//!   daemon records a new epoch with no connection to announce it on (what
+//!   a missed announcement leaves); a push still opens, and the phone's
+//!   next connection carries the announcement again.
 //!
 //! Skips, with a message, without the services checkout, Go, or the
 //! plugin tool (`cargo build --workspace --bins`).
@@ -46,7 +54,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crabitty_mobile_core::{
-    AttachTarget, ConnState, DeviceRole, PushOpen, PushProvider, PushRegistration, PushState,
+    AttachTarget, ConnState, DeviceRole, PlatformKeyStore, PushOpen, PushProvider,
+    PushRegistration, PushState,
 };
 use crabitty_relay_client::PushDelivery;
 use crabitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind};
@@ -339,11 +348,163 @@ fn a_rule_and_the_dead_mans_switch_reach_the_phone() {
     s.relay.kill();
 }
 
-/// Waits until the daemon's registry has the phone at `epoch`.
+/// The daemon's current `K_notify` epoch for the phone (0: not registered).
 fn daemon_epoch(td: &TestDaemon, phone: &Phone) -> u32 {
+    daemon_entry(td, phone).map_or(0, |e| e.notify_epoch)
+}
+
+/// The daemon's registry entry for the phone.
+fn daemon_entry(td: &TestDaemon, phone: &Phone) -> Option<crabitty_pairing::DeviceEntry> {
     let reg = td.device_service().expect("registry").registry();
-    reg.lookup(&phone.signer.device().key_id())
-        .map_or(0, |e| e.notify_epoch)
+    reg.lookup(&phone.signer.device().key_id()).cloned()
+}
+
+/// The `K_notify` epoch the phone's push index opens with for `host`
+/// (`push.json`, kept in step by the core's `NotifyEpoch` signal).
+fn index_epoch(phone: &Phone, host: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(phone.state_dir().join("mobile/push.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("hosts")?
+        .as_array()?
+        .iter()
+        .find(|h| h.get("id").and_then(|i| i.as_str()) == Some(host))?
+        .get("epoch")?
+        .as_u64()
+}
+
+/// What both ends hold of the phone's `K_notify` epochs, for a failure
+/// message: the daemon's entry, the names (never the values) of the
+/// phone's keys, the phone's own record of the host, its events and its
+/// push index.
+fn epoch_report(td: &TestDaemon, phone: &Phone) -> String {
+    let daemon = daemon_entry(td, phone).map_or_else(
+        || "no entry".to_owned(),
+        |e| {
+            format!(
+                "epoch {}, unacknowledged {}, sealing epoch {}, began {} ms",
+                e.notify_epoch,
+                e.epoch_unacked,
+                e.sealing_epoch(),
+                e.epoch_started_ms
+            )
+        },
+    );
+    let names: Vec<String> = phone
+        .store
+        .entries()
+        .iter()
+        .map(|(s, n, _)| format!("{s}/{n}"))
+        .collect();
+    format!(
+        "daemon: {daemon}\nphone key names: {names:?}\nphone events: {:?}\n\
+         daemons.json: {}\npush.json: {}",
+        phone.events.0.snapshot(),
+        std::fs::read_to_string(phone.state_dir().join("device/daemons.json"))
+            .unwrap_or_default(),
+        std::fs::read_to_string(phone.state_dir().join("mobile/push.json")).unwrap_or_default(),
+    )
+}
+
+/// As `until`, with what both ends hold in the failure message.
+fn until_epochs(
+    what: &str,
+    limit: Duration,
+    td: &TestDaemon,
+    phone: &Phone,
+    mut f: impl FnMut() -> bool,
+) {
+    let end = Instant::now() + limit;
+    while !f() {
+        assert!(
+            Instant::now() < end,
+            "not within {limit:?}: {what}\n{}",
+            epoch_report(td, phone)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The newest epoch whose `K_notify` of `host` the phone holds.
+fn newest_held_epoch(phone: &Phone, host: &str) -> Option<u32> {
+    phone
+        .store
+        .entries()
+        .iter()
+        .filter_map(|(_, n, _)| {
+            n.strip_prefix("pair-")?
+                .strip_prefix(host)?
+                .strip_prefix('-')?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+}
+
+/// Opens `bytes` once the phone's push index names the newest epoch the
+/// phone holds (the core updates the index on its own thread after it
+/// stored the key); a failure names what both ends hold.
+fn open_or_report(td: &TestDaemon, phone: &Phone, host: &str, bytes: Vec<u8>, what: &str) {
+    until_epochs(
+        "the phone's push index names the newest epoch it holds",
+        T,
+        td,
+        phone,
+        || {
+            newest_held_epoch(phone, host)
+                .is_some_and(|e| index_epoch(phone, host) == Some(u64::from(e)))
+        },
+    );
+    let got = open(phone, bytes);
+    assert!(
+        matches!(got, PushOpen::Notification { .. }),
+        "{what} did not open: {got:?}\n{}",
+        epoch_report(td, phone)
+    );
+}
+
+/// The rule pushes the relay recorded for `token`, waiting until there
+/// are at least `n`.
+fn payloads_at_least(relay: &GoService, token: &str, n: usize) -> Vec<Vec<u8>> {
+    until_some("the rule's push at the relay's provider", SLOW, || {
+        let p = recorded(relay, token, is_payload);
+        (p.len() >= n).then_some(p)
+    })
+}
+
+/// Attaches the phone on a new terminal connection (which reads every
+/// message the daemon sends) and waits until the daemon holds the phone's
+/// acknowledgement of its current epoch, the phone holds that epoch's
+/// key and its push index opens with it. Returns the epoch.
+fn next_connection_settles_the_epoch(s: &Stack, phone: &Phone, host: &str, name: &str) -> u32 {
+    let (t, _) = phone
+        .attach(
+            host,
+            AttachTarget::New {
+                name: Some(name.into()),
+            },
+            false,
+        )
+        .expect("attached");
+    until_epochs("the terminal link is live", T, s.td(), phone, || {
+        matches!(t.state(), ConnState::Live { .. })
+    });
+    until_epochs(
+        "the daemon has the phone's acknowledgement of its current epoch, the phone holds \
+         that epoch's key and its push index names it",
+        T,
+        s.td(),
+        phone,
+        || {
+            daemon_entry(s.td(), phone).is_some_and(|e| {
+                !e.epoch_unacked
+                    && e.sealing_epoch() == e.notify_epoch
+                    && phone_has_epoch(phone, host, e.notify_epoch)
+                    && index_epoch(phone, host) == Some(u64::from(e.notify_epoch))
+            })
+        },
+    );
+    t.detach();
+    daemon_epoch(s.td(), phone)
 }
 
 /// Whether the phone's key store holds `K_notify` of `epoch` for `host`.
@@ -416,6 +577,11 @@ fn an_epoch_rollover_reseals_the_watch_and_the_next_notice_opens() {
     s.relay.kill();
 }
 
+/// Broken, this shows a push the phone cannot open after the push link
+/// started a new epoch (sealed with a key the phone does not hold), or a
+/// phone that still lacks the new epoch's key after its next connection,
+/// or a daemon that never seals under the new epoch. A failure prints what
+/// both ends hold.
 #[test]
 fn a_new_epoch_announced_on_the_push_link_reaches_the_phone() {
     let back = Arc::new(AtomicU64::new(0));
@@ -425,26 +591,138 @@ fn a_new_epoch_announced_on_the_push_link_reaches_the_phone() {
     // The push registration's own connection is the first after pairing:
     // the daemon starts epoch 2 on it.
     let (phone, host, token) = phone_with_push(&s, "e4 push link", Some(&back));
-    until("the daemon's epoch 2", T, || {
+    until_epochs("the daemon's epoch 2", T, s.td(), &phone, || {
         daemon_epoch(s.td(), &phone) >= 2
     });
     back.store(0, Ordering::SeqCst);
+    // The push link reads only while it waits for its two answers, and the
+    // daemon sends the announcement from a thread of its own after it
+    // recorded the epoch and re-sealed the watch: when the announcement
+    // comes after the link's last answer the phone never reads it. The
+    // daemon then seals with the previous epoch, which the phone holds,
+    // until the phone acknowledges the new one, and announces it again at
+    // the phone's next connection. So the phone must hold the key of the
+    // epoch the daemon seals with at every moment, not yet the current
+    // epoch's.
+    let at_first = daemon_entry(s.td(), &phone).expect("registered");
+    assert!(
+        phone_has_epoch(&phone, &host, at_first.sealing_epoch()),
+        "the phone holds K_notify of the epoch the daemon seals with\n{}",
+        epoch_report(s.td(), &phone)
+    );
+    eprintln!(
+        "exit7_push: the push link's announcement of epoch {} was {}",
+        at_first.notify_epoch,
+        if at_first.epoch_unacked {
+            "not acknowledged (missed, or its acknowledgement not yet recorded)"
+        } else {
+            "acknowledged"
+        }
+    );
     session(&s.td().connect(), SESSION);
     finish_a_command(s.td());
-    let p = until_some("the rule's push", SLOW, || {
-        recorded(&s.relay, &token, is_payload).into_iter().next()
-    });
-    // The phone takes the announcement on its own thread: the push having
-    // reached the relay does not say that the phone has derived the key
-    // yet (a run showed it missing at the first look, once), so it is
-    // waited for, as in the roll-over test above.
-    until(
-        "the phone holds K_notify of the daemon's current epoch",
-        T,
-        || phone_has_epoch(&phone, &host, daemon_epoch(s.td(), &phone)),
+    let first = payloads_at_least(&s.relay, &token, 1);
+    open_or_report(
+        s.td(),
+        &phone,
+        &host,
+        first[0].clone(),
+        "a push sealed with the daemon's sealing epoch",
+    );
+
+    // The next connection settles the epoch, whichever way the push link
+    // went, and a push sealed under it opens with the phone's key alone.
+    let now = next_connection_settles_the_epoch(&s, &phone, &host, "pushlink-next");
+    assert!(now >= 2, "{}", epoch_report(s.td(), &phone));
+    forget_epochs_below(&phone, &host, now);
+    finish_a_command(s.td());
+    let both = payloads_at_least(&s.relay, &token, 2);
+    open_or_report(
+        s.td(),
+        &phone,
+        &host,
+        both.last().expect("a push").clone(),
+        "a push sealed under the new epoch",
+    );
+}
+
+/// Deletes the phone's `K_notify` keys of `host` below `epoch`, so that a
+/// push opens only if it was sealed under `epoch` itself.
+fn forget_epochs_below(phone: &Phone, host: &str, epoch: u32) {
+    for (service, name, _) in phone.store.entries() {
+        let older = name
+            .strip_prefix("pair-")
+            .and_then(|r| r.strip_prefix(host))
+            .and_then(|r| r.strip_prefix('-'))
+            .and_then(|e| e.parse::<u32>().ok())
+            .is_some_and(|e| e < epoch);
+        if older {
+            phone.store.delete(service, name).expect("deleted");
+        }
+    }
+}
+
+/// The state an announcement the phone never read leaves (supporter
+/// services 10.2, hand-over): the daemon has recorded a new epoch that the
+/// phone has not acknowledged. Broken, this shows either a push the phone
+/// cannot open while it holds only the previous epoch's key (the daemon
+/// sealed with an epoch nobody confirmed), or a next connection that does
+/// not announce the epoch again, so the phone never gets its key and the
+/// daemon never seals under it.
+#[test]
+fn a_missed_epoch_announcement_is_repeated_at_the_next_connection() {
+    let Some(s) = stack("exit7_push missed epoch announcement", None) else {
+        return;
+    };
+    let (phone, host, token) = phone_with_push(&s, "e4 missed epoch", None);
+    let id = phone.signer.device().key_id();
+    let before = daemon_entry(s.td(), &phone).expect("registered");
+    assert!(
+        !before.epoch_unacked && before.notify_epoch >= 1,
+        "{}",
+        epoch_report(s.td(), &phone)
+    );
+    let missed = before.notify_epoch + 1;
+    // What the daemon does on a rollover, without a connection that could
+    // carry the announcement to the phone.
+    s.td()
+        .device_service()
+        .expect("registry")
+        .set_notify_epoch(&id, missed)
+        .expect("the next epoch is recorded");
+    let e = daemon_entry(s.td(), &phone).expect("registered");
+    assert!(
+        e.epoch_unacked && e.sealing_epoch() == before.notify_epoch,
+        "{}",
+        epoch_report(s.td(), &phone)
     );
     assert!(
-        matches!(open(&phone, p), PushOpen::Notification { .. }),
-        "a push sealed under the new epoch opens"
+        !phone_has_epoch(&phone, &host, missed),
+        "{}",
+        epoch_report(s.td(), &phone)
+    );
+
+    session(&s.td().connect(), SESSION);
+    finish_a_command(s.td());
+    let first = payloads_at_least(&s.relay, &token, 1);
+    open_or_report(
+        s.td(),
+        &phone,
+        &host,
+        first[0].clone(),
+        "a push sealed while the phone missed the announcement",
+    );
+
+    let now = next_connection_settles_the_epoch(&s, &phone, &host, "missed-next");
+    assert_eq!(now, missed, "{}", epoch_report(s.td(), &phone));
+    forget_epochs_below(&phone, &host, missed);
+    finish_a_command(s.td());
+    let both = payloads_at_least(&s.relay, &token, 2);
+    open_or_report(
+        s.td(),
+        &phone,
+        &host,
+        both.last().expect("a push").clone(),
+        "a push sealed under the epoch announced again",
     );
 }
