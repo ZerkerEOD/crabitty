@@ -39,6 +39,11 @@
 //!   daemon records a new epoch with no connection to announce it on (what
 //!   a missed announcement leaves); a push still opens, and the phone's
 //!   next connection carries the announcement again.
+//! - `a_phone_that_missed_an_epoch_keeps_readable_pushes_when_the_next_rollover_is_due`:
+//!   the missed epoch began 31 days ago, so a rollover is due at the
+//!   phone's next connection; the daemon announces the missed epoch again
+//!   instead, rolls over at the connection after, and every push opens
+//!   with the keys the phone holds at that moment.
 //!
 //! Skips, with a message, without the services checkout, Go, or the
 //! plugin tool (`cargo build --workspace --bins`).
@@ -737,4 +742,74 @@ fn a_missed_epoch_announcement_is_repeated_at_the_next_connection() {
         both.last().expect("a push").clone(),
         "a push sealed under the epoch announced again",
     );
+}
+
+/// Broken, this shows a phone that missed an epoch change and came back
+/// only after the next rollover was due losing its pushes: the daemon
+/// would move on to the next epoch and seal with the missed one, which
+/// the phone never held. As built, the due rollover repeats the missed
+/// epoch first; every push opens with what the phone holds at that
+/// moment, and the rollover follows at the connection after the
+/// acknowledgement. The registry's clock is moved back only while the
+/// missed epoch is recorded, so at every connection both clocks agree.
+#[test]
+fn a_phone_that_missed_an_epoch_keeps_readable_pushes_when_the_next_rollover_is_due() {
+    let back = Arc::new(AtomicU64::new(0));
+    let Some(s) = stack("exit7_push missed then due", Some(back.clone())) else {
+        return;
+    };
+    let (phone, host, token) = phone_with_push(&s, "e4 missed then due", None);
+    let id = phone.signer.device().key_id();
+    let before = daemon_entry(s.td(), &phone).expect("registered");
+    assert!(!before.epoch_unacked, "{}", epoch_report(s.td(), &phone));
+    let missed = before.notify_epoch + 1;
+    // The missed change, recorded as if it began 31 days ago: the next
+    // rollover is due at the phone's next connection.
+    back.store(31 * DAY_MS, Ordering::SeqCst);
+    s.td()
+        .device_service()
+        .expect("registry")
+        .set_notify_epoch(&id, missed)
+        .expect("the next epoch is recorded");
+    back.store(0, Ordering::SeqCst);
+    assert!(
+        !phone_has_epoch(&phone, &host, missed),
+        "{}",
+        epoch_report(s.td(), &phone)
+    );
+
+    session(&s.td().connect(), SESSION);
+    let mut pushes = 0;
+    let mut push_opens = |what: &str| {
+        let e = daemon_entry(s.td(), &phone).expect("registered");
+        assert!(
+            phone_has_epoch(&phone, &host, e.sealing_epoch()),
+            "the phone holds the epoch the daemon seals with ({what})\n{}",
+            epoch_report(s.td(), &phone)
+        );
+        finish_a_command(s.td());
+        pushes += 1;
+        let all = payloads_at_least(&s.relay, &token, pushes);
+        open_or_report(
+            s.td(),
+            &phone,
+            &host,
+            all.last().expect("a push").clone(),
+            what,
+        );
+    };
+    push_opens("a push while the phone missed the change");
+
+    // The next connection: the rollover is due, but the missed epoch is
+    // announced again instead.
+    let now = next_connection_settles_the_epoch(&s, &phone, &host, "due-first");
+    assert_eq!(now, missed, "{}", epoch_report(s.td(), &phone));
+    forget_epochs_below(&phone, &host, missed);
+    push_opens("a push sealed under the repeated epoch");
+
+    // Acknowledged and still due: the connection after makes the rollover.
+    let next = next_connection_settles_the_epoch(&s, &phone, &host, "due-second");
+    assert_eq!(next, missed + 1, "{}", epoch_report(s.td(), &phone));
+    forget_epochs_below(&phone, &host, next);
+    push_opens("a push sealed under the epoch after the rollover");
 }

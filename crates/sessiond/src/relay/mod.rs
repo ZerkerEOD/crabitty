@@ -864,10 +864,10 @@ impl RelayService {
             .map_err(|e| e.message)
     }
 
-    /// [`RelayService::reseal_paired`] for a registry entry whose epoch
-    /// just advanced: its `K_notify` of that epoch comes from the key
+    /// [`RelayService::reseal_paired`] for a registry entry whose sealing
+    /// epoch just changed: its `K_notify` of that epoch comes from the key
     /// store (the service agent stored it before recording the epoch).
-    /// Failures are logged; the next rollover tries again.
+    /// Failures are logged; the next change tries again.
     pub fn reseal_on_epoch(&self, e: &crabitty_pairing::DeviceEntry) {
         let Some(store) = self.core.ids.store() else {
             return;

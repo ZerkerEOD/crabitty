@@ -50,11 +50,15 @@ impl ExporterSource for FakeExporter {
     }
 }
 
-/// Mobile spec 18.3: a recorded `K_notify` epoch advance reaches the
-/// `on_notify_epoch` listeners (the relay's re-seal) with the new epoch,
-/// after the save; a refused one (not forward) does not.
+/// Mobile spec 18.3: the `on_notify_epoch` listeners (the relay's re-seal,
+/// a synchronous round trip) run when the epoch a device is sealed with
+/// changes, after the save, and only then. Broken, this shows the re-seal
+/// running for a new epoch recorded while the previous one still seals
+/// (an announcement that waits for a relay round trip that changes
+/// nothing), or not running at the acknowledgement that moves the sealing
+/// epoch, or for a refused advance.
 #[test]
-fn an_epoch_advance_reaches_the_reseal_listeners() {
+fn the_reseal_listeners_run_when_the_sealing_epoch_changes() {
     let f = Fixture::new();
     let dev = Identity::generate().unwrap();
     let _ = add(&f, &dev, DeviceRole::ReadWrite);
@@ -63,14 +67,34 @@ fn an_epoch_advance_reaches_the_reseal_listeners() {
     let s = seen.clone();
     f.svc
         .on_notify_epoch(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
-            s.lock().unwrap().push((e.key_id(), e.notify_epoch));
+            s.lock().unwrap().push((e.key_id(), e.notify_epoch, e.sealing_epoch()));
         }));
-    let now = f.svc.registry().lookup(&id).unwrap().notify_epoch;
-    f.svc.set_notify_epoch(&id, now + 1).unwrap();
-    assert_eq!(*seen.lock().unwrap(), vec![(id, now + 1)]);
-    assert_eq!(f.svc.registry().lookup(&id).unwrap().notify_epoch, now + 1);
-    assert!(f.svc.set_notify_epoch(&id, now + 1).is_err());
+    let sealing = |f: &Fixture| f.svc.registry().lookup(&id).unwrap().sealing_epoch();
+    // Added over a local transport: no notify key (epoch 0). Epoch 1 is
+    // the first one anything is sealed with.
+    assert_eq!(f.svc.registry().lookup(&id).unwrap().notify_epoch, 0);
+    f.svc.set_notify_epoch(&id, 1).unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![(id, 1, 1)]);
+    // Acknowledging epoch 1 changes nothing that is sealed.
+    assert!(f.svc.ack_notify_epoch(&id, 1).unwrap());
     assert_eq!(seen.lock().unwrap().len(), 1);
+    // From acknowledged 1 to 2: 1 still seals; nothing runs.
+    f.svc.set_notify_epoch(&id, 2).unwrap();
+    assert_eq!(sealing(&f), 1);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(f.svc.registry().lookup(&id).unwrap().notify_epoch, 2);
+    // Refused (not forward): nothing runs.
+    assert!(f.svc.set_notify_epoch(&id, 2).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    // The acknowledgement of 2 moves the sealing epoch: the re-seal runs.
+    assert!(f.svc.ack_notify_epoch(&id, 2).unwrap());
+    assert_eq!(seen.lock().unwrap()[1..], [(id, 2, 2)]);
+    // A device that never acknowledges (an older client): from 2 to 3 the
+    // sealing epoch stays 2, from 3 to 4 it moves to 3.
+    f.svc.set_notify_epoch(&id, 3).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    f.svc.set_notify_epoch(&id, 4).unwrap();
+    assert_eq!(seen.lock().unwrap()[2..], [(id, 4, 3)]);
 }
 
 #[derive(Default)]
