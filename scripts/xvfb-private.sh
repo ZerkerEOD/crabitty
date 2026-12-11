@@ -54,8 +54,11 @@ xauth -q -f "$dir/server.auth" add :0 MIT-MAGIC-COOKIE-1 "$cookie" 2>"$dir/xauth
     exit 125
 }
 mkfifo "$dir/displayfd"
+# -r: no key repeat. A test types with press and release a moment apart;
+# on a loaded machine the release can come later than the repeat delay, and
+# the server would then type the letter a second time.
 # shellcheck disable=SC2086 # the server arguments are words on purpose
-Xvfb -displayfd 3 -nolisten tcp -auth "$dir/server.auth" $server_args \
+Xvfb -displayfd 3 -nolisten tcp -r -auth "$dir/server.auth" $server_args \
     3>"$dir/displayfd" 2>"$dir/server.log" </dev/null &
 server_pid=$!
 # The read ends at the server's newline (ready), or at end of file when the
