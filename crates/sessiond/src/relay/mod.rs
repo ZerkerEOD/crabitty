@@ -41,7 +41,7 @@ mod go_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -267,6 +267,64 @@ pub(crate) struct Core {
     pub problem: Mutex<Option<String>>,
     /// The agent's last heartbeat result.
     pub last_beat: Mutex<crabitty_session_proto::msg::HeartbeatResult>,
+    /// Devices whose paired watch still needs a re-seal after one failed
+    /// (mobile spec 18.3), each with the mark's generation; tried again
+    /// after each successful heartbeat. One mark per device, at most
+    /// [`crabitty_pairing::MAX_DEVICES`] (the registry's own limit).
+    pub reseal_due: Mutex<ResealMarks>,
+    /// The device registry as it is now, for those retries.
+    pub devices: Mutex<Option<DeviceLookup>>,
+}
+
+/// A device's registry entry as it is now (`None`: not registered, for
+/// instance revoked).
+pub type DeviceLookup =
+    Arc<dyn Fn(&crabitty_crypto::KeyId) -> Option<crabitty_pairing::DeviceEntry> + Send + Sync>;
+
+/// The re-seal marks: device key id to the generation of its mark.
+#[derive(Default)]
+pub struct ResealMarks {
+    marks: BTreeMap<[u8; 16], u64>,
+    next: u64,
+}
+
+impl ResealMarks {
+    /// Marks `id` (a new generation when already marked); refused beyond
+    /// the registry's device limit.
+    pub fn mark(&mut self, id: &crabitty_crypto::KeyId) {
+        if self.marks.len() >= crabitty_pairing::MAX_DEVICES && !self.marks.contains_key(&id.0) {
+            log("a paired watch re-seal could not be remembered: too many");
+            return;
+        }
+        self.next = self.next.wrapping_add(1);
+        self.marks.insert(id.0, self.next);
+    }
+
+    /// The marks as they are now.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<([u8; 16], u64)> {
+        self.marks.iter().map(|(k, g)| (*k, *g)).collect()
+    }
+
+    /// Removes `id`'s mark if it is still `generation` (a mark made
+    /// while a retry ran is kept for the next one).
+    pub fn done(&mut self, id: &[u8; 16], generation: u64) {
+        if self.marks.get(id) == Some(&generation) {
+            self.marks.remove(id);
+        }
+    }
+
+    /// The generation of `id`'s mark, if marked.
+    #[must_use]
+    pub fn generation(&self, id: &crabitty_crypto::KeyId) -> Option<u64> {
+        self.marks.get(&id.0).copied()
+    }
+
+    /// Whether `id` is marked.
+    #[must_use]
+    pub fn contains(&self, id: &crabitty_crypto::KeyId) -> bool {
+        self.marks.contains_key(&id.0)
+    }
 }
 
 impl Core {
@@ -404,6 +462,8 @@ impl RelayService {
             status: Mutex::new(RelayStatusReply::default()),
             problem: Mutex::new(None),
             last_beat: Mutex::new(crabitty_session_proto::msg::HeartbeatResult::Never),
+            reseal_due: Mutex::new(ResealMarks::default()),
+            devices: Mutex::new(None),
             config: Mutex::new(opts.config.clone()),
             state,
             opts,
@@ -864,26 +924,54 @@ impl RelayService {
             .map_err(|e| e.message)
     }
 
-    /// [`RelayService::reseal_paired`] for a registry entry whose epoch
-    /// just advanced: its `K_notify` of that epoch comes from the key
+    /// [`RelayService::reseal_paired`] for a registry entry whose sealing
+    /// epoch just changed: its `K_notify` of that epoch comes from the key
     /// store (the service agent stored it before recording the epoch).
-    /// Failures are logged; the next rollover tries again.
+    /// A failure is logged and the device marked: the agent thread tries
+    /// again after the relay's next successful heartbeat, with the
+    /// device's entry as it is then.
     pub fn reseal_on_epoch(&self, e: &crabitty_pairing::DeviceEntry) {
+        let id = e.key_id();
+        let generation = lock(&self.core.reseal_due).generation(&id);
         let Some(store) = self.core.ids.store() else {
             return;
         };
         // 10.2 as amended: the epoch notices are sealed with (the
         // acknowledged one, else the previous).
-        let k = match crate::push::load_k_notify(&**store, &e.key_id(), e.sealing_epoch()) {
+        let k = match crate::push::load_k_notify(&**store, &id, e.sealing_epoch()) {
             Ok(k) => k,
             Err(m) => {
                 log(&format!("cannot re-seal a paired watch: {m}"));
+                lock(&self.core.reseal_due).mark(&id);
                 return;
             }
         };
-        if let Err(m) = self.reseal_paired(&e.key, &k) {
-            log(&format!("cannot re-seal a paired watch: {m}"));
+        match self.reseal_paired(&e.key, &k) {
+            // Sealed with this entry's epoch (or no watch): an older
+            // failure's mark is settled.
+            Ok(_) => {
+                if let Some(g) = generation {
+                    lock(&self.core.reseal_due).done(&id.0, g);
+                }
+            }
+            Err(m) => {
+                log(&format!("cannot re-seal a paired watch: {m}"));
+                lock(&self.core.reseal_due).mark(&id);
+            }
         }
+    }
+
+    /// Where the retries of failed re-seals read a device's entry (the
+    /// device registry; set once at start).
+    pub fn set_device_lookup(&self, f: DeviceLookup) {
+        *lock(&self.core.devices) = Some(f);
+    }
+
+    /// Whether a re-seal for `id` is still to be tried again (tests; the
+    /// relay tests are Unix only).
+    #[cfg(all(test, unix))]
+    pub(crate) fn reseal_pending(&self, id: &crabitty_crypto::KeyId) -> bool {
+        lock(&self.core.reseal_due).contains(id)
     }
 }
 

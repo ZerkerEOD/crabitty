@@ -520,8 +520,10 @@ impl ServicesService {
     /// to send on this connection is returned. On a connection granted
     /// `EPOCH_ACK` (`acks`), an epoch the device has not acknowledged is
     /// announced again (its key derived anew from this connection) unless
-    /// another open connection of the device carries an announcement.
-    /// Blocking (the key store): never on the actor.
+    /// another open connection of the device carries an announcement, and
+    /// a rollover is not made until the device acknowledged its current
+    /// epoch (the announcement is repeated instead). Blocking (the key
+    /// store): never on the actor.
     pub fn notify_epoch_on_attach(
         &self,
         peer: &PeerInfo,
@@ -1283,13 +1285,19 @@ impl Inner {
             return None;
         }
         let due = self.now() >= entry.epoch_started_ms.saturating_add(EPOCH_MS);
+        // A device that acknowledges never moves past an epoch it has not
+        // acknowledged: a due rollover repeats the current epoch instead,
+        // so the epoch its pushes are sealed with is always one it holds.
+        // The rollover follows at a later connection once it acknowledged.
+        let holding = acks && entry.epoch_unacked;
+        let advance = due && !holding;
         // A device that acknowledges, has not acknowledged its epoch, and
         // no open connection of it carries the announcement: again.
-        let again = !due && acks && entry.epoch_unacked && !announced.contains_key(&id);
-        if !due && !again {
+        let again = holding && !announced.contains_key(&id);
+        if !advance && !again {
             return None;
         }
-        let epoch = if due {
+        let epoch = if advance {
             entry.notify_epoch.checked_add(1)?
         } else {
             entry.notify_epoch
@@ -1300,7 +1308,7 @@ impl Inner {
         )?);
         let service = crate::relay::watch_key_service();
         let name = |e: u32| format!("pair-{}-{e}", id.hex());
-        if !due {
+        if !advance {
             // The device did not take it up: the key of this connection
             // replaces it (nothing is sealed with an unacknowledged epoch).
             if let Err(e) = store.put(&service, &name(epoch), &*k) {

@@ -81,6 +81,10 @@ struct Agent {
     /// When to try loading the identity of a recorded enrolment again.
     retry_at: Option<u64>,
     resealed: bool,
+    /// Whether this start's one sweep of the paired watches ran (after the
+    /// first successful heartbeat; a failed re-seal before a restart is
+    /// not remembered across it).
+    swept: bool,
     /// `[relay]` as this thread last took it (hot reload).
     seen: crabitty_config::remote::Relay,
 }
@@ -99,6 +103,7 @@ pub(crate) fn spawn(
                 agent: None,
                 retry_at: Some(now),
                 resealed: false,
+                swept: false,
                 seen,
             };
             a.run(&rx);
@@ -153,6 +158,12 @@ fn refresh_with(core: &Core, last: Option<HeartbeatResult>) {
             watchers: u32::try_from(st.grants.len()).unwrap_or(u32::MAX),
         }
     });
+}
+
+/// The key id of a grant's device key (base64url SEC1).
+fn device_id(b64: &str) -> Option<crabitty_crypto::KeyId> {
+    let b = crabitty_relay_client::encoding::b64_decode(b64)?;
+    Some(PublicKey::from_sec1(&b).ok()?.key_id())
 }
 
 fn relay_refusal(what: &str, e: &RelayError) -> Refusal {
@@ -244,7 +255,72 @@ impl Agent {
             let last = heartbeat_result(a.last());
             refresh_with(&self.core, Some(last.clone()));
             self.core.to_actor(RelayMsg::Heartbeat(last));
+            if r.is_ok() {
+                self.retry_reseals();
+            }
         }
+    }
+
+    /// Mobile spec 18.3, after a successful heartbeat: the paired watches
+    /// whose re-seal failed are sealed again, each with its device's
+    /// sealing epoch as the registry gives it now (a later change is not
+    /// undone by an older retry). A device no longer registered, or
+    /// without a notify key, drops its mark; so does a re-seal that finds
+    /// no watch granted. A failure stays marked; one log line per
+    /// heartbeat. On this thread: the daemon key keeps one request in
+    /// flight. The first pass of a start also marks every granted watch
+    /// of a device sealed above its pairing epoch, since a failure before
+    /// the restart was not remembered: one request per such device, once
+    /// per start.
+    fn retry_reseals(&mut self) {
+        let Some(lookup) = lock(&self.core.devices).clone() else {
+            return;
+        };
+        if !self.swept {
+            self.swept = true;
+            for g in self.core.state.get().grants {
+                if let Some(id) = device_id(&g.device)
+                    && lookup(&id).is_some_and(|e| e.sealing_epoch() > 1)
+                {
+                    lock(&self.core.reseal_due).mark(&id);
+                }
+            }
+        }
+        let due = lock(&self.core.reseal_due).snapshot();
+        let mut failed: Option<(usize, String)> = None;
+        for (raw, generation) in due {
+            let id = crabitty_crypto::KeyId(raw);
+            let r = match lookup(&id) {
+                Some(e) if e.sealing_epoch() > 0 => self.reseal_entry(&e),
+                _ => Ok(()),
+            };
+            match r {
+                Ok(()) => lock(&self.core.reseal_due).done(&raw, generation),
+                Err(m) => {
+                    let n = failed.as_ref().map_or(0, |f| f.0);
+                    failed = Some((n + 1, m));
+                }
+            }
+        }
+        if let Some((n, m)) = failed {
+            log(&format!(
+                "{n} paired watch re-seal(s) to try again after the next heartbeat: {m}"
+            ));
+        }
+    }
+
+    /// The watch granted to `e`'s device sealed with the `K_notify` of its
+    /// sealing epoch (no watch: nothing to do).
+    fn reseal_entry(&mut self, e: &crabitty_pairing::DeviceEntry) -> Result<(), String> {
+        let store = self
+            .core
+            .ids
+            .store()
+            .ok_or("this daemon has no key store")?;
+        let k = crate::push::load_k_notify(&**store, &e.key_id(), e.sealing_epoch())?;
+        self.reseal_keyed(&e.key, NotifyKey::from_bytes(*k))
+            .map(|_| ())
+            .map_err(|r| r.message)
     }
 
     fn set_problem(&self, p: Option<String>) {

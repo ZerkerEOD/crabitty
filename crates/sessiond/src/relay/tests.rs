@@ -576,6 +576,234 @@ fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
     host.svc.stop(false);
 }
 
+/// A paired device's registry entry at `epoch`, acknowledged (so its
+/// sealing epoch is `epoch`).
+fn paired_entry(device: &crabitty_crypto::Identity, epoch: u32) -> crabitty_pairing::DeviceEntry {
+    crabitty_pairing::DeviceEntry {
+        key: device.public(),
+        name: "phone".into(),
+        platform: crabitty_pairing::Platform::Android,
+        role: crabitty_pairing::Role::ReadWrite,
+        added_by: "local".into(),
+        added_ms: 1,
+        expires_ms: None,
+        last_seen_ms: None,
+        install_id: [0; 16],
+        notify_epoch: epoch,
+        epoch_started_ms: T0,
+        epoch_unacked: false,
+        push: None,
+        next_key: None,
+    }
+}
+
+/// The registry as the retries read it: the test changes the entry.
+fn registry_of(
+    host: &Daemon,
+    entry: Option<crabitty_pairing::DeviceEntry>,
+) -> Arc<Mutex<Option<crabitty_pairing::DeviceEntry>>> {
+    let registry = Arc::new(Mutex::new(entry));
+    let r = Arc::clone(&registry);
+    host.svc
+        .set_device_lookup(Arc::new(move |id: &crabitty_crypto::KeyId| {
+            r.lock().unwrap().clone().filter(|e| e.key_id() == *id)
+        }));
+    registry
+}
+
+/// One successful heartbeat of `host` (whose daemon key is `key`) after
+/// this point.
+fn beat(rig: &Rig, host: &Daemon, key: &str) {
+    let before = rig.beats(key);
+    for _ in 0..10 {
+        rig.advance(60_000);
+        host.svc.wake();
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            if rig.beats(key) > before {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    panic!("no successful heartbeat");
+}
+
+/// The watch `PUT`s the relay has seen.
+fn watch_puts(rig: &Rig) -> usize {
+    rig.relay
+        .state
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .filter(|s| s.0 == "PUT" && s.1.starts_with("/v1/watch/"))
+        .count()
+}
+
+/// Mobile spec 18.3, a re-seal that fails: broken, this shows a paired
+/// watch left sealed with the old key after the relay was unreachable at
+/// the moment of the change (nothing tries again), or a retry that seals
+/// with the epoch remembered at the failure instead of the sealing epoch
+/// the registry gives at the retry.
+#[test]
+fn a_failed_reseal_is_done_after_the_next_successful_heartbeat_with_the_epoch_then() {
+    use crate::push::RelayLink as _;
+    use crabitty_relay_client::{NotifyKey, open_notice};
+    let rig = Rig::new();
+    let store = Arc::new(MemoryKeyStore::default());
+    let host = rig.daemon_in("host", Arc::clone(&store), |_| {});
+    enroll(&host);
+    let key = key_hex(&host);
+    let device = crabitty_crypto::Identity::generate().unwrap();
+    let id = device.key_id();
+    let (k1, k2, k3) = ([0x11; 32], [0x22; 32], [0x33; 32]);
+    let w = host
+        .svc
+        .watch_paired(&device.public(), "phone", &k1, true)
+        .unwrap();
+    let hex = crabitty_relay_client::encoding::hex_encode(&w.handle);
+    for (e, k) in [(2, k2), (3, k3)] {
+        store
+            .put(&watch_key_service(), &format!("pair-{}-{e}", id.hex()), &k)
+            .unwrap();
+    }
+    let registry = registry_of(&host, Some(paired_entry(&device, 2)));
+    // The relay is unreachable when epoch 2 starts to seal: marked.
+    let relay = rig.net.relays.lock().unwrap().remove(RELAY).unwrap();
+    host.svc.reseal_on_epoch(&paired_entry(&device, 2));
+    assert!(host.svc.reseal_pending(&id));
+    // A failed heartbeat tries nothing.
+    rig.advance(60_000);
+    host.svc.wake();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(host.svc.reseal_pending(&id));
+    // The registry moves on to epoch 3 meanwhile; the relay comes back.
+    *registry.lock().unwrap() = Some(paired_entry(&device, 3));
+    rig.net.relays.lock().unwrap().insert(RELAY.into(), relay);
+    beat(&rig, &host, &key);
+    wait_for("the re-seal tried again", Duration::from_secs(5), || {
+        !host.svc.reseal_pending(&id)
+    });
+    let u = {
+        let st = rig.relay.state.lock().unwrap();
+        st.watches[&hex].unreachable.clone()
+    };
+    assert!(open_notice(&NotifyKey::from_bytes(k3), &w.handle, &u).is_some());
+    assert!(open_notice(&NotifyKey::from_bytes(k2), &w.handle, &u).is_none());
+    assert!(open_notice(&NotifyKey::from_bytes(k1), &w.handle, &u).is_none());
+    host.svc.stop(false);
+}
+
+/// Broken, this shows a revoked device's failed re-seal tried again (a
+/// request for a device that is gone, kept for ever if it kept failing).
+#[test]
+fn a_revoked_devices_reseal_mark_is_dropped() {
+    use crate::push::RelayLink as _;
+    use crabitty_relay_client::{NotifyKey, open_notice};
+    let rig = Rig::new();
+    let store = Arc::new(MemoryKeyStore::default());
+    let host = rig.daemon_in("host", Arc::clone(&store), |_| {});
+    enroll(&host);
+    let key = key_hex(&host);
+    let device = crabitty_crypto::Identity::generate().unwrap();
+    let id = device.key_id();
+    let (k1, k2) = ([0x11; 32], [0x22; 32]);
+    let w = host
+        .svc
+        .watch_paired(&device.public(), "phone", &k1, true)
+        .unwrap();
+    let hex = crabitty_relay_client::encoding::hex_encode(&w.handle);
+    store
+        .put(&watch_key_service(), &format!("pair-{}-2", id.hex()), &k2)
+        .unwrap();
+    let registry = registry_of(&host, Some(paired_entry(&device, 2)));
+    let relay = rig.net.relays.lock().unwrap().remove(RELAY).unwrap();
+    host.svc.reseal_on_epoch(&paired_entry(&device, 2));
+    assert!(host.svc.reseal_pending(&id));
+    // Revoked before the relay comes back.
+    *registry.lock().unwrap() = None;
+    rig.net.relays.lock().unwrap().insert(RELAY.into(), relay);
+    let before = watch_puts(&rig);
+    beat(&rig, &host, &key);
+    wait_for("the mark dropped", Duration::from_secs(5), || {
+        !host.svc.reseal_pending(&id)
+    });
+    beat(&rig, &host, &key);
+    assert_eq!(watch_puts(&rig), before, "no re-seal for a revoked device");
+    let u = {
+        let st = rig.relay.state.lock().unwrap();
+        st.watches[&hex].unreachable.clone()
+    };
+    assert!(open_notice(&NotifyKey::from_bytes(k1), &w.handle, &u).is_some());
+    host.svc.stop(false);
+}
+
+/// Broken, this shows re-seal requests sent at heartbeats when no re-seal
+/// failed: beyond the one sweep of a start (a device sealed above its
+/// pairing epoch, re-sealed once in case a failure before the start was
+/// forgotten), nothing is sent, and a device at its pairing epoch is
+/// never re-sealed.
+#[test]
+fn nothing_is_resealed_again_when_nothing_failed() {
+    use crate::push::RelayLink as _;
+    use crabitty_relay_client::{NotifyKey, open_notice};
+    let rig = Rig::new();
+    let store = Arc::new(MemoryKeyStore::default());
+    let host = rig.daemon_in("host", Arc::clone(&store), |_| {});
+    enroll(&host);
+    let key = key_hex(&host);
+    let first = crabitty_crypto::Identity::generate().unwrap();
+    let later = crabitty_crypto::Identity::generate().unwrap();
+    let (k1, k2) = ([0x11; 32], [0x22; 32]);
+    let _first_watch = host
+        .svc
+        .watch_paired(&first.public(), "phone", &k1, true)
+        .unwrap();
+    let w = host
+        .svc
+        .watch_paired(&later.public(), "tablet", &k2, true)
+        .unwrap();
+    store
+        .put(
+            &watch_key_service(),
+            &format!("pair-{}-1", first.key_id().hex()),
+            &k1,
+        )
+        .unwrap();
+    store
+        .put(
+            &watch_key_service(),
+            &format!("pair-{}-2", later.key_id().hex()),
+            &k2,
+        )
+        .unwrap();
+    let entries = [paired_entry(&first, 1), paired_entry(&later, 2)];
+    host.svc
+        .set_device_lookup(Arc::new(move |id: &crabitty_crypto::KeyId| {
+            entries.iter().find(|e| e.key_id() == *id).cloned()
+        }));
+    let before = watch_puts(&rig);
+    beat(&rig, &host, &key);
+    wait_for("the start's one sweep", Duration::from_secs(5), || {
+        watch_puts(&rig) == before + 1
+    });
+    for _ in 0..3 {
+        beat(&rig, &host, &key);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(watch_puts(&rig), before + 1);
+    assert!(!host.svc.reseal_pending(&first.key_id()));
+    assert!(!host.svc.reseal_pending(&later.key_id()));
+    let hex = crabitty_relay_client::encoding::hex_encode(&w.handle);
+    let u = {
+        let st = rig.relay.state.lock().unwrap();
+        st.watches[&hex].unreachable.clone()
+    };
+    assert!(open_notice(&NotifyKey::from_bytes(k2), &w.handle, &u).is_some());
+    host.svc.stop(false);
+}
+
 /// A key store that refuses everything, as a locked keyring does.
 struct Locked;
 

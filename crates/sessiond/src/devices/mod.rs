@@ -451,8 +451,8 @@ impl RevokeCause {
     }
 }
 
-/// What runs after a device's `K_notify` epoch advanced
-/// ([`DeviceService::on_notify_epoch`]); the entry carries the new epoch.
+/// What runs after the `K_notify` epoch a device is sealed with changed
+/// ([`DeviceService::on_notify_epoch`]); the entry carries it.
 pub type EpochFn = Arc<dyn Fn(&DeviceEntry) + Send + Sync>;
 
 /// What runs after a device was removed ([`DeviceService::on_revoked`]).
@@ -625,10 +625,13 @@ impl DeviceService {
         lock(&self.inner.revoked).push(f);
     }
 
-    /// Registers what runs after a device's `K_notify` epoch advanced
-    /// (mobile spec 18.3: the relay re-seals the watch granted to it with
-    /// the new epoch's key). Called on the thread that recorded the epoch,
-    /// after the registry is saved, outside the state lock.
+    /// Registers what runs after the `K_notify` epoch a device's notices
+    /// and pushes are sealed with changed ([`DeviceEntry::sealing_epoch`];
+    /// mobile spec 18.3: the relay re-seals the watch granted to it with
+    /// that epoch's key). A new epoch recorded while the previous one
+    /// still seals changes nothing and runs nothing; its acknowledgement
+    /// does. Called on the thread that recorded the change, after the
+    /// registry is saved, outside the state lock.
     pub fn on_notify_epoch(&self, f: EpochFn) {
         lock(&self.inner.epochs).push(f);
     }
@@ -744,16 +747,22 @@ impl DeviceService {
                 if epoch <= d.notify_epoch {
                     return Err(fail(ErrorCode::Invalid, "epochs only move forward"));
                 }
+                let before = d.sealing_epoch();
                 d.notify_epoch = epoch;
                 d.epoch_started_ms = now;
                 // 10.2 as amended in Phase 7: sealed with the previous
                 // epoch until the device acknowledges this one.
                 d.epoch_unacked = true;
-                Ok(d.clone())
+                Ok((d.clone(), before))
             })
             .map_err(|e| refusal_text(&e))?
         };
-        self.fire_epoch(&entry);
+        // From an acknowledged epoch the sealing epoch stays where it was:
+        // nothing to re-seal, and the announcement does not wait for it.
+        let (entry, before) = entry;
+        if entry.sealing_epoch() != before {
+            self.fire_epoch(&entry);
+        }
         Ok(())
     }
 
@@ -777,15 +786,18 @@ impl DeviceService {
                 if epoch != d.notify_epoch || !d.epoch_unacked {
                     return Ok(None);
                 }
+                let before = d.sealing_epoch();
                 d.epoch_unacked = false;
-                Ok(Some(d.clone()))
+                Ok(Some((d.clone(), before)))
             })
             .map_err(|e| refusal_text(&e))?
         };
-        let Some(entry) = entry else {
+        let Some((entry, before)) = entry else {
             return Ok(false);
         };
-        self.fire_epoch(&entry);
+        if entry.sealing_epoch() != before {
+            self.fire_epoch(&entry);
+        }
         Ok(true)
     }
 

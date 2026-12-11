@@ -1366,6 +1366,75 @@ fn a_client_that_never_acknowledges_gets_one_announcement_per_rollover() {
     assert_eq!(watch_epoch(&w, &p), (3, k3));
 }
 
+/// Broken, this shows a device that acknowledges, missed epoch 3 and comes
+/// back after the rollover is due again being moved on to epoch 4: the
+/// daemon would then seal with epoch 3, which that device never held, so
+/// its pushes and notices could not be opened. As built, the due rollover
+/// repeats epoch 3 (its key derived anew from this connection) and the
+/// sealing epoch stays 2; once the device acknowledges 3, the next
+/// connection makes the rollover to 4 and 3 seals. Both clocks are the
+/// same manual one (the registry's and the rollover's).
+#[test]
+fn a_due_rollover_repeats_an_unacknowledged_epoch_and_advances_after_the_acknowledgement() {
+    let w = World::new("epoch-hold");
+    let dev = Identity::generate().unwrap();
+    let id = dev.key_id();
+    w.devices.0.lock().unwrap().push(entry(dev.public(), 2, T0));
+    let svc_name = crate::relay::watch_key_service();
+    let name = |e: u32| format!("pair-{}-{e}", id.hex());
+    for e in [1, 2] {
+        w.store.put(&svc_name, &name(e), &[e as u8; 32]).unwrap();
+    }
+    let p = peer(PeerKind::Tls, Some(&id));
+    w.clock.advance(30 * DAY + 1);
+    // Epoch 3 is announced on a connection the device closes unread.
+    let a = conn(1);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &a, true),
+        Some(ControlMsg::NotifyEpoch { epoch: 3 })
+    );
+    drop(a);
+    // The device stays away until epoch 3 is due to roll over too.
+    w.clock.advance(30 * DAY + 1);
+    let b = conn(2);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &b, true),
+        Some(ControlMsg::NotifyEpoch { epoch: 3 }),
+        "the current epoch again, not epoch 4"
+    );
+    let e = w.devices.device(&id).unwrap();
+    assert_eq!(
+        (e.notify_epoch, e.epoch_unacked, e.sealing_epoch()),
+        (3, true, 2)
+    );
+    assert_eq!(
+        w.store.get(&svc_name, &name(3)).unwrap().unwrap(),
+        key_of(2, 3)
+    );
+    assert!(w.store.get(&svc_name, &name(2)).unwrap().is_some(), "kept");
+    assert_eq!(watch_epoch(&w, &p), (2, [2; 32]));
+    // Another connection while `b` is open: nothing, and no rollover.
+    assert_eq!(w.svc.notify_epoch_on_attach(&p, &conn(3), true), None);
+    assert_eq!(w.devices.device(&id).unwrap().notify_epoch, 3);
+    // The device acknowledges 3 on `b`: 3 seals.
+    assert!(w.svc.notify_epoch_ack(&p, 3, &Exporter(2)));
+    assert_eq!(w.devices.device(&id).unwrap().sealing_epoch(), 3);
+    drop(b);
+    // Still due: the next connection makes the rollover to 4; 3 seals
+    // until 4 is acknowledged, and 2's key goes.
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &conn(4), true),
+        Some(ControlMsg::NotifyEpoch { epoch: 4 })
+    );
+    let e = w.devices.device(&id).unwrap();
+    assert_eq!(
+        (e.notify_epoch, e.epoch_unacked, e.sealing_epoch()),
+        (4, true, 3)
+    );
+    assert!(w.store.get(&svc_name, &name(2)).unwrap().is_none());
+    assert!(w.store.get(&svc_name, &name(3)).unwrap().is_some());
+}
+
 /// 11.4 (J3): the sync agent's grant is the device subject's; a renewal
 /// after a sync `401` reports that subject's `not_entitled` as such while
 /// the daemon's own subject keeps its grant.

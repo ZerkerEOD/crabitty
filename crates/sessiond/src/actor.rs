@@ -5348,11 +5348,19 @@ pub fn daemon_ports(
             ));
         }));
     }
-    // Mobile spec 18.3: a device's `K_notify` epoch rolled over; the watch
-    // granted to it is re-sealed with the new epoch's key.
+    // Mobile spec 18.3: the `K_notify` epoch a device is sealed with
+    // changed; the watch granted to it is re-sealed with that epoch's key.
     if let Some(r) = relay.clone() {
         devices.on_notify_epoch(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
             r.reseal_on_epoch(e);
+        }));
+    }
+    // A failed re-seal is tried again after the relay's next successful
+    // heartbeat, with the device's entry as the registry gives it then.
+    if let Some(r) = relay.as_ref() {
+        let d = Arc::downgrade(&devices);
+        r.set_device_lookup(Arc::new(move |id: &crabitty_crypto::KeyId| {
+            d.upgrade()?.registry().lookup(id).cloned()
         }));
     }
     // `device.revoked` (15): a revocation or an expiry.
