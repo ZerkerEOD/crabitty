@@ -296,7 +296,8 @@ fn shown(shell: &Rc<Shell>) -> String {
 
 /// The audit log's history tab: opened from the palette's entry, a search
 /// for `marker` finds its command, Enter shows that pane's timeline with the
-/// command as a block; back at the search the first result is selected
+/// command as a block, and that block selected (`block`); back at the
+/// search the first result is selected
 /// below the line about what is searched (`selected`), and Up then Enter
 /// open the page of what is searched at its first line (`page`); three
 /// Esc close the tab again. The block's body is
@@ -313,6 +314,13 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     let command = format!("echo {marker}");
     let found = wait(patient(20), || shown(shell).contains(&command)).await;
     let at_enter = shown(shell);
+    let facts = |shell: &Rc<Shell>| shell.with_term(|t, _| t.view_facts()).flatten();
+    // The block the selected result names: the timeline must open with it
+    // selected, also the first time, while its rows are still being read.
+    let chosen = facts(shell).and_then(|f| {
+        let hit = f.hits.get(f.selected_hit?)?;
+        hit.2.contains(&command).then(|| hit.1.clone()).flatten()
+    });
     key_event(shell, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
     // Enter on a hit leaves the search at once (its timeline is asked).
     let left_search = shell
@@ -351,9 +359,21 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     // Back at the search: its first result is selected, below the line
     // that says what is searched; Up and Enter open the page of what is
     // searched with its first line selected, and Esc comes back.
-    let facts = |shell: &Rc<Shell>| shell.with_term(|t, _| t.view_facts()).flatten();
     let (mut selected, mut page) = (false, false);
+    let mut block = String::from("false");
     if timeline {
+        let at = wait(patient(10), || {
+            chosen.is_some() && facts(shell).is_some_and(|f| f.selected_block == chosen)
+        })
+        .await;
+        block = if at {
+            "true".to_owned()
+        } else {
+            format!(
+                "false(chosen={chosen:?},selected={:?})",
+                facts(shell).and_then(|f| f.selected_block)
+            )
+        };
         key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
         selected = wait(patient(20), || {
             facts(shell).is_some_and(|f| {
@@ -394,7 +414,7 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     let closed = wait(patient(10), || view_tab(shell) == (false, false)).await;
     format!(
         "entry={entry} ran={ran} opened={opened} found={found} timeline={timeline} \
-         body={body} closed={closed} selected={selected} page={page}{seen}"
+         body={body} closed={closed} selected={selected} page={page} block={block}{seen}"
     )
 }
 

@@ -888,7 +888,11 @@ impl ViewNav {
             .selected
             .as_deref()
             .is_some_and(|id| t.page.index_of(id).is_some());
-        if !selected_loaded {
+        // While the source is still being read and nothing has come, the
+        // block the timeline was opened at stays the one wanted: giving it
+        // up here would select another block when the rows come.
+        let still_reading = t.page.pending() && t.page.is_empty();
+        if !selected_loaded && !still_reading {
             let n = t.page.len();
             t.selected = t
                 .page

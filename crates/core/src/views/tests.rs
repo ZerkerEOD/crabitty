@@ -1137,6 +1137,86 @@ fn invalidate_asks_the_current_screen_again() {
     assert_eq!(nav.page().unwrap().len(), 3);
 }
 
+/// Broken, this shows the selection jump to the block at the top of the
+/// screen when a timeline is read again (its stored output has come) and
+/// the first answer says only that the source is still being read: the
+/// empty answer emptied the timeline and gave up the selected block.
+#[test]
+fn a_still_loading_answer_keeps_the_timeline_and_its_selection() {
+    let (mut nav, fx) = ViewNav::new(
+        ViewStart::Timeline("s".into(), Some("b002".into())),
+        utc(),
+        80,
+    );
+    let (id, _, _) = asked(&fx);
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Page(Ok(page_of(&["b000", "b001", "b002"], 1, false, false))),
+    );
+    assert_eq!(nav.selected_block(), Some("b002"));
+    // The content is short, so the screen shows it from its first row, and
+    // the anchor follows the screen.
+    let _ = nav.scrolled(0, 20);
+    let (id, req, _) = asked(&nav.invalidate(Some("s")));
+    assert!(matches!(
+        req,
+        ViewRequest::Timeline { direction: Direction::Around, ref anchor, .. }
+            if anchor.as_deref() == Some("b000")
+    ));
+    let loading = Page {
+        pending: true,
+        ..page_of(&[], 1, false, false)
+    };
+    let fx = nav.answer(id, ViewAnswer::Page(Ok(loading)));
+    assert!(shown(&fx).is_none(), "what is shown stays");
+    assert_eq!(nav.page().unwrap().len(), 3);
+    assert_eq!(nav.selected_block(), Some("b002"));
+    assert_eq!(
+        nav.status(),
+        Status::Text("3 commands \u{b7} Still loading\u{2026}".into())
+    );
+    let (id, _, _) = asked(&nav.invalidate(Some("s")));
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Page(Ok(page_of(
+            &["b000", "b001", "b002", "b003"],
+            1,
+            false,
+            false,
+        ))),
+    );
+    assert_eq!(nav.page().unwrap().len(), 4);
+    assert_eq!(nav.selected_block(), Some("b002"));
+}
+
+/// Broken, this shows a timeline that is opened at a result while its
+/// source is still being read select another block when the rows come.
+#[test]
+fn a_timeline_opened_while_its_source_is_read_selects_its_block_when_the_rows_come() {
+    let (mut nav, fx) = ViewNav::new(
+        ViewStart::Timeline("s".into(), Some("b002".into())),
+        utc(),
+        80,
+    );
+    let (id, _, _) = asked(&fx);
+    let loading = Page {
+        pending: true,
+        ..page_of(&[], 1, false, false)
+    };
+    let _ = nav.answer(id, ViewAnswer::Page(Ok(loading)));
+    assert_eq!(nav.page().unwrap().len(), 0);
+    assert_eq!(nav.selected_block(), Some("b002"));
+    assert_eq!(nav.selected_rows(), None, "nothing to highlight yet");
+    let (id, _, _) = asked(&nav.invalidate(Some("s")));
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Page(Ok(page_of(&["b000", "b001", "b002"], 1, false, false))),
+    );
+    assert_eq!(nav.selected_block(), Some("b002"));
+    // Two rows a block: the third block's header is row 4.
+    assert_eq!(nav.selected_rows(), Some(4..5));
+}
+
 /// A page that starts with a line about the search ("scope") and then its
 /// results; `selected` as the plugin says it.
 fn scoped(results: &[&str], selected: Option<usize>) -> Hits {

@@ -298,9 +298,16 @@ impl PageWindow {
     /// is loaded; older blocks go in front (the pane is rebuilt and the
     /// anchor keeps its row); newer blocks are appended, unless blocks had
     /// to be dropped in front to stay within the limits. Blocks already
-    /// loaded are not loaded twice.
+    /// loaded are not loaded twice. A replacing page that holds nothing and
+    /// says that more is coming (the source is still being read) leaves
+    /// what is loaded: the answer after it replaces.
     pub fn merge_prepared(&mut self, mut p: PreparedPage) -> Rebuild {
         self.asking = None;
+        let replace = std::mem::take(&mut self.replace_next) || p.direction == Direction::Around;
+        if replace && p.pending && p.blocks.is_empty() && !self.blocks.is_empty() {
+            self.pending = true;
+            return Rebuild::Nothing;
+        }
         if p.width != self.width {
             for b in &mut p.blocks {
                 b.layout(&self.zone, self.width);
@@ -312,7 +319,7 @@ impl PageWindow {
         self.note = p.note;
         self.pending = p.pending;
         self.cuts = p.cuts;
-        if std::mem::take(&mut self.replace_next) || p.direction == Direction::Around {
+        if replace {
             self.blocks = p.blocks.into();
             self.older = p.older;
             self.newer = p.newer;

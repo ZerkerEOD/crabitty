@@ -2156,7 +2156,7 @@ fn bundled_run(theme: &str, theme_name: &str) {
     // plugin stores it, the tab replays it).
     assert_eq!(
         run.want("history"),
-        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true selected=true page=true"
+        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true selected=true page=true block=true"
     );
     assert_eq!(
         run.want("indicator"),
