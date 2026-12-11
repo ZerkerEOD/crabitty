@@ -107,12 +107,24 @@ fn handshakes_per_source_follow_the_spec_burst() {
     let dev = identity();
     rig.devices.add(&dev.public(), Role::ReadWrite, false);
     // 6.3: per source address 10 a minute, burst 20.
+    let start = Instant::now();
     for i in 0..20 {
         let c = rig.client(&dev);
         assert!(c.is_ok(), "handshake {i}: {:?}", c.err());
     }
-    assert!(rig.client(&dev).is_err(), "the 21st within the minute");
-    assert!(wait_until(T, || rig.listen.counters().rate_limited == 1));
+    let looped = start.elapsed();
+    let at_loop_end = (rig.listen.counters(), rig.listen.live_connections());
+    let c = rig.client(&dev);
+    assert!(c.is_err(), "the 21st within the minute");
+    let err = c.err();
+    assert!(
+        wait_until(T, || rig.listen.counters().rate_limited == 1),
+        "the 21st failed ({err:?}) but the rate-limited count is not 1: now {:?}; \
+         at the loop's end (it took {looped:?}) {:?} with {} live connections",
+        rig.listen.counters(),
+        at_loop_end.0,
+        at_loop_end.1,
+    );
 }
 
 #[test]
