@@ -67,7 +67,9 @@ fn the_reseal_listeners_run_when_the_sealing_epoch_changes() {
     let s = seen.clone();
     f.svc
         .on_notify_epoch(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
-            s.lock().unwrap().push((e.key_id(), e.notify_epoch, e.sealing_epoch()));
+            s.lock()
+                .unwrap()
+                .push((e.key_id(), e.notify_epoch, e.sealing_epoch()));
         }));
     let sealing = |f: &Fixture| f.svc.registry().lookup(&id).unwrap().sealing_epoch();
     // Added over a local transport: no notify key (epoch 0). Epoch 1 is
