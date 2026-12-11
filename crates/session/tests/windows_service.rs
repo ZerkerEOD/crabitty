@@ -476,6 +476,15 @@ fn a_program_drives_sessions_on_windows() {
         busy["running"] == true && program_is(&busy, "ping"),
         &r,
     );
+    // The ping has printed, so it is attached to the pane's console. A
+    // Ctrl+C that arrives before a new program has attached does not reach
+    // it: sent the moment the program was listed, the key once left the
+    // ping running (the ping's own lines have "bytes="; the typed command
+    // does not).
+    let (printed, _) = root.until(&["capture", "-t", &pane, "--json"], WAIT, |r| {
+        screen_text(r).to_lowercase().contains("bytes=")
+    });
+    println!("OBSERVED: the ping printed before Ctrl+C is sent: {printed}");
     // Ctrl+C stops it: the ping would run about nineteen seconds by
     // itself (and so ends either way before the steps below type).
     let sent = Instant::now();
