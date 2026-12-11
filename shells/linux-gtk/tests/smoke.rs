@@ -736,6 +736,14 @@ fn check_daily(run: &Run, drawn: bool) {
     assert_eq!(run.want("prompt"), "true");
     let caption = run.want("caption_mode");
     assert_eq!(caption, if drawn { "Drawn" } else { "System" });
+    // Broken, this shows a blank strip of the toolkit over the tab strip
+    // (a theme's minimum height for the empty titlebar the window gives
+    // GTK where it draws its own caption): 46 pixels with GTK's own theme.
+    assert_eq!(
+        run.want("toolkit_strip"),
+        "0",
+        "the toolkit takes room above the terminal's area"
+    );
     assert!(
         run.want("tabs_by_chord").starts_with("true true"),
         "{}",

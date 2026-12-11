@@ -244,7 +244,14 @@ impl Shell {
         let display = WidgetExt::display(&window);
         let csd = chrome::display_caption_mode(&display, true) == CaptionMode::Drawn;
         if csd {
-            window.set_titlebar(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
+            // Hidden: GTK gives a hidden titlebar no room and draws nothing
+            // for it. A shown one, though empty, gets the minimum height a
+            // theme gives every `.titlebar` (GTK's own theme and Breeze:
+            // 46 pixels), which showed as a blank strip over the tab strip
+            // that neither moved the window nor did anything else.
+            let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            bar.set_visible(false);
+            window.set_titlebar(Some(&bar));
         }
         let area = gtk4::GLArea::new();
         // GLES first, desktop GL accepted (spec 5.4); GTK picks.
@@ -353,6 +360,14 @@ impl Shell {
     /// Whether this window draws its caption now.
     pub(crate) fn caption_mode(&self) -> CaptionMode {
         self.caption.get()
+    }
+
+    /// The height GTK gives to anything of its own above the terminal's
+    /// area (a titlebar of the toolkit): the window widget's height less
+    /// the area's. Nothing is, wherever the caption is ours or the
+    /// system's, so this is 0 (smoke tests).
+    pub(crate) fn toolkit_strip(&self) -> i32 {
+        self.window.height() - self.area.height()
     }
 
     /// Tells the core whether it draws the caption: where GTK would use

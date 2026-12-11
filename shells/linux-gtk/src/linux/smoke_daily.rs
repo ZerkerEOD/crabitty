@@ -352,6 +352,9 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         "caption_mode",
         format!("{:?}", shell.caption_mode()),
     );
+    // Nothing of the toolkit's own takes room over the terminal's area (a
+    // theme's minimum height for a titlebar once put a blank strip there).
+    say(&lines, "toolkit_strip", shell.toolkit_strip());
     let ctrl = Modifiers::CTRL;
 
     // ---- tabs by chord
