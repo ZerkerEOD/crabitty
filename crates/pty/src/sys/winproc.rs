@@ -58,8 +58,8 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, CompareObjectHandles, ERROR_MORE_DATA, FILETIME, INVALID_HANDLE_VALUE, NTSTATUS,
-    UNICODE_STRING, WAIT_TIMEOUT,
+    CloseHandle, CompareObjectHandles, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME,
+    INVALID_HANDLE_VALUE, NTSTATUS, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -74,8 +74,8 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, IsWow64Process, OpenProcess, PROCESS_BASIC_INFORMATION,
-    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
-    WaitForSingleObject,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_VM_READ, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::GetComputerNameW;
 
@@ -126,6 +126,46 @@ fn open(pid: u32, access: u32) -> Option<OwnedHandle> {
 fn alive(h: &OwnedHandle) -> bool {
     // SAFETY: `h` is an open process handle; a zero wait never blocks.
     unsafe { WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_TIMEOUT }
+}
+
+/// A watch on another process, to wait for its end: a handle of the
+/// process, which names that process and no later one with the same id.
+#[derive(Debug)]
+pub struct ProcessEnd(OwnedHandle);
+
+impl ProcessEnd {
+    /// A watch on process `pid`.
+    ///
+    /// # Errors
+    /// `NotFound`: no such process runs (it has ended). Anything else as
+    /// the system gave it (a process of another account).
+    pub fn watch(pid: u32) -> io::Result<Self> {
+        // SAFETY: no pointers are passed; the handle is checked and owned
+        // below.
+        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if h.is_null() {
+            let e = io::Error::last_os_error();
+            // "The parameter is incorrect": no process has this id.
+            let none = i32::try_from(ERROR_INVALID_PARAMETER).ok();
+            return Err(if pid == 0 || e.raw_os_error() == none {
+                io::Error::new(io::ErrorKind::NotFound, "the process has ended")
+            } else {
+                e
+            });
+        }
+        // SAFETY: a successful `OpenProcess` returns a handle that is ours
+        // to close.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(h) }))
+    }
+
+    /// Waits until the process has ended, at most `limit`; whether it has.
+    #[must_use]
+    pub fn wait(&self, limit: Duration) -> bool {
+        // Below `INFINITE` (0xFFFFFFFF), which would wait for ever.
+        let ms = u32::try_from(limit.as_millis()).map_or(u32::MAX - 1, |m| m.min(u32::MAX - 1));
+        // SAFETY: an open process handle with the right to wait on it.
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+    }
 }
 
 // ------------------------------------------------------------ snapshot
@@ -769,6 +809,38 @@ pub(crate) fn leads_session(pid: u32) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Broken, this shows a command that stops the session daemon
+    /// returning while the daemon still runs, or waiting its whole limit
+    /// for a daemon that ended at once.
+    #[test]
+    fn a_process_end_watch_waits_for_that_process() {
+        // This process runs.
+        let me = ProcessEnd::watch(std::process::id()).expect("a watch on this process");
+        assert!(!me.wait(Duration::from_millis(50)));
+        assert!(!me.wait(Duration::ZERO));
+        // A child that ends while it is watched (about a second).
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 2 127.0.0.1 >NUL"])
+            .spawn()
+            .expect("cmd starts");
+        let watch = ProcessEnd::watch(child.id()).expect("a watch on the child");
+        let started = Instant::now();
+        assert!(watch.wait(Duration::from_secs(60)), "it ended");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the wait ends with the process, not with its limit"
+        );
+        // Ended, its handle still held here: it has ended.
+        match ProcessEnd::watch(child.id()) {
+            Ok(again) => assert!(again.wait(Duration::ZERO)),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}"),
+        }
+        let _ = child.wait();
+        // No process has the id 0.
+        let none = ProcessEnd::watch(0).map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(none, Err(io::ErrorKind::NotFound));
+    }
 
     #[test]
     fn a_command_line_is_taken_only_from_inside_its_buffer() {

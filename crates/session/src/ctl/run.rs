@@ -782,6 +782,14 @@ fn kill_server(
         sessions.len()
     );
     con.confirm(yes, &q).map_err(Fail::Code)?;
+    // On this computer the command is done when the daemon's process has
+    // ended, not when it has answered: it ends its sessions and gives up
+    // its endpoint after the answer, and a start right after the command
+    // would meet it still there. The process is watched from before the
+    // request, so that the watch is on this daemon and no later one.
+    if host.is_none() {
+        p.watch_daemon();
+    }
     match p.control(ControlMsg::KillServer { confirm: true }) {
         Ok(reply) => expect_done(reply)?,
         // The service answers and stops at once. On this computer, when it
@@ -793,8 +801,26 @@ fn kill_server(
             if host.is_none() && stopped_before_answering(&e) => {}
         Err(e) => return Err(e.into()),
     }
+    if p.daemon_ended(STOP_WAIT) == Some(false) {
+        let which = p
+            .daemon_pid()
+            .map_or_else(String::new, |pid| format!(" (process {pid})"));
+        return Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            &format!(
+                "the session daemon was told to stop, but it is still running after {} \
+                 seconds{which}",
+                STOP_WAIT.as_secs()
+            ),
+        )));
+    }
     Ok(exit_code::SUCCESS)
 }
+
+/// How long `kill-server` and `sessiond --stop` wait for the daemon's
+/// process to end after it answered. The daemon ends its sessions' programs
+/// and its services first; it needs a few seconds at most.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether `e` is what a request sees when the other end went away while
 /// it waited for the answer.
