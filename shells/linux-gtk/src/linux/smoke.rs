@@ -799,6 +799,28 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     .await;
     say(&lines, "paste", pasted);
 
+    // X11: one notch of the mouse wheel (XTEST button 4, through GTK's
+    // scroll controller) scrolls the scrollback by `mouse.scroll_lines`.
+    if let Some(id) = &x11 {
+        type_line(&shell, &plan, "seq 1 100").await;
+        wait(patient(5), || grid(&shell).iter().any(|r| r == "100")).await;
+        settle(&shell, Duration::from_millis(200), Duration::from_secs(2)).await;
+        let back = |shell: &Rc<Shell>| shell.with_term(|t, _| t.scroll_back()).unwrap_or(0);
+        let before = back(&shell);
+        if let Some(g) = shell.with_term(|t, _| t.geometry()) {
+            let k = g.surface.scale.0.max(0.01) as f64;
+            let r = g.cell_rect(5, 5);
+            let x = ((f64::from(r[0]) + 1.0) / k) as i32;
+            let y = ((f64::from(r[1]) + 1.0) / k) as i32;
+            let (x, y) = (x.to_string(), y.to_string());
+            let _ = tool("xdotool", &["mousemove", "--window", id, &x, &y]).await;
+            let _ = tool("xdotool", &["click", "4"]).await;
+        }
+        wait(patient(3), || back(&shell) > before).await;
+        sleep(200).await;
+        say(&lines, "wheel_notch", back(&shell).saturating_sub(before));
+    }
+
     // DECCOLM (mode 3, allowed by mode 40): the program asks for 132
     // columns. Where the window can resize (Xvfb has no window manager)
     // it does; where it cannot (cage keeps it maximised) the shell answers

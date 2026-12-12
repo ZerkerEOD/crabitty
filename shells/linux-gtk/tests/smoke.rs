@@ -502,6 +502,9 @@ fn check_shell(run: &Run, wayland: bool) {
         assert_eq!(grid, engine, "{key}: frame and engine disagree: {l}");
     }
     if !wayland {
+        // Broken, this shows a notch of a real wheel (through GTK's scroll
+        // controller) that does not scroll `mouse.scroll_lines` (3) lines.
+        assert_eq!(run.want("wheel_notch"), "3", "one wheel notch");
         assert!(run.want("deccolm").starts_with("grid132=true"));
         assert!(run.want("deccolm_reset").starts_with("grid80=true"));
     }

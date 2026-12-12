@@ -258,6 +258,52 @@ by key; lists and single values replace. An unknown key is reported as a warning
 wrong type or a value out of range rejects the whole file, and the settings before it stay in
 force.
 
+## Scrolling
+
+Four settings on the "Clipboard and mouse" page decide how far the mouse wheel and a touchpad
+scroll. Each takes effect at once.
+
+| Setting | Default | In the scrollback, the History tab and the overview | In a program that uses the mouse | With a touchpad |
+|---|---|---|---|---|
+| "Lines per scroll step" (`mouse.scroll_lines`, 1 to 100) | 3 | each notch of the wheel scrolls this many lines | no effect on how many steps the program receives | no effect |
+| "Wheel steps for mouse programs" (`mouse.program_scroll_steps`, 1 to 20) | 1 | no effect | each notch sends the program this many wheel steps | no effect |
+| "Touchpad scroll speed" (`mouse.touchpad_scroll_speed`, 0.1 to 10) | 1 | no effect on the wheel | no effect on the wheel | multiplies how far the touchpad scrolls, everywhere |
+| "Wheel acceleration (1 is off)" (`mouse.scroll_acceleration`, 1 to 10) | 1 | a quick turn of the wheel scrolls up to this many times farther | the same, in wheel steps | no effect |
+
+A program that uses the mouse is one such as an editor, a pager that asked for the mouse, a coding
+assistant or the terminal client (`crabitty attach`). A full-screen program that does not use the
+mouse, such as a pager, may ask for arrow keys instead: it then gets one arrow key for each line,
+and the settings apply to those lines as they do to the scrollback. A touchpad sends such a program one wheel step for every
+three lines your fingers move, times the touchpad speed, whatever "Lines per scroll step" says.
+
+With acceleration above 1, notches up to about six a second go as far as without it. Faster
+notches go farther, up to the value set at about thirty a second. A pause of a quarter of a second,
+or turning the wheel the other way, starts again from the ordinary distance. Sideways scrolling
+is never accelerated.
+
+Three things follow from this:
+
+- Wheel steps above 1 make every program that uses the mouse, editors and the terminal client
+  included, move that many times farther for each notch.
+- Acceleration is for mouse wheels only; a touchpad is not accelerated. macOS already speeds up a
+  classic mouse wheel itself, so on a Mac acceleration comes on top of that.
+- Holding Shift while you turn the wheel scrolls Crabitty's own scrollback, as before, also while a
+  program uses the mouse.
+
+For comparison, one notch of the wheel as measured on Linux in December 2026, with each
+terminal's own defaults:
+
+| Terminal | Lines in a shell | Wheel steps to a program that uses the mouse |
+|---|---|---|
+| Crabitty | 3 | 1 |
+| xterm | 5 | 1 |
+| foot 1.28 | 3 | 1 |
+| Ghostty 1.4 | 3 | 3 |
+| VS Code's terminal | not measured | 1 |
+
+To send three wheel steps for each notch, as Ghostty does, set "Wheel steps for mouse programs"
+to 3.
+
 ## Profiles
 
 A profile is a `[profile.NAME]` table in the file. Each key in it overrides only itself: the
