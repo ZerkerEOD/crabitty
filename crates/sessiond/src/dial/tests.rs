@@ -635,7 +635,13 @@ fn a_wrong_pinned_key_is_surfaced_as_daemon_key_changed() {
         Err(e) => panic!("{e:?}"),
     }
     assert!(l.wait_outcome(DialOutcome::KeyChanged));
-    assert_eq!(l.svc.active(), 0);
+    // The dial's thread gives its slot back when it ends, a moment after
+    // it answered the client and noted the outcome.
+    assert!(
+        wait_until(|| l.svc.active() == 0),
+        "the slot is released: {} active",
+        l.svc.active()
+    );
 }
 
 #[test]

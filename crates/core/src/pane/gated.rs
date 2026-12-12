@@ -1566,6 +1566,21 @@ mod tests {
             Pane::spawn_local(self.options(script), Arc::new(Quietly)).expect("spawn")
         }
 
+        /// `script` with its output recorded from the first byte. A
+        /// recording starts when it is switched on, so a program that
+        /// printed before that would be missing from the tape: this one
+        /// waits for a file that is made only once the tape is on.
+        fn spawn_taped(&self, script: &str) -> (Pane, Arc<Tape>) {
+            let gate = self.0.join("taped");
+            let _ = std::fs::remove_file(&gate);
+            let pane = self.spawn(&format!(
+                "while [ ! -e taped ]; do sleep 0.02; done; {script}"
+            ));
+            let tape = Tape::on(&pane);
+            std::fs::write(&gate, b"").expect("the start file");
+            (pane, tape)
+        }
+
         /// An interactive shell that ignores the hang-up signal and waits
         /// at its prompt, with its process id: only its terminal going
         /// away ends it.
@@ -1618,6 +1633,26 @@ mod tests {
 
         fn len(&self) -> usize {
             lock(&self.bytes).len()
+        }
+
+        /// Waits until the tape ends with `end`; if it does not, says what
+        /// the tape holds, so a failure shows what the program printed.
+        #[track_caller]
+        fn until_ends_with(&self, what: &str, end: &[u8]) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !lock(&self.bytes).ends_with(end) {
+                if Instant::now() >= deadline {
+                    let b = lock(&self.bytes);
+                    let tail = &b[b.len().saturating_sub(200)..];
+                    panic!(
+                        "timed out waiting for {what}: the tape holds {} bytes, {} gaps, and ends {:?}",
+                        b.len(),
+                        self.gaps.load(Ordering::SeqCst),
+                        String::from_utf8_lossy(tail)
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -1706,12 +1741,11 @@ mod tests {
         let home = Home::new();
         // Echo off before the go, so the recording holds the program's
         // output only (the echo of typed keys is left out of recordings).
-        let pane = home.spawn(&format!(
+        let (pane, tape) = home.spawn_taped(&format!(
             "stty -echo; printf set; read go; i=0; while [ $i -lt {LINES} ]; do \
              printf '%06d:%0400d\\n' $i 0; i=$((i+1)); done"
         ));
-        let tape = Tape::on(&pane);
-        until("echo to be off", || lock(&tape.bytes).ends_with(b"set"));
+        tape.until_ends_with("echo to be off", b"set");
         pane.write(b"go\n".to_vec());
         let mut expect = b"set".to_vec();
         for i in 0..LINES {
@@ -1861,10 +1895,10 @@ mod tests {
         // reads nothing for a while, so the writer stops in mid-buffer.
         // Echo is off before the go: the recording holds the program's
         // output only (the echo of typed keys is left out of recordings).
-        let pane = home
-            .spawn("stty -echo; printf set; read go; stty raw -echo; printf ready; sleep 1; cat");
-        let tape = Tape::on(&pane);
-        until("echo to be off", || lock(&tape.bytes).ends_with(b"set"));
+        let (pane, tape) = home.spawn_taped(
+            "stty -echo; printf set; read go; stty raw -echo; printf ready; sleep 1; cat",
+        );
+        tape.until_ends_with("echo to be off", b"set");
         pane.write(b"go\n".to_vec());
         until("the program to be ready", || {
             lock(&tape.bytes).ends_with(b"ready")
