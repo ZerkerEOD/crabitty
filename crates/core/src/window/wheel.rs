@@ -10,7 +10,8 @@
 //! The rule: a pause of more than [`PAUSE`] or a change of direction
 //! starts again from nothing, and that notch is not multiplied. Otherwise
 //! the pace is [`KEEP`] of the old pace plus the rest of the notches per
-//! second since the last event (the time held at least [`MIN_GAP`]). Up
+//! second since the last event (the time held at least [`MIN_GAP`], the
+//! rate at most [`RATE_CAP`]). Up
 //! to [`SLOW`] notches a second nothing changes; from there the factor
 //! rises in a straight line to the most allowed at [`FAST`] notches a
 //! second, and stays there above it.
@@ -38,9 +39,11 @@ const SLOW: f64 = 6.0;
 /// the wheel hard crosses long output quickly.
 const FAST: f64 = 30.0;
 
-/// The highest pace remembered, in notches a second: an absurd amount in
-/// one event cannot grow the pace without bound.
-const MAX_PACE: f64 = 1000.0;
+/// The fastest turn one event counts as, in notches a second: twice
+/// [`FAST`]. One very short gap (two notches handled together, or many
+/// notches in one event) then cannot take the wheel from rest to the
+/// farthest distance; it takes a second quick notch.
+const RATE_CAP: f64 = 2.0 * FAST;
 
 /// How fast the wheel has been turning (see the module).
 #[derive(Clone, Debug, Default)]
@@ -78,12 +81,12 @@ impl WheelPace {
             self.pace = 0.0;
             return 1.0;
         };
-        let rate = (notches.abs() / gap).min(MAX_PACE);
-        self.pace = (KEEP * self.pace + (1.0 - KEEP) * rate).clamp(0.0, MAX_PACE);
+        let rate = (notches.abs() / gap).min(RATE_CAP);
+        self.pace = (KEEP * self.pace + (1.0 - KEEP) * rate).clamp(0.0, RATE_CAP);
         if self.pace <= SLOW {
             return 1.0;
         }
-        // Finite: the pace is at most `MAX_PACE` and `max` is finite.
+        // Finite: the pace is at most `RATE_CAP` and `max` is finite.
         let f = 1.0 + (max - 1.0) * ((self.pace - SLOW) / (FAST - SLOW));
         f.clamp(1.0, max)
     }
@@ -226,7 +229,24 @@ mod tests {
         assert!(f.iter().all(|&x| x == 1.0), "{f:?}");
         let on = p.factor(start + Duration::from_millis(300), 1.0, 4.0);
         assert!(on < 4.0, "{on}");
+        // The turn goes on at the same speed: now it is as far as allowed.
         let on = p.factor(start + Duration::from_millis(310), 1.0, 4.0);
-        assert!(on < 4.0, "{on}");
+        assert_eq!(on, 4.0);
+    }
+
+    #[test]
+    fn one_short_gap_does_not_reach_the_most_allowed_from_rest() {
+        // Broken, this shows two notches handled a millisecond apart (a
+        // busy window, or a wheel that sends two at once) jumping straight
+        // to the farthest distance, where it takes a second quick notch.
+        for notches in [1.0, 2.0, 50.0] {
+            let mut p = WheelPace::default();
+            let t = Instant::now();
+            assert_eq!(p.factor(t, notches, 4.0), 1.0);
+            let second = p.factor(t + Duration::from_millis(1), notches, 4.0);
+            assert!(second > 1.0 && second < 4.0, "{notches}: {second}");
+            let third = p.factor(t + Duration::from_millis(2), notches, 4.0);
+            assert_eq!(third, 4.0, "{notches}");
+        }
     }
 }
