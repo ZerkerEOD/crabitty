@@ -129,7 +129,13 @@ mod tests {
         // not rising in a straight line: at 18 notches a second, halfway
         // between 6 and 30, a most of 4 gives 2.5.
         let mut p = WheelPace::default();
-        let f = turn(&mut p, Instant::now(), Duration::from_micros(55_556), 60, 4.0);
+        let f = turn(
+            &mut p,
+            Instant::now(),
+            Duration::from_micros(55_556),
+            60,
+            4.0,
+        );
         let last = *f.last().unwrap();
         assert!(last > 1.0 && last < 4.0, "{f:?}");
         assert!((last - 2.5).abs() < 1e-3, "{last}");

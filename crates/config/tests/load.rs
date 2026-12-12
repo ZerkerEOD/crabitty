@@ -91,7 +91,10 @@ fn the_scrolling_keys_refuse_values_outside_their_ranges() {
     ] {
         let l = parse_str(&format!("[mouse]\n{key} = {good}\n"), Layer::User)
             .unwrap_or_else(|r| panic!("mouse.{key} = {good}: {:#?}", r.diagnostics));
-        assert!(crabitty_config::validate(&l.config).is_ok(), "{key} = {good}");
+        assert!(
+            crabitty_config::validate(&l.config).is_ok(),
+            "{key} = {good}"
+        );
     }
 }
 
