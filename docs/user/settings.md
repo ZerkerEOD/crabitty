@@ -273,8 +273,9 @@ scroll. Each takes effect at once.
 A program that uses the mouse is one such as an editor, a pager that asked for the mouse, a coding
 assistant or the terminal client (`crabitty attach`). A full-screen program that does not use the
 mouse, such as a pager, may ask for arrow keys instead: it then gets one arrow key for each line,
-and the settings apply to those lines as they do to the scrollback. A touchpad sends such a program one wheel step for every
-three lines your fingers move, times the touchpad speed, whatever "Lines per scroll step" says.
+and the settings apply to those lines as they do to the scrollback. A touchpad sends a program
+that uses the mouse one wheel step for every three lines your fingers move, times the touchpad
+speed, whatever "Lines per scroll step" says.
 
 With acceleration above 1, notches up to about six a second go as far as without it. Faster
 notches go farther, up to the value set at about thirty a second. A pause of a quarter of a second,
@@ -290,19 +291,9 @@ Three things follow from this:
 - Holding Shift while you turn the wheel scrolls Crabitty's own scrollback, as before, also while a
   program uses the mouse.
 
-For comparison, one notch of the wheel as measured on Linux in December 2026, with each
-terminal's own defaults:
-
-| Terminal | Lines in a shell | Wheel steps to a program that uses the mouse |
-|---|---|---|
-| Crabitty | 3 | 1 |
-| xterm | 5 | 1 |
-| foot 1.28 | 3 | 1 |
-| Ghostty 1.4 | 3 | 3 |
-| VS Code's terminal | not measured | 1 |
-
-To send three wheel steps for each notch, as Ghostty does, set "Wheel steps for mouse programs"
-to 3.
+Terminals differ in how many wheel steps they send a program for one notch: most send one, some
+send three. If such programs scroll more slowly here than in the terminal you are used to, set
+"Wheel steps for mouse programs" to 3.
 
 ## Profiles
 

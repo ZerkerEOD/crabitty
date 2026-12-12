@@ -819,6 +819,9 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
         wait(patient(3), || back(&shell) > before).await;
         sleep(200).await;
         say(&lines, "wheel_notch", back(&shell).saturating_sub(before));
+        // And down again: the steps below read the bottom of the screen.
+        let _ = tool("xdotool", &["click", "5"]).await;
+        wait(patient(3), || back(&shell) == before).await;
     }
 
     // DECCOLM (mode 3, allowed by mode 40): the program asks for 132
