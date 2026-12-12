@@ -129,6 +129,12 @@ fn right_click_buttons() -> Vec<String> {
     ]
 }
 
+/// Lines (or columns) of touchpad travel for one wheel report to a program
+/// that takes the mouse: the rate of the default `mouse.scroll_lines`, kept
+/// apart from that setting so that more lines per notch do not slow a
+/// touchpad down in such programs.
+const TOUCHPAD_REPORT_LINES: f64 = 3.0;
+
 /// Said in a banner instead when the shell cannot show the bar.
 const RIGHT_CLICK_NOTE: &str = "This program asked for the mouse, so a right-click opens this \
      menu and Shift+right-click gives the click to the program. You can change this at any \
@@ -1444,6 +1450,23 @@ impl TerminalWindow {
     }
 
     fn scroll(&mut self, host: &mut dyn Host, s: ScrollInput) {
+        self.scroll_at(host, s, Instant::now());
+    }
+
+    /// The wheel or the touchpad at `now`. The speed settings apply first
+    /// ([`Self::paced`]), so one rule reaches every place the wheel goes:
+    /// the overview, a view tab, and the pane under the pointer (its
+    /// scrollback, a program that takes the mouse, or arrow keys).
+    pub(super) fn scroll_at(&mut self, host: &mut dyn Host, s: ScrollInput, now: Instant) {
+        let s = self.paced(s, now);
+        // The overview takes the wheel while it is open, unless the
+        // palette is over it (`overview`).
+        if self.overview.is_some() {
+            if self.palette.is_none() {
+                self.overview_scroll(host, &s);
+            }
+            return;
+        }
         if self.view_scroll(host, &s) {
             return;
         }
@@ -1463,9 +1486,15 @@ impl TerminalWindow {
         if s.columns.is_finite() && s.columns != 0.0 {
             self.mouse.hscroll_accum = (self.mouse.hscroll_accum + s.columns).clamp(-1e6, 1e6);
             if report {
-                // One wheel-left/right report per notch (buttons 6 and 7).
-                let steps = (self.mouse.hscroll_accum / per_notch).trunc();
-                self.mouse.hscroll_accum -= steps * per_notch;
+                // One wheel-left/right report (buttons 6 and 7) per notch,
+                // or per `TOUCHPAD_REPORT_LINES` columns of a touchpad.
+                let unit = if s.precise {
+                    TOUCHPAD_REPORT_LINES
+                } else {
+                    per_notch
+                };
+                let steps = (self.mouse.hscroll_accum / unit).trunc();
+                self.mouse.hscroll_accum -= steps * unit;
                 let button = if steps > 0.0 {
                     MouseButton::WheelLeft
                 } else {
@@ -1483,14 +1512,24 @@ impl TerminalWindow {
         self.mouse.scroll_accum = (self.mouse.scroll_accum + s.lines).clamp(-1e6, 1e6);
         let arrows = !report && alt_screen && alt_scroll && !shift;
         if report || arrows {
-            // Tracking: one wheel event per notch; alternate scroll: one
-            // arrow key per line.
-            let unit = if report { per_notch } else { 1.0 };
-            let steps = (self.mouse.scroll_accum / unit).trunc();
+            // Tracking: `mouse.program_scroll_steps` wheel reports per
+            // notch of the wheel, one per `TOUCHPAD_REPORT_LINES` lines of
+            // a touchpad; alternate scroll: one arrow key per line.
+            let (count, unit) = if !report {
+                (1.0, 1.0)
+            } else if s.precise {
+                (1.0, TOUCHPAD_REPORT_LINES)
+            } else {
+                let steps = self.config.mouse.program_scroll_steps.clamp(1, 20);
+                (f64::from(steps), per_notch)
+            };
+            // `count` reports for each `unit` lines, in that order so that
+            // whole numbers stay exact.
+            let steps = (self.mouse.scroll_accum * count / unit).trunc();
             if steps == 0.0 {
                 return;
             }
-            self.mouse.scroll_accum -= steps * unit;
+            self.mouse.scroll_accum -= steps * unit / count;
             let button = if steps > 0.0 {
                 MouseButton::WheelUp
             } else {
@@ -1505,6 +1544,32 @@ impl TerminalWindow {
         }
         self.mouse.scroll_accum -= lines;
         self.scroll_and_redraw(host, id, lines as i64);
+    }
+
+    /// `s` with the speed settings applied: a touchpad's amounts times
+    /// `mouse.touchpad_scroll_speed`; a wheel's lines times the factor of
+    /// `mouse.scroll_acceleration` for how fast it turns ([`WheelPace`]).
+    /// A wheel's horizontal amount is not accelerated. With the defaults
+    /// the amounts are unchanged.
+    ///
+    /// [`WheelPace`]: super::wheel::WheelPace
+    fn paced(&mut self, mut s: ScrollInput, now: Instant) -> ScrollInput {
+        let m = &self.config.mouse;
+        if s.precise {
+            let speed = f64::from(m.touchpad_scroll_speed);
+            let speed = if speed.is_finite() {
+                speed.clamp(0.1, 10.0)
+            } else {
+                1.0
+            };
+            s.lines *= speed;
+            s.columns *= speed;
+        } else if s.lines.is_finite() && s.lines != 0.0 {
+            let notches = s.lines / f64::from(m.scroll_lines.max(1));
+            let max = f64::from(m.scroll_acceleration);
+            s.lines *= self.mouse.pace.factor(now, notches, max);
+        }
+        s
     }
 
     /// Encodes `steps` presses of a wheel button at the pointer (as mouse
@@ -1648,3 +1713,7 @@ impl TerminalWindow {
 #[cfg(test)]
 #[path = "right_click_tests.rs"]
 mod right_click_tests;
+
+#[cfg(test)]
+#[path = "wheel_tests.rs"]
+mod wheel_tests;

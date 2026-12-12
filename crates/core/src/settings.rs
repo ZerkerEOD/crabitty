@@ -1566,6 +1566,21 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ),
     ("mouse.scroll_lines", "clipboard", "Lines per scroll step"),
     (
+        "mouse.program_scroll_steps",
+        "clipboard",
+        "Wheel steps for mouse programs",
+    ),
+    (
+        "mouse.touchpad_scroll_speed",
+        "clipboard",
+        "Touchpad scroll speed",
+    ),
+    (
+        "mouse.scroll_acceleration",
+        "clipboard",
+        "Wheel acceleration (1 is off)",
+    ),
+    (
         "mouse.right_click",
         "clipboard",
         "Right-click in mouse programs",
@@ -3030,6 +3045,84 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// The three scrolling settings are rows of "Clipboard and mouse",
+    /// right after "Lines per scroll step", with number controls over
+    /// their ranges, the defaults shown, and taking effect at once.
+    /// Broken, this shows a scrolling setting a person cannot find or
+    /// change in the settings window, out of place, or with a control
+    /// that offers values the file refuses.
+    #[test]
+    fn the_scrolling_rows_follow_lines_per_scroll_step() {
+        let m = SettingsModel::build(&Config::default());
+        let row = |p: &str| m.row(p).unwrap_or_else(|| panic!("{p}"));
+        let order: Vec<&str> = m
+            .rows
+            .iter()
+            .filter(|r| r.page == "clipboard")
+            .map(|r| r.path)
+            .collect();
+        let at = order
+            .iter()
+            .position(|p| *p == "mouse.scroll_lines")
+            .expect("lines per scroll step");
+        assert_eq!(
+            order[at + 1..at + 4],
+            [
+                "mouse.program_scroll_steps",
+                "mouse.touchpad_scroll_speed",
+                "mouse.scroll_acceleration"
+            ]
+        );
+        assert_eq!(
+            row("mouse.program_scroll_steps").title,
+            "Wheel steps for mouse programs"
+        );
+        assert_eq!(
+            row("mouse.touchpad_scroll_speed").title,
+            "Touchpad scroll speed"
+        );
+        assert_eq!(
+            row("mouse.scroll_acceleration").title,
+            "Wheel acceleration (1 is off)"
+        );
+        assert_eq!(
+            row("mouse.program_scroll_steps").widget,
+            Widget::Number {
+                min: 1.0,
+                max: 20.0,
+                integer: true
+            }
+        );
+        assert_eq!(
+            row("mouse.touchpad_scroll_speed").widget,
+            Widget::Number {
+                min: 0.1,
+                max: 10.0,
+                integer: false
+            }
+        );
+        assert_eq!(
+            row("mouse.scroll_acceleration").widget,
+            Widget::Number {
+                min: 1.0,
+                max: 10.0,
+                integer: false
+            }
+        );
+        assert_eq!(
+            row("mouse.program_scroll_steps").current,
+            Some(Value::Integer(1))
+        );
+        for p in [
+            "mouse.program_scroll_steps",
+            "mouse.touchpad_scroll_speed",
+            "mouse.scroll_acceleration",
+        ] {
+            assert_eq!(row(p).when(), When::AtOnce, "{p}");
+            assert!(row(p).note.is_none(), "{p}");
+        }
     }
 
     /// The status bar, the overview and the right-click rule have their

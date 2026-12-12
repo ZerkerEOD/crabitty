@@ -307,6 +307,13 @@ impl T {
             .unwrap_or_default()
     }
 
+    /// Rows the view's pane is scrolled back from its newest end.
+    fn scrolled_back(&self) -> u32 {
+        let st = self.w.pane_state(self.pane()).unwrap();
+        let t = st.pane.lock();
+        st.scroll_back_in(&t)
+    }
+
     /// The surface point of the middle of viewport cell (col, row) of the
     /// view's pane.
     fn cell(&self, col: u16, row: u16) -> (f64, f64) {
@@ -1143,4 +1150,37 @@ fn view_facts_say_what_the_tab_shows_and_which_hit_and_block_are_selected() {
         f.rows
     );
     t.w.shutdown();
+}
+
+#[test]
+fn the_wheel_in_a_view_tab_follows_wheel_acceleration() {
+    // Broken, this shows the History tab and the other view tabs left out
+    // of wheel acceleration, or slow notches (400 ms apart) or acceleration
+    // at 1 changing how far they scroll.
+    let moved = |max: f32, every: Duration| {
+        let mut t = with_timeline(100, 2, false);
+        t.w.config.mouse.scroll_acceleration = max;
+        let (x, y) = t.cell(1, 1);
+        let start = Instant::now();
+        for i in 0..10u32 {
+            let s = ScrollInput {
+                lines: 3.0,
+                columns: 0.0,
+                x,
+                y,
+                mods: Modifiers::NONE,
+                precise: false,
+            };
+            t.w.scroll_at(&mut t.host, s, start + every * i);
+        }
+        let back = t.scrolled_back();
+        t.w.shutdown();
+        back
+    };
+    let fast = Duration::from_millis(20);
+    let slow = Duration::from_millis(400);
+    assert_eq!(moved(1.0, fast), 30);
+    assert_eq!(moved(4.0, slow), 30);
+    let accelerated = moved(4.0, fast);
+    assert!(accelerated > 30, "{accelerated}");
 }

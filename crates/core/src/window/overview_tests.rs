@@ -1737,3 +1737,58 @@ fn the_hint_stays_when_a_banner_shows() {
     assert!(lines[0].starts_with("Enter: go there"));
     a.render();
 }
+
+/// `n` sessions of one tab of one pane each.
+fn many(n: u64) -> OverviewTree {
+    let sessions = (1..=n)
+        .flat_map(|i| match tree(i, &format!("s{i}"), i, i) {
+            OverviewTree::Tree { sessions, .. } => sessions,
+            OverviewTree::Flat(_) => Vec::new(),
+        })
+        .collect();
+    OverviewTree::Tree {
+        sessions,
+        truncated: false,
+    }
+}
+
+#[test]
+fn the_wheel_in_the_overview_follows_wheel_acceleration() {
+    // Broken, this shows the overview's list left out of wheel
+    // acceleration, or slow notches (400 ms apart) or acceleration at 1
+    // changing how far it scrolls.
+    let moved = |max: f32, every: Duration| {
+        let fake = Fake::default();
+        fake.with(|d| {
+            d.trees.insert(OverviewTarget::Local, Ok(many(150)));
+        });
+        fake.install();
+        let mut a = Win::new();
+        a.w.config.mouse.scroll_acceleration = max;
+        a.wake();
+        a.act("open_overview");
+        a.wake();
+        assert!(a.rows().len() >= 150, "{}", a.rows().len());
+        let before = a.w.overview_test_top().expect("open");
+        let start = Instant::now();
+        for i in 0..10u32 {
+            // Down the list: towards later rows.
+            let s = ScrollInput {
+                lines: -3.0,
+                columns: 0.0,
+                x: 300.0,
+                y: 300.0,
+                mods: Modifiers::NONE,
+                precise: false,
+            };
+            a.w.scroll_at(&mut a.host, s, start + every * i);
+        }
+        a.w.overview_test_top().expect("still open") - before
+    };
+    let fast = Duration::from_millis(20);
+    let slow = Duration::from_millis(400);
+    assert_eq!(moved(1.0, fast), 30);
+    assert_eq!(moved(4.0, slow), 30);
+    let accelerated = moved(4.0, fast);
+    assert!(accelerated > 30, "{accelerated}");
+}

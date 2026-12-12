@@ -626,6 +626,12 @@ impl TerminalWindow {
         });
     }
 
+    /// The first tree row shown, while the overview is open (tests).
+    #[cfg(test)]
+    pub(super) fn overview_test_top(&self) -> Option<usize> {
+        self.overview.as_ref().map(|st| st.top)
+    }
+
     /// Keys for the overview as the keyboard gives them (tests).
     #[cfg(test)]
     pub(super) fn overview_keys_for_test(&mut self, host: &mut dyn Host, keys: Vec<OverviewKey>) {
@@ -1378,8 +1384,9 @@ impl TerminalWindow {
     // ------------------------------------------------------------- input
 
     /// An input event while the overview is open: `true` when the overview
-    /// took it (every key, typed text and pointer event; a focus change
-    /// and the palette's keys and pre-edit go on).
+    /// took it (every key, typed text and pointer event; a focus change,
+    /// the palette's keys and pre-edit, and the wheel, which `scroll_at`
+    /// gives the overview after the speed settings, go on).
     pub(super) fn overview_input(&mut self, host: &mut dyn Host, event: &InputEvent) -> bool {
         if self.overview.is_none() {
             return false;
@@ -1411,12 +1418,9 @@ impl TerminalWindow {
                 }
                 true
             }
-            InputEvent::Scroll(s) => {
-                if !palette {
-                    self.overview_scroll(host, s);
-                }
-                true
-            }
+            // The wheel is paced first and then given to the overview by
+            // `scroll_at`.
+            InputEvent::Scroll(_) => false,
         }
     }
 
@@ -1585,7 +1589,9 @@ impl TerminalWindow {
         (index < st.model.rows().len()).then_some(index)
     }
 
-    fn overview_scroll(&mut self, host: &mut dyn Host, s: &ScrollInput) {
+    /// The wheel while the overview is open and the palette is not: the
+    /// tree scrolls (`scroll_at` gives it the paced amount).
+    pub(super) fn overview_scroll(&mut self, host: &mut dyn Host, s: &ScrollInput) {
         if !s.lines.is_finite() || s.lines == 0.0 {
             return;
         }

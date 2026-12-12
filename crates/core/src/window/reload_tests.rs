@@ -587,6 +587,12 @@ const READ_ON_USE: &[(&str, &str)] = &[
     ("clipboard.confirm_multiline_paste", "each paste"),
     ("mouse.hide_while_typing", "each key"),
     ("mouse.scroll_lines", "each wheel step"),
+    (
+        "mouse.program_scroll_steps",
+        "each wheel step a program that uses the mouse receives",
+    ),
+    ("mouse.touchpad_scroll_speed", "each touchpad movement"),
+    ("mouse.scroll_acceleration", "each wheel step"),
     ("mouse.right_click", "each right click"),
     ("selection.word_separators", "each selection and each frame"),
     ("tabs.new_tab_position", "each layout change (apply_intent)"),

@@ -83,6 +83,7 @@ mod toast;
 mod views;
 #[cfg(test)]
 mod views_tests;
+mod wheel;
 
 pub use auto::{
     FellBack, Kept, SESSION_TAB_MOVE_REFUSED, fell_back_quietly, fell_back_reason, fell_back_text,
@@ -269,6 +270,8 @@ struct MouseState {
     scroll_accum: f64,
     /// Fractional horizontal wheel columns not yet used.
     hscroll_accum: f64,
+    /// How fast the wheel has been turning (`mouse.scroll_acceleration`).
+    pace: wheel::WheelPace,
     /// Selection autoscroll while a drag is above (`> 0`, lines per step
     /// towards older output) or below (`< 0`) the grid.
     autoscroll: i64,
