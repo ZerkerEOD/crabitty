@@ -199,6 +199,15 @@ confirm_multiline_paste = true
 hide_while_typing = true
 # Lines per wheel notch, 1 to 100. (live)
 scroll_lines = 3
+# Wheel reports a program that uses the mouse (an editor, say) receives
+# for each notch, 1 to 20. Every such program then scrolls that many times
+# farther. (live)
+program_scroll_steps = 1
+# Multiplies touchpad scrolling everywhere, 0.1 to 10. (live)
+touchpad_scroll_speed = 1.0
+# The most a wheel notch is multiplied by when the wheel turns quickly,
+# 1 to 10; 1 is off. Touchpads are not accelerated. (live)
+scroll_acceleration = 1.0
 # A right-click while a program in the pane uses the mouse (editors, coding
 # assistants): "ask" opens the menu and asks once which you want, keeping
 # the answer here; "menu" opens the menu; "program" passes the click on.

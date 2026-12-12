@@ -323,6 +323,21 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("clipboard.confirm_multiline_paste", Bool),
     ("mouse.hide_while_typing", Bool),
     ("mouse.scroll_lines", Int { min: 1, max: 100 }),
+    ("mouse.program_scroll_steps", Int { min: 1, max: 20 }),
+    (
+        "mouse.touchpad_scroll_speed",
+        Float {
+            min: 0.1,
+            max: 10.0,
+        },
+    ),
+    (
+        "mouse.scroll_acceleration",
+        Float {
+            min: 1.0,
+            max: 10.0,
+        },
+    ),
     ("mouse.right_click", Kind::Enum(&["ask", "menu", "program"])),
     ("selection.word_separators", Str),
     ("tabs.show", Kind::Enum(&["auto", "always", "never"])),

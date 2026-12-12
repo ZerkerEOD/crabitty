@@ -1634,6 +1634,10 @@ pub fn validate(config: &Config) -> Result<(), String> {
     // `scrollback.lines` and `scrollback.max_memory`: every value of their
     // types is valid (a number of lines or bytes, or no limit).
     int("mouse.scroll_lines", i64::from(c.mouse.scroll_lines))?;
+    int(
+        "mouse.program_scroll_steps",
+        i64::from(c.mouse.program_scroll_steps),
+    )?;
     int("splits.divider_width", i64::from(c.splits.divider_width))?;
     int("search.max_matches", i64::from(c.search.max_matches))?;
     int("parking.preview_rows", i64::from(c.parking.preview_rows))?;
@@ -1646,6 +1650,8 @@ pub fn validate(config: &Config) -> Result<(), String> {
         ("colors.minimum_contrast", c.colors.minimum_contrast),
         ("window.opacity", c.window.opacity),
         ("splits.inactive_dim", c.splits.inactive_dim),
+        ("mouse.touchpad_scroll_speed", c.mouse.touchpad_scroll_speed),
+        ("mouse.scroll_acceleration", c.mouse.scroll_acceleration),
     ] {
         let (min, max) = keys::float_range(path);
         let v = f64::from(value);
@@ -1741,6 +1747,15 @@ mod tests {
             Box::new(|c| c.window.rows = 0),
             Box::new(|c| c.window.padding = 201),
             Box::new(|c| c.mouse.scroll_lines = 0),
+            Box::new(|c| c.mouse.program_scroll_steps = 0),
+            Box::new(|c| c.mouse.program_scroll_steps = 21),
+            Box::new(|c| c.mouse.touchpad_scroll_speed = 0.05),
+            Box::new(|c| c.mouse.touchpad_scroll_speed = 10.5),
+            Box::new(|c| c.mouse.touchpad_scroll_speed = f32::NAN),
+            Box::new(|c| c.mouse.scroll_acceleration = 0.5),
+            Box::new(|c| c.mouse.scroll_acceleration = 11.0),
+            Box::new(|c| c.mouse.scroll_acceleration = f32::INFINITY),
+            Box::new(|c| c.mouse.scroll_acceleration = f32::NAN),
             Box::new(|c| c.colors.palette = vec![ColorValue::default(); 257]),
             Box::new(|c| c.shell.program = Some("a\0b".into())),
             Box::new(|c| {

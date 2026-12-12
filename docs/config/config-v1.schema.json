@@ -1142,10 +1142,26 @@
           "description": "Hide the mouse pointer while you type.",
           "type": "boolean"
         },
+        "program_scroll_steps": {
+          "default": 1,
+          "description": "How many wheel steps a program that uses the mouse, such as an\neditor, receives for one step of the mouse wheel, from 1 to 20.\nEvery such program then scrolls that many times farther.",
+          "format": "uint16",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
         "right_click": {
           "$ref": "#/$defs/RightClick",
           "default": "ask",
           "description": "What a right-click does while a program in the pane uses the mouse,\nas editors and coding assistants do. \"ask\" opens the menu and asks\nonce which you want, then keeps your answer here; \"menu\" always\nopens the menu; \"program\" passes the click to the program. Holding\nShift while you right-click does the other one. Where no program\nuses the mouse, a right-click always opens the menu."
+        },
+        "scroll_acceleration": {
+          "default": 1.0,
+          "description": "Makes the mouse wheel scroll farther when you turn it quickly, from 1\nto 10: the most one wheel step is multiplied by. 1 turns it off. A\ntouchpad is not changed.",
+          "format": "float",
+          "maximum": 10.0,
+          "minimum": 1.0,
+          "type": "number"
         },
         "scroll_lines": {
           "default": 3,
@@ -1154,6 +1170,14 @@
           "maximum": 100,
           "minimum": 1,
           "type": "integer"
+        },
+        "touchpad_scroll_speed": {
+          "default": 1.0,
+          "description": "Multiplies how far a touchpad scrolls, from 0.1 to 10. At 1 the text\nfollows your fingers; at 2 it moves twice as far.",
+          "format": "float",
+          "maximum": 10.0,
+          "minimum": 0.1,
+          "type": "number"
         }
       },
       "type": "object"
@@ -3075,8 +3099,11 @@
       "$ref": "#/$defs/Mouse",
       "default": {
         "hide_while_typing": true,
+        "program_scroll_steps": 1,
         "right_click": "ask",
-        "scroll_lines": 3
+        "scroll_acceleration": 1.0,
+        "scroll_lines": 3,
+        "touchpad_scroll_speed": 1.0
       },
       "description": "Mouse."
     },

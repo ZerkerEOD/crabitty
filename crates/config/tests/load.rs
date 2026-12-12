@@ -59,6 +59,43 @@ fn wrong_type_points_at_the_value() {
 }
 
 #[test]
+fn the_scrolling_keys_refuse_values_outside_their_ranges() {
+    // Broken, this shows a wheel or touchpad setting that a file can set
+    // to nothing, to a negative or unbounded speed, or to NaN, which the
+    // window would then multiply every scroll by.
+    for (key, bad) in [
+        ("program_scroll_steps", "0"),
+        ("program_scroll_steps", "21"),
+        ("program_scroll_steps", "2.5"),
+        ("touchpad_scroll_speed", "0.05"),
+        ("touchpad_scroll_speed", "10.5"),
+        ("touchpad_scroll_speed", "-1"),
+        ("touchpad_scroll_speed", "nan"),
+        ("touchpad_scroll_speed", "inf"),
+        ("scroll_acceleration", "0.5"),
+        ("scroll_acceleration", "10.01"),
+        ("scroll_acceleration", "nan"),
+        ("scroll_acceleration", "-inf"),
+    ] {
+        let r = parse_str(&format!("[mouse]\n{key} = {bad}\n"), Layer::User);
+        assert!(r.is_err(), "mouse.{key} = {bad} accepted");
+    }
+    // Both ends of each range are accepted.
+    for (key, good) in [
+        ("program_scroll_steps", "1"),
+        ("program_scroll_steps", "20"),
+        ("touchpad_scroll_speed", "0.1"),
+        ("touchpad_scroll_speed", "10"),
+        ("scroll_acceleration", "1.0"),
+        ("scroll_acceleration", "10.0"),
+    ] {
+        let l = parse_str(&format!("[mouse]\n{key} = {good}\n"), Layer::User)
+            .unwrap_or_else(|r| panic!("mouse.{key} = {good}: {:#?}", r.diagnostics));
+        assert!(crabitty_config::validate(&l.config).is_ok(), "{key} = {good}");
+    }
+}
+
+#[test]
 fn out_of_range_points_at_the_value() {
     let d = only_error(parse_str("[cursor]\nblink_interval_ms = 50\n", Layer::User));
     assert_eq!(at(&d), (2, 21), "{d}");

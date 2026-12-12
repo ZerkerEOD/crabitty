@@ -661,6 +661,20 @@ pub struct Mouse {
     /// How many lines one step of the mouse wheel scrolls, from 1 to 100.
     #[schemars(range(min = 1, max = 100))]
     pub scroll_lines: u16,
+    /// How many wheel steps a program that uses the mouse, such as an
+    /// editor, receives for one step of the mouse wheel, from 1 to 20.
+    /// Every such program then scrolls that many times farther.
+    #[schemars(range(min = 1, max = 20))]
+    pub program_scroll_steps: u16,
+    /// Multiplies how far a touchpad scrolls, from 0.1 to 10. At 1 the text
+    /// follows your fingers; at 2 it moves twice as far.
+    #[schemars(range(min = 0.1, max = 10.0))]
+    pub touchpad_scroll_speed: f32,
+    /// Makes the mouse wheel scroll farther when you turn it quickly, from 1
+    /// to 10: the most one wheel step is multiplied by. 1 turns it off. A
+    /// touchpad is not changed.
+    #[schemars(range(min = 1.0, max = 10.0))]
+    pub scroll_acceleration: f32,
     /// What a right-click does while a program in the pane uses the mouse,
     /// as editors and coding assistants do. "ask" opens the menu and asks
     /// once which you want, then keeps your answer here; "menu" always
@@ -675,6 +689,9 @@ impl Default for Mouse {
         Self {
             hide_while_typing: true,
             scroll_lines: 3,
+            program_scroll_steps: 1,
+            touchpad_scroll_speed: 1.0,
+            scroll_acceleration: 1.0,
             right_click: RightClick::Ask,
         }
     }

@@ -203,6 +203,13 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "clipboard.trim_trailing_spaces" => field!(clipboard.trim_trailing_spaces),
         "mouse.hide_while_typing" => field!(mouse.hide_while_typing),
         "mouse.scroll_lines" => field!(mouse.scroll_lines),
+        "mouse.program_scroll_steps" => field!(mouse.program_scroll_steps),
+        "mouse.touchpad_scroll_speed" => {
+            a.mouse.touchpad_scroll_speed.to_bits() != b.mouse.touchpad_scroll_speed.to_bits()
+        }
+        "mouse.scroll_acceleration" => {
+            a.mouse.scroll_acceleration.to_bits() != b.mouse.scroll_acceleration.to_bits()
+        }
         "mouse.right_click" => field!(mouse.right_click),
         "keybinds" => field!(keybinds),
         "theme" => field!(theme),

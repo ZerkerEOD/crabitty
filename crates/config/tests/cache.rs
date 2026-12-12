@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::TempDir;
-use crabitty_config::model::{TabBarMode, WindowStyle};
+use crabitty_config::model::{RightClick, TabBarMode, WindowStyle};
 use crabitty_config::{
     Config, Layer, Sources, decode_snapshot, encode_snapshot, load, parse_str, validate,
 };
@@ -145,7 +145,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 27);
+    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 28);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -320,6 +320,130 @@ fn minimum_contrast_round_trips_through_the_snapshot() {
     assert_eq!(c.colors.minimum_contrast, 4.5);
     let bytes = encode_snapshot(4, &c);
     assert_eq!(decode_snapshot(&bytes, 4), Some(c));
+}
+
+/// The three scrolling keys of `[mouse]` (snapshot version 28) survive the
+/// snapshot.
+#[test]
+fn mouse_scrolling_keys_round_trip_through_the_snapshot() {
+    // Broken, this shows a wheel or touchpad setting that a fast start
+    // loses: the window would scroll at the default pace until the
+    // background re-read.
+    let c = parse_str(
+        "[mouse]\nprogram_scroll_steps = 3\ntouchpad_scroll_speed = 2.5\n\
+         scroll_acceleration = 4\n",
+        Layer::User,
+    )
+    .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+    .config;
+    assert_eq!(c.mouse.program_scroll_steps, 3);
+    assert_eq!(c.mouse.touchpad_scroll_speed, 2.5);
+    assert_eq!(c.mouse.scroll_acceleration, 4.0);
+    let bytes = encode_snapshot(4, &c);
+    assert_eq!(decode_snapshot(&bytes, 4), Some(c));
+}
+
+/// The body a version 27 build wrote for `c`: today's form, with `[mouse]`
+/// as it was then (no scrolling keys besides `scroll_lines`). Postcard
+/// writes a struct as its fields one after the other, so tuples of the
+/// fields in order give the same bytes.
+fn version27_body(c: &Config) -> Vec<u8> {
+    let m = &c.mouse;
+    let head = (
+        &c.version,
+        &c.theme,
+        &c.default_profile,
+        &c.profile,
+        &c.profile_detection,
+        &c.font,
+        &c.colors,
+        &c.cursor,
+        &c.window,
+        &c.shell,
+        &c.scrollback,
+        &c.clipboard,
+    );
+    let mouse = (&m.hide_while_typing, &m.scroll_lines, &m.right_click);
+    let middle = (
+        &c.selection,
+        &c.tabs,
+        &c.splits,
+        &c.search,
+        &c.shell_integration,
+        &c.notifications,
+        &c.links,
+        &c.instance,
+        &c.parking,
+        &c.jobs,
+        &c.restore,
+        &c.layouts,
+        &c.overview,
+        &c.status_bar,
+        &c.plugins,
+        &c.plugin,
+    );
+    let tail = (
+        &c.keybinds,
+        &c.session,
+        &c.sessions,
+        &c.sessiond,
+        &c.client,
+        &c.notify,
+        &c.relay,
+        &c.tmux,
+        &c.broker,
+        &c.services,
+        &c.sync,
+        &c.sharing,
+    );
+    let mut out = postcard::to_allocvec(&head).unwrap();
+    out = postcard::to_extend(&mouse, out).unwrap();
+    out = postcard::to_extend(&middle, out).unwrap();
+    postcard::to_extend(&tail, out).unwrap()
+}
+
+fn version27_snapshot(c: &Config, fingerprint: u64) -> Vec<u8> {
+    let mut out = crabitty_config::SNAPSHOT_MAGIC.to_vec();
+    let header = (
+        27u32,
+        crabitty_config::SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION").to_owned(),
+        fingerprint,
+    );
+    out.extend(postcard::to_allocvec(&header).unwrap());
+    out.extend(version27_body(c));
+    out
+}
+
+#[test]
+fn a_version_27_snapshot_loads_with_the_scrolling_keys_at_their_defaults() {
+    // Broken, this shows a start after the update that throws the snapshot
+    // away (a slower start) or reads `[mouse]` and what follows it from the
+    // wrong bytes.
+    let mut want = sample();
+    want.mouse.hide_while_typing = false;
+    want.mouse.scroll_lines = 7;
+    want.mouse.right_click = RightClick::Menu;
+    want.tabs.show = TabBarMode::Always;
+    // The version 27 body is today's less the three new keys of `[mouse]`.
+    assert_eq!(
+        postcard::to_allocvec(&want).unwrap().len(),
+        version27_body(&want).len() + 9,
+        "today's form adds a varint 1 and two 4-byte numbers to [mouse]"
+    );
+    let migrated = decode_snapshot(&version27_snapshot(&want, 7), 7).expect("migrated");
+    assert_eq!(migrated, want);
+    assert_eq!(migrated.mouse.program_scroll_steps, 1);
+    assert_eq!(migrated.mouse.touchpad_scroll_speed, 1.0);
+    assert_eq!(migrated.mouse.scroll_acceleration, 1.0);
+    assert_eq!(migrated.mouse.scroll_lines, 7);
+    assert_eq!(migrated.mouse.right_click, RightClick::Menu);
+    // Another fingerprint, or a cut body, is still "no snapshot".
+    assert_eq!(decode_snapshot(&version27_snapshot(&want, 7), 8), None);
+    let good = version27_snapshot(&want, 3);
+    for cut in 0..good.len() {
+        assert_eq!(decode_snapshot(&good[..cut], 3), None, "cut at {cut}");
+    }
 }
 
 /// The keys for programs that control a session (snapshot version 17)

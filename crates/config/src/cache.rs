@@ -53,12 +53,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `[overview]`, `[status_bar]`, `mouse.right_click` and
 /// `sessiond.status_command`, and `sessions.on_idle_close` defaults to
 /// ask (a snapshot holds defaults too). 27: `parking.restore_replaces`
-/// removed.
-/// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 26 snapshot is not
-/// migrated and is simply not used (the header also names the build, so it
-/// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 27;
+/// removed. 28: `mouse.program_scroll_steps`, `mouse.touchpad_scroll_speed`
+/// and `mouse.scroll_acceleration`.
+/// Version 5, 6 and 27 snapshots are migrated (the `v5`, `v6` and `v27`
+/// modules: the new keys take their defaults); a version 7 to 26 snapshot
+/// is not migrated and is simply not used (the header also names the build,
+/// so it only ever served starts of the same build).
+pub const SNAPSHOT_VERSION: u32 = 28;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -114,6 +115,10 @@ pub fn decode_snapshot(bytes: &[u8], sources_fingerprint: u64) -> Option<Config>
             return None;
         }
         match header.snapshot_version {
+            v27::SNAPSHOT_VERSION => {
+                let (old, rest) = postcard::take_from_bytes::<v27::Config>(rest).ok()?;
+                (old.into(), rest)
+            }
             v6::SNAPSHOT_VERSION => {
                 let (old, rest) = postcard::take_from_bytes::<v6::Config>(rest).ok()?;
                 (old.into(), rest)
@@ -538,6 +543,114 @@ mod v6 {
     }
 }
 
+/// The snapshot form of version 27 (before the three scrolling keys of
+/// `[mouse]`), decoded and migrated: those keys take their defaults. Only
+/// `Mouse` changed shape; every other section is today's type. Postcard is
+/// not self-describing, so this mirrors the version 27 field order exactly.
+mod v27 {
+    use std::collections::BTreeMap;
+
+    use serde::Deserialize;
+
+    use crate::ActionRef;
+    use crate::model as m;
+
+    pub(super) const SNAPSHOT_VERSION: u32 = 27;
+
+    #[derive(Deserialize)]
+    pub(super) struct Config {
+        version: u32,
+        theme: m::ThemeSetting,
+        default_profile: Option<String>,
+        profile: BTreeMap<String, m::Profile>,
+        profile_detection: m::ProfileDetection,
+        font: m::Font,
+        colors: m::Colors,
+        cursor: m::Cursor,
+        window: m::Window,
+        shell: m::Shell,
+        scrollback: m::Scrollback,
+        clipboard: m::Clipboard,
+        mouse: super::Mouse27,
+        selection: m::Selection,
+        tabs: m::Tabs,
+        splits: m::Splits,
+        search: m::Search,
+        shell_integration: m::ShellIntegration,
+        notifications: m::Notifications,
+        links: m::Links,
+        instance: m::Instance,
+        parking: m::Parking,
+        jobs: m::Jobs,
+        restore: m::Restore,
+        layouts: m::Layouts,
+        overview: m::Overview,
+        status_bar: m::StatusBar,
+        plugins: m::Plugins,
+        plugin: BTreeMap<String, crate::plugin::PluginTable>,
+        keybinds: BTreeMap<String, ActionRef>,
+        session: m::Session,
+        sessions: m::Sessions,
+        sessiond: m::Sessiond,
+        client: m::Client,
+        notify: m::Notify,
+        relay: m::Relay,
+        tmux: m::Tmux,
+        broker: m::Broker,
+        services: m::Services,
+        sync: m::SettingsSync,
+        sharing: m::Sharing,
+    }
+
+    impl From<Config> for m::Config {
+        fn from(c: Config) -> Self {
+            Self {
+                version: c.version,
+                theme: c.theme,
+                default_profile: c.default_profile,
+                profile: c.profile,
+                profile_detection: c.profile_detection,
+                font: c.font,
+                colors: c.colors,
+                cursor: c.cursor,
+                window: c.window,
+                shell: c.shell,
+                scrollback: c.scrollback,
+                clipboard: c.clipboard,
+                mouse: c.mouse.into(),
+                selection: c.selection,
+                tabs: c.tabs,
+                splits: c.splits,
+                search: c.search,
+                shell_integration: c.shell_integration,
+                notifications: c.notifications,
+                links: c.links,
+                instance: c.instance,
+                parking: c.parking,
+                jobs: c.jobs,
+                restore: c.restore,
+                layouts: c.layouts,
+                overview: c.overview,
+                status_bar: c.status_bar,
+                plugins: c.plugins,
+                plugin: c.plugin,
+                keybinds: c.keybinds,
+                session: c.session,
+                sessions: c.sessions,
+                sessiond: c.sessiond,
+                client: c.client,
+                notify: c.notify,
+                relay: c.relay,
+                tmux: c.tmux,
+                broker: c.broker,
+                services: c.services,
+                sync: c.sync,
+                sharing: c.sharing,
+            }
+        }
+    }
+}
+
 /// `[parking]` up to snapshot version 26: with `restore_replaces`, which
 /// nothing read and which is gone.
 #[derive(Deserialize)]
@@ -581,6 +694,27 @@ impl From<Mouse25> for crate::model::Mouse {
         Self {
             hide_while_typing: m.hide_while_typing,
             scroll_lines: m.scroll_lines,
+            ..Self::default()
+        }
+    }
+}
+
+/// `[mouse]` of snapshot versions 26 and 27: without the three scrolling
+/// keys (`program_scroll_steps`, `touchpad_scroll_speed`,
+/// `scroll_acceleration`).
+#[derive(Deserialize)]
+struct Mouse27 {
+    hide_while_typing: bool,
+    scroll_lines: u16,
+    right_click: crate::model::RightClick,
+}
+
+impl From<Mouse27> for crate::model::Mouse {
+    fn from(m: Mouse27) -> Self {
+        Self {
+            hide_while_typing: m.hide_while_typing,
+            scroll_lines: m.scroll_lines,
+            right_click: m.right_click,
             ..Self::default()
         }
     }
