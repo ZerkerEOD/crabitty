@@ -87,7 +87,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
-          cargo test --no-fail-fast -p crabitty-core --lib -- settings:: theme_choice:: window_restore:: window_registry:: window::wheel
+          cargo test --no-fail-fast -p crabitty-core --lib -- settings:: theme_choice:: window_restore:: window_registry:: window::wheel window::input::wheel_tests
           cargo test --no-fail-fast -p crabitty-config
       # Each check prints `ok` or `FAILED`; the child runs' reports follow
       # them in the log.
