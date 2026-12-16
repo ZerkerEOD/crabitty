@@ -7,8 +7,8 @@
 //! wide, one weight for every icon of a frame (the renderer ties it to the
 //! surface scale, not to the icon's size, so a caption glyph is no heavier
 //! than a tab's close button). All arithmetic is `f32` with `+ - * /`,
-//! `sqrt`, `floor` and `round` only (each exact or correctly rounded), so
-//! masks are identical on every platform. Straight edges of the status
+//! `sqrt`, `floor`, `round` and the remainder of whole numbers only (each
+//! exact or correctly rounded), so masks are identical on every platform. Straight edges of the status
 //! icons are moved onto whole pixels (`Geo::edge`, `Geo::mid`) so they
 //! stay crisp at 9 to 24 pixels.
 
