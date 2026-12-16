@@ -132,6 +132,9 @@ fn values(data: &[u8]) {
     round_trip::<h::SetProfiles2Args>(data);
     round_trip::<h::OnPaneViaArgs>(data);
     round_trip::<h::OnSshMarksFailedArgs>(data);
+    // API 1.7 (an icon and a short text for a status item).
+    round_trip::<crate::status::SetStatusIconArgs>(data);
+    round_trip::<crate::status::SetStatusIconResult>(data);
 }
 
 /// Frames from the input driven through the call assembler of both sides.

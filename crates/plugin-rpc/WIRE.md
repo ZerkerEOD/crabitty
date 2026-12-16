@@ -510,6 +510,32 @@ service that does not implement one answers status 1 (`failed`), and the host st
 `none`), before anything else is asked of the plugin; its answer is an index into that page's
 hits, the one selected when the page is shown (`none`, or an index past the page: the first).
 
+### 5.10 Functions of API 1.7 (an icon for a status item)
+
+The world `service-ext7` (`crates/plugin-api/wit/worlds.wit`): everything of 5.9 plus the
+interface `ui2` of `ui2.wit`. Same envelope, same encoding; nothing in sections 2 to 4 changes and
+`protocol` stays 1 (section 8). The Rust shapes, and the call on `PluginConn`, are
+`plugin_rpc::status`; the Go service package has `Conn.SetStatusIcon`. No fixtures are pinned for
+it yet.
+
+| Name | Called by | Arguments | Result |
+|---|---|---|---|
+| `ui2.set-status-icon` | plugin | `item: string`, `window: option<u64>`, `icon: option<status-icon>`, `short: option<string>` | `result<_, error>` |
+
+Types (case indices from 0 in declaration order):
+
+| Type | Layout |
+|---|---|
+| `status-icon` (enum) | 0 `check`, 1 `cross`, 2 `robot`, 3 `shield`, 4 `record`, 5 `plug`, 6 `people`, 7 `lock`, 8 `alert`, 9 `bell`, 10 `search` |
+
+The call follows the rules of `ui.set-status`: the grant `ui.status`, an item the manifest
+declares (`invalid` otherwise), the same limit of 10 updates a second per item, shared by the two
+calls. An icon index past 10 does not decode: the host answers status 1 (`failed`) and keeps
+nothing, never a guessed icon. `short` is cut to 12 characters after control and
+bidirectional-formatting characters are removed. A host older than API 1.7 answers status 1 with
+`unknown function ui2.set-status-icon`; a service goes on without the icon then. The session
+daemon answers `error.unsupported`, as for every `ui` call.
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -554,7 +580,7 @@ byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
 (call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6, the API 1.4
-ones in 5.7; API 1.5 and API 1.6 have none yet),
+ones in 5.7; API 1.5, API 1.6 and API 1.7 have none yet),
 `value-integers`.
 
 ## 8. Versioning
