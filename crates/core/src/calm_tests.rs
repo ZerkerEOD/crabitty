@@ -294,3 +294,19 @@ fn a_remembered_room_gives_way_first_and_never_passes_a_limit() {
     let bare = StripLayout::compute(&strip(vec![long]), 400, 1.0, &measure);
     assert_eq!(l.status, bare.status);
 }
+
+/// However fast programs come and go, the hold remembers a bounded number
+/// of states and still shows a mark. Broken, a program that attached and
+/// left thousands of times in ten seconds would make the window's memory
+/// grow with it.
+#[test]
+fn the_hold_keeps_a_bounded_memory() {
+    let t0 = Instant::now();
+    let mut h = ProgramsHold::new();
+    for i in 0..10_000u64 {
+        h.observe(t0 + Duration::from_micros(500 * i), usize::from(i % 2 == 1), false);
+    }
+    assert!(h.steps.len() <= MAX_STEPS, "{} states", h.steps.len());
+    let now = t0 + Duration::from_secs(5);
+    assert_eq!(h.mark(now).map(|m| m.count), Some(1));
+}

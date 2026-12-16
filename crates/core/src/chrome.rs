@@ -461,7 +461,7 @@ pub mod metrics {
     /// 10 px caption glyphs (our choice). Strokes are one logical pixel.
     pub const ICON: u16 = 10;
     /// The box of an icon in a status pill and in the status bar row.
-    pub const PILL_ICON: u16 = 10;
+    pub const PILL_ICON: u16 = 12;
     /// Height of the status bar (`[status_bar] show`), one line of the
     /// chrome font with a little room above and below it.
     pub const BAR_HEIGHT: u16 = 22;

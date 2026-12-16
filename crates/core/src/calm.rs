@@ -37,6 +37,9 @@ pub const SETTLE: Duration = Duration::from_secs(1);
 
 // ================================================================ the hold
 
+/// The most states the hold remembers.
+const MAX_STEPS: usize = 256;
+
 /// What the mark of the programs shows while it is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldMark {
@@ -84,6 +87,11 @@ impl ProgramsHold {
             self.steps.push_back((now, attached, can_type));
         }
         self.forget(now);
+        // However fast programs come and go, the memory stays small: the
+        // oldest states go first (the mark may then count a little low).
+        while self.steps.len() > MAX_STEPS {
+            self.steps.pop_front();
+        }
     }
 
     /// Nothing is held any more (the session ended, the window became
