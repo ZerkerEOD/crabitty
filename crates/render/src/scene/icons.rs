@@ -6,8 +6,11 @@
 //! square and sampled 4 × 4 times per pixel; strokes are `stroke` pixels
 //! wide, one weight for every icon of a frame (the renderer ties it to the
 //! surface scale, not to the icon's size, so a caption glyph is no heavier
-//! than a tab's close button). All arithmetic is `f32` with `+ - * /` and
-//! `sqrt` only, so masks are identical on every platform.
+//! than a tab's close button). All arithmetic is `f32` with `+ - * /`,
+//! `sqrt`, `floor` and `round` only (each exact or correctly rounded), so
+//! masks are identical on every platform. Straight edges of the status
+//! icons are moved onto whole pixels (`Geo::edge`, `Geo::mid`) so they
+//! stay crisp at 9 to 24 pixels.
 
 use crate::ChromeIcon;
 
@@ -20,11 +23,7 @@ const SS: u32 = 4;
 pub(crate) fn icon_mask(icon: ChromeIcon, side: u16, stroke: u16) -> Vec<u8> {
     let n = u32::from(side.max(1));
     let s = n as f32;
-    let stroke = f32::from(stroke).clamp(1.0, (s / 2.0).max(1.0));
-    let geo = Geo {
-        t: stroke / s,
-        h: stroke / s / 2.0,
-    };
+    let geo = Geo::new(side, stroke);
     let mut out = Vec::with_capacity((n * n) as usize);
     for py in 0..n {
         for px in 0..n {
@@ -44,11 +43,77 @@ pub(crate) fn icon_mask(icon: ChromeIcon, side: u16, stroke: u16) -> Vec<u8> {
     out
 }
 
-/// Stroke width `t` and half width `h`, in unit-square coordinates.
+/// Stroke width `t` and half width `h`, in unit-square coordinates; the
+/// side `n` in pixels, and whether the stroke is an odd number of pixels.
 struct Geo {
     t: f32,
     h: f32,
+    n: f32,
+    odd: bool,
 }
+
+impl Geo {
+    fn new(side: u16, stroke: u16) -> Self {
+        let s = f32::from(side.max(1));
+        let stroke = f32::from(stroke).clamp(1.0, (s / 2.0).max(1.0));
+        Self {
+            t: stroke / s,
+            h: stroke / s / 2.0,
+            n: s,
+            odd: stroke.round() as u32 % 2 == 1,
+        }
+    }
+
+    /// `v` moved to the nearest pixel edge.
+    fn edge(&self, v: f32) -> f32 {
+        (v * self.n + 0.5).floor() / self.n
+    }
+
+    /// The centre of a stroke near `v` whose sides fall on pixel edges.
+    fn mid(&self, v: f32) -> f32 {
+        if self.odd {
+            ((v * self.n).floor() + 0.5) / self.n
+        } else {
+            self.edge(v)
+        }
+    }
+
+    /// An eye `size` of the side wide, in whole pixels, two at the least.
+    fn eye(&self, size: f32) -> f32 {
+        (size * self.n + 0.5).floor().max(2.0) / self.n
+    }
+
+    /// Whether `(x, y)` is in one of two square eyes [`Geo::eye`] wide, their
+    /// tops at `top`, about `gap` apart and centred, on whole pixels.
+    fn eyes(&self, x: f32, y: f32, top: f32, size: f32, gap: f32) -> bool {
+        let n = self.n;
+        let w = self.eye(size) * n;
+        let mut k = (gap * n + 0.5).floor().max(1.0);
+        if ((n - k) % 2.0).abs() >= 1.0 {
+            // The nearer of the two gaps that centre the pair.
+            k = if gap * n > k || k <= 1.0 {
+                k + 1.0
+            } else {
+                k - 1.0
+            };
+        }
+        let left = (n - 2.0 * w - k) / 2.0 / n;
+        let (w, y0) = (w / n, self.edge(top));
+        let right = 1.0 - left - w;
+        (y0..y0 + w).contains(&y)
+            && ((left..left + w).contains(&x) || (right..right + w).contains(&x))
+    }
+
+    /// The robot's eyes: cut out of [`ChromeIcon::Robot`], drawn by
+    /// [`ChromeIcon::RobotEyes`].
+    fn robot_eyes(&self, x: f32, y: f32) -> bool {
+        self.eyes(x, y, ROBOT_EYES_TOP, ROBOT_EYE, 0.12)
+    }
+}
+
+/// Where the robot's eyes start, and how wide each is (of the side).
+const ROBOT_EYES_TOP: f32 = 0.46;
+const ROBOT_EYE: f32 = 0.2;
 
 /// Distance from `(x, y)` to the segment `a`–`b`.
 fn seg(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -74,6 +139,17 @@ fn outline(x: f32, y: f32, [x0, y0, x1, y1]: [f32; 4], t: f32) -> bool {
     let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
     let hole = x >= x0 + t && x < x1 - t && y >= y0 + t && y < y1 - t;
     inside && !hole
+}
+
+/// Whether `(x, y)` is in the box `x0..x1` × `y0..y1`.
+fn in_box(x: f32, y: f32, [x0, y0, x1, y1]: [f32; 4]) -> bool {
+    (x0..x1).contains(&x) && (y0..y1).contains(&y)
+}
+
+/// Whether `(x, y)` is in the box `b` with its corners rounded by `r`.
+fn rounded(x: f32, y: f32, b: [f32; 4], r: f32) -> bool {
+    let near = (x.max(b[0] + r).min(b[2] - r), y.max(b[1] + r).min(b[3] - r));
+    in_box(x, y, b) && dist(x, y, near) <= r
 }
 
 impl Geo {
@@ -121,18 +197,147 @@ impl Geo {
                 let outline = u.abs() <= 1.0 && ((y - 0.5).abs() - lid).abs() <= h;
                 outline || dist(x, y, (0.5, 0.5)) <= 0.17
             }
-            // Stand-in shapes until the round's render lane draws them.
-            ChromeIcon::Check
-            | ChromeIcon::Cross
-            | ChromeIcon::Robot
-            | ChromeIcon::RobotEyes
-            | ChromeIcon::Shield
-            | ChromeIcon::Record
-            | ChromeIcon::Plug
-            | ChromeIcon::People
-            | ChromeIcon::Lock
-            | ChromeIcon::Alert
-            | ChromeIcon::Badge => dist(x, y, (0.5, 0.5)) <= 0.4,
+            ChromeIcon::Check => {
+                // As heavy as the magnifier's handle.
+                let w = 1.5 * h;
+                let (a, b, c) = ((0.08 + w, 0.5), (0.38, 0.82 - w), (0.92 - w, 0.18));
+                seg(x, y, a, b) <= w || seg(x, y, b, c) <= w
+            }
+            ChromeIcon::Cross => {
+                // Shorter than `Close`, half as heavy again.
+                let w = 1.5 * h;
+                let (a, b) = (0.08 + w, 0.92 - w);
+                seg(x, y, (a, a), (b, b)) <= w || seg(x, y, (b, a), (a, b)) <= w
+            }
+            ChromeIcon::Robot => {
+                // A rounded head with ears and an antenna; the eyes are
+                // holes for `RobotEyes`, and a mouth where there is room.
+                let head = [
+                    self.edge(0.12),
+                    self.edge(0.3),
+                    1.0 - self.edge(0.12),
+                    self.edge(0.94),
+                ];
+                let ear = self.edge(0.06).max(t);
+                let ears = in_box(
+                    x,
+                    y,
+                    [
+                        (head[0] - ear).max(0.0),
+                        self.edge(0.5),
+                        (head[2] + ear).min(1.0),
+                        self.edge(0.72),
+                    ],
+                );
+                let mx = self.mid(0.5);
+                let stalk = (x - mx).abs() <= h && (self.edge(0.12)..head[1]).contains(&y);
+                let rb = (1.5 * h).max(0.1);
+                let ball = dist(x, y, (mx, rb)) <= rb;
+                // Under the eyes: a gap, the mouth and a chin, a stroke each.
+                let my = self.edge(ROBOT_EYES_TOP) + self.eye(ROBOT_EYE) + t;
+                let mouth = my + 2.0 * t <= head[3]
+                    && (my..my + t).contains(&y)
+                    && (self.edge(0.33)..1.0 - self.edge(0.33)).contains(&x);
+                (rounded(x, y, head, 0.14) || ears || stalk || ball)
+                    && !mouth
+                    && !self.robot_eyes(x, y)
+            }
+            ChromeIcon::RobotEyes => self.robot_eyes(x, y),
+            ChromeIcon::Shield => {
+                // Straight sides, then (1 - k²) of the half width k of the
+                // way down to the point, as four lines each side.
+                let (l, top) = (self.mid(0.14), self.mid(0.08));
+                let r = 1.0 - l;
+                let (m, b, w) = (0.46, 0.94 - h, r - 0.5);
+                let mut on = seg(x, y, (l, top), (r, top)) <= h
+                    || seg(x, y, (l, top), (l, m)) <= h
+                    || seg(x, y, (r, top), (r, m)) <= h;
+                let mut was = w;
+                for k in [0.25f32, 0.5, 0.75, 1.0] {
+                    let (y0, y1) = (m + (b - m) * (k - 0.25), m + (b - m) * k);
+                    let now = w * (1.0 - k * k);
+                    on = on
+                        || seg(x, y, (0.5 + was, y0), (0.5 + now, y1)) <= h
+                        || seg(x, y, (0.5 - was, y0), (0.5 - now, y1)) <= h;
+                    was = now;
+                }
+                on
+            }
+            ChromeIcon::Record => {
+                let d = dist(x, y, (0.5, 0.5));
+                (d - 0.5 + h).abs() <= h || d <= 0.24
+            }
+            ChromeIcon::Plug => {
+                // Two prongs, a body narrowing to the cord, the cord.
+                let p = self.mid(0.36);
+                let (top, bottom, neck) = (self.edge(0.3), self.edge(0.62), self.edge(0.8));
+                let prongs = ((x - p).abs() <= h || (x - (1.0 - p)).abs() <= h)
+                    && (self.edge(0.04)..top).contains(&y);
+                let side = self.edge(0.18);
+                let body = rounded(x, y, [side, top, 1.0 - side, bottom], 0.1);
+                // Half width 0.32 at the body, 0.12 at the neck.
+                let taper = (bottom - 0.01..neck).contains(&y)
+                    && (x - 0.5).abs() * (neck - bottom)
+                        <= 0.32 * (neck - bottom) - 0.2 * (y - bottom);
+                let cord = (x - self.mid(0.5)).abs() <= h && (self.edge(0.7)..1.0).contains(&y);
+                prongs || body || taper || cord
+            }
+            ChromeIcon::People => {
+                // Two heads and shoulders; the shoulders behind stop a
+                // stroke away from the ones in front.
+                let bottom = self.edge(0.94);
+                let (fx, bx) = (self.mid(0.34), self.mid(0.76));
+                let (front_top, back_top) = (self.edge(0.62), self.edge(0.52));
+                let (fh, bh) = (fx.min(0.31), (1.0 - bx).min(0.23));
+                let shoulders = |cx: f32, top: f32, half: f32, grow: f32| {
+                    let b = [cx - half - grow, top - grow, cx + half + grow, 1.4];
+                    rounded(x, y, b, half + grow)
+                };
+                let front = dist(x, y, (fx, 0.37)) <= 0.15
+                    || (shoulders(fx, front_top, fh, 0.0) && y < bottom);
+                let back = dist(x, y, (bx, 0.29)) <= 0.12
+                    || (shoulders(bx, back_top, bh, 0.0)
+                        && y < bottom
+                        && !shoulders(fx, front_top, fh, t));
+                front || back
+            }
+            ChromeIcon::Lock => {
+                // A shackle (half a ring on two legs) over a body with a
+                // keyhole.
+                let l = self.mid(0.28);
+                let r = 0.5 - l;
+                let cy = self.mid(0.08) + r;
+                let body = [
+                    self.edge(0.12),
+                    self.edge(0.46),
+                    1.0 - self.edge(0.12),
+                    self.edge(0.94),
+                ];
+                let arc = y <= cy && (dist(x, y, (0.5, cy)) - r).abs() <= h;
+                let legs = ((x - l).abs() <= h || (x - (1.0 - l)).abs() <= h)
+                    && (cy..body[1]).contains(&y);
+                let m = self.mid(0.5);
+                let hole = in_box(x, y, [m - h, self.edge(0.6), m + h, self.edge(0.78)]);
+                arc || legs || (in_box(x, y, body) && !hole)
+            }
+            ChromeIcon::Alert => {
+                // A filled triangle with the mark cut out of it; below five
+                // pixels the mark would take the whole triangle.
+                let (apex, base) = (self.edge(0.04), self.edge(0.94));
+                let tri = (apex..base).contains(&y)
+                    && (x - 0.5).abs() <= 0.5 * (y - apex) / (base - apex);
+                let dot = self.edge(0.74);
+                let mark = self.n >= 5.0
+                    && (x - self.mid(0.5)).abs() <= h
+                    && ((self.edge(0.38)..self.edge(0.66)).contains(&y)
+                        || (dot..dot + t).contains(&y));
+                tri && !mark
+            }
+            ChromeIcon::Badge => {
+                // As large as fits around its centre, 0.18 at the most.
+                let c = (self.mid(0.82), self.mid(0.18));
+                dist(x, y, c) <= 0.18f32.min(1.0 - c.0).min(c.1)
+            }
         }
     }
 }
@@ -141,7 +346,7 @@ impl Geo {
 mod tests {
     use super::*;
 
-    const ALL: [ChromeIcon; 10] = [
+    const ALL: [ChromeIcon; 21] = [
         ChromeIcon::Close,
         ChromeIcon::Maximize,
         ChromeIcon::Restore,
@@ -152,6 +357,45 @@ mod tests {
         ChromeIcon::Activity,
         ChromeIcon::Search,
         ChromeIcon::Eye,
+        ChromeIcon::Check,
+        ChromeIcon::Cross,
+        ChromeIcon::Robot,
+        ChromeIcon::RobotEyes,
+        ChromeIcon::Shield,
+        ChromeIcon::Record,
+        ChromeIcon::Plug,
+        ChromeIcon::People,
+        ChromeIcon::Lock,
+        ChromeIcon::Alert,
+        ChromeIcon::Badge,
+    ];
+
+    /// The icons of the status pills.
+    const STATUS: [ChromeIcon; 11] = [
+        ChromeIcon::Check,
+        ChromeIcon::Cross,
+        ChromeIcon::Robot,
+        ChromeIcon::RobotEyes,
+        ChromeIcon::Shield,
+        ChromeIcon::Record,
+        ChromeIcon::Plug,
+        ChromeIcon::People,
+        ChromeIcon::Lock,
+        ChromeIcon::Alert,
+        ChromeIcon::Badge,
+    ];
+
+    /// The sides and strokes the pills draw at the usual scales (the
+    /// renderer gives the side the stroke's parity).
+    const PILL_SIZES: [(u16, u16); 8] = [
+        (9, 1),
+        (11, 1),
+        (13, 1),
+        (15, 1),
+        (14, 2),
+        (18, 2),
+        (20, 2),
+        (24, 2),
     ];
 
     fn at(m: &[u8], side: u16, x: u16, y: u16) -> u8 {
@@ -162,6 +406,10 @@ mod tests {
     fn every_icon_draws_inside_its_square_at_every_size() {
         for side in [1u16, 5, 8, 10, 13, 16, 24, 40] {
             for icon in ALL {
+                // Two eyes and the gap between them need five pixels.
+                if icon == ChromeIcon::RobotEyes && side < 5 {
+                    continue;
+                }
                 let m = icon_mask(icon, side, (side / 10).max(1));
                 assert_eq!(m.len(), usize::from(side) * usize::from(side));
                 assert!(m.iter().any(|&c| c > 0), "{icon:?} at {side} is empty");
@@ -226,6 +474,97 @@ mod tests {
         }
         let m = icon_mask(ChromeIcon::Maximize, 20, 2);
         assert_eq!((at(&m, 20, 1, 10), at(&m, 20, 2, 10)), (255, 0));
+    }
+
+    /// Every status icon has ink at 10, 13 and 20 pixels, and no part of
+    /// its shape lies outside the unit square. If one did, the edge of the
+    /// square would cut it off, or a mask would be empty.
+    #[test]
+    fn status_icons_have_ink_and_stay_in_their_square() {
+        for (side, stroke) in [(10u16, 1u16), (13, 1), (20, 2)] {
+            let geo = Geo::new(side, stroke);
+            for icon in STATUS {
+                let m = icon_mask(icon, side, stroke);
+                assert!(m.iter().any(|&c| c > 0), "{icon:?} at {side} is empty");
+                for i in -40..=240 {
+                    let v = i as f32 / 200.0;
+                    for o in [-0.04f32, -0.001, 1.001, 1.04] {
+                        assert!(
+                            !geo.inside(icon, o, v) && !geo.inside(icon, v, o),
+                            "{icon:?} at {side} reaches outside its square near ({o}, {v})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The robot's eyes lie inside the head's outline box, are drawn
+    /// whole, and share no pixel with the head. If they shared one, the
+    /// red would be drawn over body ink there (a smudge); if they lay
+    /// elsewhere, the two layers would not register.
+    #[test]
+    fn robot_eyes_fill_the_holes_in_the_head() {
+        let ink_box = |m: &[u8], side: u16| {
+            let mut b = [side, side, 0, 0];
+            for y in 0..side {
+                for x in 0..side {
+                    if at(m, side, x, y) > 0 {
+                        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+                    }
+                }
+            }
+            b
+        };
+        for (side, stroke) in PILL_SIZES {
+            let head = icon_mask(ChromeIcon::Robot, side, stroke);
+            let eyes = icon_mask(ChromeIcon::RobotEyes, side, stroke);
+            assert!(eyes.iter().any(|&c| c > 0), "no eyes at {side}");
+            let (h, e) = (ink_box(&head, side), ink_box(&eyes, side));
+            assert!(
+                e[0] >= h[0] && e[1] >= h[1] && e[2] <= h[2] && e[3] <= h[3],
+                "eyes {e:?} outside the head {h:?} at {side}"
+            );
+            for (i, (&a, &b)) in head.iter().zip(&eyes).enumerate() {
+                assert!(a == 0 || b == 0, "pixel {i} is in both layers at {side}");
+            }
+            assert!(
+                eyes.iter().all(|&c| c == 0 || c == 255),
+                "the eyes are not on whole pixels at {side}"
+            );
+        }
+    }
+
+    /// The badge keeps to the top right quarter, so it marks the corner of
+    /// the icon under it and never covers its middle.
+    #[test]
+    fn badge_stays_in_the_top_right_quarter() {
+        for (side, stroke) in PILL_SIZES {
+            let m = icon_mask(ChromeIcon::Badge, side, stroke);
+            assert!(m.iter().any(|&c| c > 0), "no badge at {side}");
+            for y in 0..side {
+                for x in 0..side {
+                    if at(&m, side, x, y) > 0 {
+                        assert!(
+                            2 * x >= side && 2 * (y + 1) <= side,
+                            "badge ink at ({x}, {y}) of {side}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `Cross` (disconnected) carries more ink than `Close` at every pill
+    /// size. If it did not, it would read as a tab's close button.
+    #[test]
+    fn cross_is_heavier_than_close() {
+        let ink = |m: Vec<u8>| m.iter().map(|&c| u32::from(c)).sum::<u32>();
+        for (side, stroke) in PILL_SIZES {
+            let cross = ink(icon_mask(ChromeIcon::Cross, side, stroke));
+            let close = ink(icon_mask(ChromeIcon::Close, side, stroke));
+            assert!(cross > close, "{side}: cross {cross}, close {close}");
+        }
     }
 
     #[test]
