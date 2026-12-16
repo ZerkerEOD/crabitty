@@ -304,7 +304,11 @@ fn the_hold_keeps_a_bounded_memory() {
     let t0 = Instant::now();
     let mut h = ProgramsHold::new();
     for i in 0..10_000u64 {
-        h.observe(t0 + Duration::from_micros(500 * i), usize::from(i % 2 == 1), false);
+        h.observe(
+            t0 + Duration::from_micros(500 * i),
+            usize::from(i % 2 == 1),
+            false,
+        );
     }
     assert!(h.steps.len() <= MAX_STEPS, "{} states", h.steps.len());
     let now = t0 + Duration::from_secs(5);
