@@ -82,6 +82,8 @@ pub mod limits {
     pub const CHOICES: usize = 256;
     /// Status segment text, characters (WIT).
     pub const STATUS_TEXT: usize = 48;
+    /// Characters of a status segment's short text (beside its icon).
+    pub const STATUS_SHORT: usize = 12;
     /// Status tooltip, characters (WIT).
     pub const TOOLTIP: usize = 256;
     /// Pick prompt items (WIT).
@@ -580,6 +582,12 @@ pub fn sanitize_segment(s: &StatusSegment) -> StatusSegment {
         tone: s.tone,
         right: s.right,
         priority: s.priority,
+        icon: s.icon,
+        short: s
+            .short
+            .as_deref()
+            .map(|t| sanitize_line(t, limits::STATUS_SHORT))
+            .filter(|t| !t.is_empty()),
     }
 }
 

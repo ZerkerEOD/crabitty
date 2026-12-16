@@ -223,6 +223,8 @@ fn seg(item: &str, text: &str, window: Option<WindowId>) -> StatusSegment {
         tone: Tone::Normal,
         right: true,
         priority: 0,
+        icon: None,
+        short: None,
     }
 }
 

@@ -148,6 +148,8 @@ fn segment(text: &str, action: Option<&str>) -> StatusSegment {
         tone: Tone::Accent,
         right: true,
         priority: 0,
+        icon: None,
+        short: None,
     }
 }
 

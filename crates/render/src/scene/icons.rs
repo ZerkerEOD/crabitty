@@ -121,6 +121,18 @@ impl Geo {
                 let outline = u.abs() <= 1.0 && ((y - 0.5).abs() - lid).abs() <= h;
                 outline || dist(x, y, (0.5, 0.5)) <= 0.17
             }
+            // Stand-in shapes until the round's render lane draws them.
+            ChromeIcon::Check
+            | ChromeIcon::Cross
+            | ChromeIcon::Robot
+            | ChromeIcon::RobotEyes
+            | ChromeIcon::Shield
+            | ChromeIcon::Record
+            | ChromeIcon::Plug
+            | ChromeIcon::People
+            | ChromeIcon::Lock
+            | ChromeIcon::Alert
+            | ChromeIcon::Badge => dist(x, y, (0.5, 0.5)) <= 0.4,
         }
     }
 }

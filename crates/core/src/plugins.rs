@@ -1193,6 +1193,39 @@ pub struct StatusSegment {
     pub right: bool,
     /// Order within the side.
     pub priority: i16,
+    /// The icon the plugin named for the item, when it named one.
+    pub icon: Option<StatusIcon>,
+    /// The short text shown beside the icon where icons stand for words
+    /// (a count, a word or two); `None` shows the icon alone there.
+    pub short: Option<String>,
+}
+
+/// The icons a plugin may name for a status item: a fixed list, drawn by
+/// the renderer. A plugin never supplies a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StatusIcon {
+    /// A check mark.
+    Check,
+    /// A cross.
+    Cross,
+    /// A robot's head.
+    Robot,
+    /// A shield.
+    Shield,
+    /// A recording dot.
+    Record,
+    /// A plug.
+    Plug,
+    /// Two people.
+    People,
+    /// A padlock.
+    Lock,
+    /// An attention triangle.
+    Alert,
+    /// A bell.
+    Bell,
+    /// A magnifier.
+    Search,
 }
 
 /// A contributed profile (`docs/specs/plugins.md` 9.4; the

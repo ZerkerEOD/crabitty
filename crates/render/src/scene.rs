@@ -154,8 +154,30 @@ pub enum ChromeIcon {
     /// Search field magnifier.
     Search,
     /// The high-risk capability indicator (plugins spec 7.2): an eye. Only
-    /// the core draws it; plugin status segments have no icon.
+    /// the core draws it; no status segment shows it.
     Eye,
+    /// A check mark: connected, in order.
+    Check,
+    /// A cross, heavier than [`ChromeIcon::Close`]: disconnected, failed.
+    Cross,
+    /// A robot's head without its eyes: agents.
+    Robot,
+    /// The eyes of [`ChromeIcon::Robot`], drawn over it in a second colour.
+    RobotEyes,
+    /// A shield: the audit log.
+    Shield,
+    /// A filled dot in a ring: recording.
+    Record,
+    /// A plug: a program attached to the session.
+    Plug,
+    /// Two people: shared with other accounts.
+    People,
+    /// A padlock: read-only.
+    Lock,
+    /// A triangle with an exclamation mark: needs attention.
+    Alert,
+    /// A small filled dot for the top right corner of another icon.
+    Badge,
 }
 
 /// One chrome or overlay primitive.

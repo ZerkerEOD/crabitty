@@ -2411,6 +2411,8 @@ impl HostLoop {
                     tone: Tone::Normal,
                     right: true,
                     priority: i16::MAX,
+                    icon: None,
+                    short: None,
                 });
             }
             for ((item, window), v) in &s.status {
@@ -2427,6 +2429,8 @@ impl HostLoop {
                     tone: v.tone,
                     right: matches!(decl.side, StatusSide::Right),
                     priority: decl.priority,
+                    icon: None,
+                    short: None,
                 });
             }
             for a in &s.manifest.activation {

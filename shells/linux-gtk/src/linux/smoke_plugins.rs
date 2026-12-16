@@ -178,6 +178,8 @@ fn segment(
         tone,
         right: true,
         priority: 0,
+        icon: None,
+        short: None,
     }
 }
 

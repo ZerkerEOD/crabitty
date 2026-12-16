@@ -207,6 +207,8 @@ fn contributions() -> Contributions {
             tone: Tone::Warning,
             right: true,
             priority: 0,
+            icon: None,
+            short: None,
         }],
         profiles: vec![ProfileContribution {
             id: format!("{ID}/box"),

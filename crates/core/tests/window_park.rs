@@ -1411,6 +1411,8 @@ fn the_tray_band_leaves_status_segments_and_the_indicator_in_place() {
         tone: Tone::Normal,
         right: true,
         priority: 0,
+        icon: None,
+        short: None,
     };
     let summary = PluginSummary {
         id: "io.example.audit".into(),

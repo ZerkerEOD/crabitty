@@ -186,6 +186,8 @@ fn segment(item: &str, text: &str, tone: Tone) -> StatusSegment {
         tone,
         right: true,
         priority: 0,
+        icon: None,
+        short: None,
     }
 }
 
