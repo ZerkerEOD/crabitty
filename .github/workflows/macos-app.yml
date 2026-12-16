@@ -81,13 +81,16 @@ jobs:
         run: cargo test --no-fail-fast -p crabitty-shell-macos --lib --examples
       # The settings rows and the theme chooser's model the macOS shell shares
       # with the other shells, the configuration (Option as Meta), the window
-      # record and kept text it builds on, and the wheel rule (steps for mouse
-      # programs, touchpad speed, acceleration) every scroll here goes through.
+      # record and kept text it builds on, the wheel rule (steps for mouse
+      # programs, touchpad speed, acceleration) every scroll here goes through,
+      # and the status pills of the tab bar: their calm rules, what they show
+      # and the icons the renderer draws for them.
       - name: tests of the shared settings, theme, window record and wheel logic
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
-          cargo test --no-fail-fast -p crabitty-core --lib -- settings:: theme_choice:: window_restore:: window_registry:: window::wheel window::input::wheel_tests
+          cargo test --no-fail-fast -p crabitty-core --lib -- settings:: theme_choice:: window_restore:: window_registry:: window::wheel window::input::wheel_tests calm chrome:: plugin_ui controls status_bar window::session_tests window::strip_tests
+          cargo test --no-fail-fast -p crabitty-render --lib -- icons
           cargo test --no-fail-fast -p crabitty-config
       # Each check prints `ok` or `FAILED`; the child runs' reports follow
       # them in the log.
