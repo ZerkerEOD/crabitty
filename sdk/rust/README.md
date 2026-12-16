@@ -5,7 +5,7 @@ Component plugins in Rust: `wit-bindgen` 0.63 bindings generated at build time f
 `Plugin` trait with a default for every export, `export!`, one module per host interface with the
 SDK's `Error` type and builders for UI elements.
 
-The bindings are for the WIT world `plugin-ext4`: the 1.0 world `plugin`, the API 1.1 interfaces
+The bindings are for the WIT world `plugin-ext7`: the 1.0 world `plugin`, the API 1.1 interfaces
 of remote sessions (modules `bus`, `hooks`, `channels`, `notify`, `sessions`, `terminal2`; `Plugin`
 methods `on_bus_events`, `on_hook`, `on_channel`, `validate_channel`, `deliver`,
 `on_terminal_events` with defaults), the API 1.2 interfaces of windows (module `windows`,
@@ -14,7 +14,11 @@ of views, capture of command output and channels to a host (`host::views`, `host
 `host::channels3`; types in `view_answers` and `captured`; `Plugin` methods `search`, `timeline`,
 `details`, `on_view_action`, `on_view_closed`, `on_capture_events` with defaults) and the API 1.4
 interface that says where a pane runs (`sessions::place`: here, or the ids of its session and pane
-in the session daemon that runs it). In the terminal
+in the session daemon that runs it), the API 1.6 interfaces (`host::shares`, `host::channels4`,
+`host::terminal3`, `host::profiles2`; `Plugin` methods `on_pane_via`, `on_ssh_marks_failed`,
+`selected_at_first` with defaults) and the API 1.7 interface that names an icon and a short text
+for a status item (`ui::set_status_icon`, `ui::StatusIcon`; a component that calls it loads only
+on a terminal that serves API 1.7). In the terminal
 window, `channels3.open-host` opens a channel to the local session daemon or to a host by its ssh
 alias (only for plugins that come with the terminal; its session daemon may be started for it and
 ends again by its own idle rule), and

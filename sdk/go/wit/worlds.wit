@@ -244,3 +244,21 @@ world service-ext6 {
     include service-ext5;
     include plugin-ext6;
 }
+
+/// API 1.7: `plugin-ext6` plus icons for status items (`ui2`). The new
+/// import is gated by the capability `ui.status`; there is no new export,
+/// so a component built for this world still links on a host that serves
+/// an older world when it does not call `ui2`, and one built for an older
+/// world links here. The SDKs build for this world; the older worlds stay
+/// exactly as they were.
+world plugin-ext7 {
+    include plugin-ext6;
+    import ui2;
+}
+
+/// API 1.7 for service-tier plugins: `service-ext6` plus everything
+/// `plugin-ext7` adds.
+world service-ext7 {
+    include service-ext6;
+    include plugin-ext7;
+}

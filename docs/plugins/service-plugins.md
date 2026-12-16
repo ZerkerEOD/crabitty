@@ -71,6 +71,7 @@ component, goroutines and timers work normally here.
 | `c.FS.Replace(path, contents) error` | atomic replace (temporary file, fsync, rename), at most 16 MiB |
 | `c.Process.Run(service.Command{Program, Args, Env, Stdin, TimeoutMS}) (service.Output{Code *int32, Stdout, Stderr, TimedOut}, error)` | the program by basename (`ssh`), up to 10 minutes, 4 MiB of output each |
 | `c.Log(level, msg)`, `c.Notify(title, body, urgency)` | `log.write`, `ui.notify` |
+| `c.SetStatusIcon(item, window *uint64, icon *service.StatusIcon, short *string) error` | `ui2.set-status-icon` (API 1.7): the icon (`service.IconRobot`, `IconShield`, ...) and short text of a status item; an older terminal answers `*service.CallFailed`, go on without it |
 | `c.Call(name, args)` with `service.Encoder`/`service.NewDecoder` | any other function of the plugin API by its WIT name (`"ui.set-status"`), arguments in the wire encoding |
 | `c.Granted()` | the capabilities granted for this process |
 

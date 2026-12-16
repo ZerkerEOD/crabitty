@@ -132,7 +132,8 @@ Users bind actions in their config: `[keybinds]` `"ctrl+shift+h" = "dev.example.
 
 ## `[[status]]` (at most 64)
 
-Declares a status-bar segment the plugin fills with `ui.set-status` (empty until it does).
+Declares a status item the plugin fills with `ui.set-status` (empty until it does); from API 1.7
+`ui2.set-status-icon` names its icon (UI guide, "Icons").
 
 | Field | Rules |
 |---|---|

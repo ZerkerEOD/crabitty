@@ -10,6 +10,7 @@ asynchronously, as UI events (`on_ui` / `OnUI`).
 |---|---|---|---|
 | Notification | `ui.notify` | `ui.notify` | none |
 | Status item | `ui.set-status` | `ui.status` + a `[[status]]` declaration | a click runs its action |
+| Its icon (API 1.7) | `ui2.set-status-icon` | the same | none |
 | Confirm (yes/no) | `ui.open-prompt(confirm)` | `ui.prompt` | `confirmed(id, yes)` or `cancelled(id)` |
 | Text question | `ui.open-prompt(text)` | `ui.prompt` | `text(id, value)` or `cancelled(id)` |
 | Pick from a list | `ui.open-prompt(pick)` | `ui.prompt` | `picked(id, item-id)` or `cancelled(id)` |
@@ -85,7 +86,7 @@ window (`window` none) or one window; there is no "focused pane of window W" que
 focused pane of the focused window (`terminal.info`).
 Updates are coalesced to 10 per second per item (the latest wins), so updating on every event is
 fine. Hide it with no status (Rust `ui::hide_status`, Go `ui.HideStatus`). Segments give way, lowest
-priority first, when the strip is full. There are no icons.
+priority first, when the strip is full.
 
 ```rust
 ui::Status::new(format!("{n} failed")).tone(Tone::Warning).action("reset").set("failed")?;
@@ -96,6 +97,68 @@ ui.SetStatus("failed", nil, ui.Status{Text: fmt.Sprintf("%d failed", n), Tone: u
 
 The status action runs like any other action of the plugin: `run-action` receives its name and
 argument. Declare `argument = "optional"` or `"required"` on an action you run with an argument.
+
+### Icons (API 1.7)
+
+The terminal shows each status item as a pill in the tab strip. By default a pill shows an icon
+and a short text in place of its words; the person can bring the words back (the setting "Icons
+and words"). A plugin names the icon of its item with `ui2.set-status-icon(item, window, icon,
+short)`:
+
+- `icon` is one of the list below; `none` takes the icon away again, and the pill shows its words.
+- `short` is what stands beside the icon: a count or a word or two, at most 12 characters. The
+  host makes it one line, removes control and bidirectional-formatting characters, and cuts a
+  longer text to 12 characters with "…". An empty text is no text: the icon stands alone.
+- The choice is kept per item and window beside the status value and independently of it. Call
+  the two in either order. A choice for one window applies to the value set for that window; a
+  choice for every window applies to each value of the item without a choice of its own. The pill
+  shows only while the item has a status value: hiding it keeps the icon for the next value. The
+  choice is forgotten when the plugin stops.
+- The same rules as `ui.set-status`: an undeclared item is refused with `invalid`, and the two
+  calls together count against the item's 10 updates a second (the newest of each is shown).
+- Keep the full words in the status `text`. They are shown where the person chose words, in the
+  terminal client that draws inside another terminal, and as the tooltip when you set none. Put
+  what the short text leaves out (how many of how many, why) into the tooltip.
+
+| Icon | Meant for |
+|---|---|
+| `check` | something finished, or all is well |
+| `cross` | something failed or is switched off |
+| `robot` | agents or automatic helpers |
+| `shield` | protection, or a record kept safe |
+| `record` | something records right now |
+| `plug` | a connection, or a link to another program |
+| `people` | sharing, or others who take part |
+| `lock` | something locked or private |
+| `alert` | something needs the person |
+| `bell` | notifications waiting |
+| `search` | a search, or a watch on something |
+
+Show an icon when all is well, with a count where there is one; add the short words when the state
+needs the person ("not signed"). The tone of the status value still colours the pill.
+
+```rust
+ui::Status::new(format!("{n} failed")).tone(Tone::Warning).action("reset").set("failed")?;
+ui::set_status_icon("failed", Some(ui::StatusIcon::Alert), Some(&n.to_string()))?;
+```
+```go
+// A service plugin (the Go component SDK has no icons yet).
+icon, short := service.IconAlert, strconv.Itoa(n)
+_ = conn.SetStatusIcon("failed", nil, &icon, &short)
+```
+
+A component that calls `ui2` loads only on a terminal that serves API 1.7. A service plugin on an
+older terminal gets the answer "unknown function" (Rust `plugin_rpc::status::is_unknown_function`,
+Go `*service.CallFailed`): ignore it and go on with the words.
+
+#### Why no picture of your own
+
+A plugin cannot send an icon of its own, only name one from the list. The terminal draws every icon
+itself as a shape, sharp at the 12 to 14 pixels of the strip and tinted by the person's theme, so
+every pill matches the others and stays readable in every theme, light or dark. A picture sent by a
+plugin would be blurry at that size, keep its own colours whatever the theme, and could imitate the
+terminal's own marks or another plugin's. If none of the icons fits, leave the icon out: the pill
+then shows your words.
 
 ## Prompts
 

@@ -153,6 +153,29 @@ fn calls_queue_while_activating_and_run_in_order() {
     );
 }
 
+/// Broken, a plugin built for an older world (the committed probe, which
+/// never calls `ui2.set-status-icon`) would show anything but its words on
+/// a host that serves API 1.7: an icon or a short text it never chose.
+#[test]
+fn an_older_plugins_status_has_no_icon() {
+    let mut kit = probe_with(manifest());
+    kit.run_action("status", Some("on"));
+    kit.wait_for("the status segment", |k| {
+        k.contributions()
+            .status
+            .iter()
+            .any(|s| s.plugin == "dev.test.probe")
+    });
+    let c = kit.contributions();
+    let s = c
+        .status
+        .iter()
+        .find(|s| s.plugin == "dev.test.probe")
+        .unwrap();
+    assert_eq!((s.item.as_str(), s.text.as_str()), ("count", "on"));
+    assert_eq!((s.icon, s.short.as_deref()), (None, None));
+}
+
 #[test]
 fn live_disable_and_enable() {
     let mut kit = probe_with(manifest());

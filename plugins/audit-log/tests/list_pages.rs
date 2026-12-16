@@ -613,6 +613,118 @@ fn status_texts_and_tooltip_without_an_output_store() {
     );
 }
 
+/// Broken, one of the six states would show another icon than the brief's
+/// (the recording dot while recording, the shield otherwise), would lose
+/// its two words ("not signed", "not stored") beside the icon, would put
+/// words beside the icon where all is well, or the words of the status
+/// would change.
+#[test]
+fn each_state_names_its_icon_and_short_text() {
+    use crabitty_plugin_audit_log::service::AuditState as S;
+    use crabitty_plugin_audit_log::wit::StatusIcon as I;
+    let cases = [
+        // recording, unsigned, stored, failed, text
+        (
+            (2, true, true, true, true),
+            S::Recording(2),
+            "\u{25cf} Recording 2 panes",
+            Tone::Error,
+            I::Record,
+            None,
+        ),
+        (
+            (0, true, true, true, true),
+            S::NotSigned,
+            "Audit not signed",
+            Tone::Warning,
+            I::Shield,
+            Some("not signed"),
+        ),
+        (
+            (0, false, true, true, true),
+            S::OutputNotStored,
+            "Audit: output not stored",
+            Tone::Warning,
+            I::Shield,
+            Some("not stored"),
+        ),
+        (
+            (0, false, true, false, false),
+            S::NoText,
+            "Audit, no text",
+            Tone::Normal,
+            I::Shield,
+            None,
+        ),
+        (
+            (0, false, false, false, true),
+            S::CommandsOnly,
+            "Audit: commands only",
+            Tone::Normal,
+            I::Shield,
+            None,
+        ),
+        (
+            (0, false, true, false, true),
+            S::On,
+            "Audit on",
+            Tone::Normal,
+            I::Shield,
+            None,
+        ),
+    ];
+    for ((n, unsigned, stored, failed, text), state, words, tone, icon, short) in cases {
+        let got = S::from_parts(n, unsigned, stored, failed, text);
+        assert_eq!(got, state);
+        assert_eq!(got.text(), (words.to_owned(), tone), "{state:?}");
+        assert_eq!(got.icon(), (icon, short), "{state:?}");
+        if let Some(t) = short {
+            assert!(
+                t.chars().count() <= 12,
+                "{t:?} is longer than the host keeps"
+            );
+        }
+    }
+    // The recorder's own state agrees with the status it sends.
+    let clock = ManualClock::new(T0 + 1000);
+    let mut r = start(&MemStore::new(), &clock, LogConfig::default(), &loaded());
+    assert_eq!(
+        crabitty_plugin_audit_log::service::state_with(&r, 0),
+        S::CommandsOnly
+    );
+    r.toggle_recording(1);
+    assert_eq!(
+        crabitty_plugin_audit_log::service::state_with(&r, 2),
+        S::Recording(3)
+    );
+    assert_eq!(status_of(&r).text, "\u{25cf} Recording 1 pane");
+}
+
+/// Broken, the service would not send the icon call after the status, or
+/// would send it with another item, icon or short text than its state's.
+#[test]
+fn the_service_sends_the_icon_beside_the_status() {
+    use crabitty_plugin_rpc::status::{SetStatusIconArgs, StatusIcon, names};
+    let dir = std::env::temp_dir().join(format!("audit-icon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut h = common::FakeHost::default();
+    let mut svc = Service::new(&dir);
+    svc.handle(&mut h, "guest.activate", &common::activation());
+    let (_, a) = h
+        .calls
+        .iter()
+        .rev()
+        .find(|(n, _)| n == names::SET_STATUS_ICON)
+        .expect("no icon call");
+    let (item, window, icon, short) = SetStatusIconArgs::from_bytes(a).unwrap();
+    assert_eq!(item, "state");
+    assert_eq!(window, None);
+    // A fresh, signed log with nothing wrong: the shield alone.
+    assert_eq!((icon, short), (Some(StatusIcon::Shield), None));
+    svc.handle(&mut h, "guest.deactivate", &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn details_are_a_labelled_list_then_the_raw_record() {
     let dir = std::env::temp_dir().join(format!("audit-details-{}", std::process::id()));

@@ -22,8 +22,9 @@
 //!    [`views`] and [`capture`] add those of API 1.3 (views in a tab,
 //!    capture of command output, channels to a host), [`place`] that of
 //!    API 1.4, [`procs`] those of API 1.5 (folders listed with times,
-//!    running programs by name) and [`hosts`] those of API 1.6 (shares,
-//!    quiet channels to a host, ssh panes).
+//!    running programs by name), [`hosts`] those of API 1.6 (shares,
+//!    quiet channels to a host, ssh panes) and [`status`] that of API 1.7
+//!    (an icon and a short text for a status item).
 //!
 //! [`conn`] carries frames over the inherited channel, [`client`] is the
 //! plugin side. `WIRE.md` next to this crate's manifest is the normative
@@ -47,6 +48,7 @@ pub mod hosts;
 pub mod place;
 pub mod procs;
 pub mod remote;
+pub mod status;
 mod sys;
 #[cfg(feature = "test-service")]
 pub mod test_service;
