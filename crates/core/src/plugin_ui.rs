@@ -541,8 +541,30 @@ pub fn form_values(fields: &[FormField]) -> Vec<(String, String)> {
 // ------------------------------------------------------------- status
 
 /// Shortest time between two shown updates of one status item (spec 4.6:
-/// 10 per second per item, coalesced).
+/// 10 per second per item, coalesced): the floor of every change, the
+/// urgent ones included.
 pub const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How urgent a tone is: normal and accent, then warning, then error.
+fn urgency(tone: Tone) -> u8 {
+    match tone {
+        Tone::Normal | Tone::Accent => 0,
+        Tone::Warning => 1,
+        Tone::Error => 2,
+    }
+}
+
+/// How long after the last change shown an item may show `next` in place
+/// of `shown` (the settle rule, `crate::calm`): a first appearance and a
+/// change towards a more urgent tone after [`STATUS_INTERVAL`], any other
+/// change, its going included, after [`crate::calm::SETTLE`].
+fn settle_time(shown: Option<&StatusSegment>, next: Option<&StatusSegment>) -> Duration {
+    match (shown, next) {
+        (None, Some(_)) => STATUS_INTERVAL,
+        (Some(a), Some(b)) if urgency(b.tone) > urgency(a.tone) => STATUS_INTERVAL,
+        _ => crate::calm::SETTLE,
+    }
+}
 
 /// The key of a status item: plugin, item id, window.
 type StatusKey = (String, String, Option<WindowId>);
@@ -556,9 +578,12 @@ struct Slot {
     last: Option<Instant>,
 }
 
-/// A window's status segments, with per-item coalescing: an item changes
-/// on screen at most once per [`STATUS_INTERVAL`]; a newer value replaces a
-/// waiting one, and the waiting one is shown when the interval has passed.
+/// A window's status segments, with per-item coalescing and the settle
+/// rule: an item's first appearance and a change towards a more urgent
+/// tone show at most once per [`STATUS_INTERVAL`], any other change (its
+/// going included) at most once per [`crate::calm::SETTLE`] after the last
+/// change shown; a newer value replaces a waiting one, and the waiting one
+/// is shown when its time has come.
 #[derive(Clone, Debug, Default)]
 pub struct StatusBoard {
     slots: BTreeMap<StatusKey, Slot>,
@@ -622,12 +647,12 @@ impl StatusBoard {
                 slot.pending = None;
                 continue;
             }
-            // Hiding is never delayed: a disabled or stopped plugin's items
-            // leave at once (spec 4.8); only new text is coalesced.
-            let ready = value.is_none()
-                || slot
-                    .last
-                    .is_none_or(|t| now.saturating_duration_since(t) >= STATUS_INTERVAL);
+            // An item that goes stays for the settle time too, so one that
+            // comes and goes does not flicker.
+            let wait = settle_time(slot.shown.as_ref(), value.as_ref());
+            let ready = slot
+                .last
+                .is_none_or(|t| now.saturating_duration_since(t) >= wait);
             if ready {
                 slot.shown = value;
                 slot.pending = None;
@@ -646,9 +671,11 @@ impl StatusBoard {
     pub fn tick(&mut self, now: Instant) -> (bool, Option<Instant>) {
         let mut changed = false;
         for slot in self.slots.values_mut() {
-            let due = slot
-                .last
-                .is_none_or(|t| now.saturating_duration_since(t) >= STATUS_INTERVAL);
+            let due = slot.pending.as_ref().is_some_and(|next| {
+                let wait = settle_time(slot.shown.as_ref(), next.as_ref());
+                slot.last
+                    .is_none_or(|t| now.saturating_duration_since(t) >= wait)
+            });
             if due && let Some(v) = slot.pending.take() {
                 slot.shown = v;
                 slot.last = Some(now);
@@ -673,8 +700,11 @@ impl StatusBoard {
     fn deadline(&self) -> Option<Instant> {
         self.slots
             .values()
-            .filter(|s| s.pending.is_some())
-            .filter_map(|s| s.last.map(|t| t + STATUS_INTERVAL))
+            .filter_map(|s| {
+                let next = s.pending.as_ref()?;
+                let wait = settle_time(s.shown.as_ref(), next.as_ref());
+                s.last.map(|t| t + wait)
+            })
             .min()
     }
 
@@ -686,7 +716,9 @@ impl StatusBoard {
             .slots
             .values()
             .filter_map(|s| s.shown.clone())
-            .filter(|s| s.window.is_none_or(|w| w == window) && !s.text.is_empty())
+            .filter(|s| {
+                s.window.is_none_or(|w| w == window) && (!s.text.is_empty() || s.icon.is_some())
+            })
             .collect();
         out.sort_by(|a, b| {
             a.right

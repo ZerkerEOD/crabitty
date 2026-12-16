@@ -354,6 +354,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         Kind::Enum(&["running", "always", "never"]),
     ),
     ("tabs.title", Kind::TabTitle),
+    ("tabs.status_pills", Kind::Enum(&["icons", "words"])),
     ("splits.divider_width", Int { min: 1, max: 20 }),
     ("splits.inactive_dim", Float { min: 0.0, max: 0.8 }),
     ("splits.focus_follows_mouse", Bool),

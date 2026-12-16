@@ -362,6 +362,7 @@ pub const SETTINGS: &[Setting] = &[
     s("tabs.working_directory", Live),
     s("tabs.confirm_close", Live),
     s("tabs.title", Live),
+    s("tabs.status_pills", Live),
     s("splits.divider_width", Live),
     s("splits.inactive_dim", Live),
     s("splits.focus_follows_mouse", Live),

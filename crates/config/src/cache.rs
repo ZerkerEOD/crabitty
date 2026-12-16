@@ -54,12 +54,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `sessiond.status_command`, and `sessions.on_idle_close` defaults to
 /// ask (a snapshot holds defaults too). 27: `parking.restore_replaces`
 /// removed. 28: `mouse.program_scroll_steps`, `mouse.touchpad_scroll_speed`
-/// and `mouse.scroll_acceleration`.
+/// and `mouse.scroll_acceleration`. 29: `tabs.status_pills`.
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 27 snapshot is not
+/// new keys take their defaults); a version 7 to 28 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 28;
+pub const SNAPSHOT_VERSION: u32 = 29;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;

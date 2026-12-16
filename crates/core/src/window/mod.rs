@@ -25,6 +25,9 @@
 mod actions;
 mod applied;
 mod auto;
+mod calm;
+#[cfg(test)]
+mod calm_tests;
 mod close;
 mod controls;
 #[cfg(test)]
@@ -661,6 +664,9 @@ pub struct TerminalWindow {
     /// The list of programs that control the session, while open
     /// (`controls`).
     programs_ui: controls::ProgramsUi,
+    /// The calm rules of the status pills: the programs mark's hold and
+    /// each pill's room (`calm`).
+    calm: calm::CalmState,
     /// Local panes' events for the GUI's rule engine
     /// (`local_events`; remote-sessions spec 12.3).
     local: local_events::LocalState,
@@ -952,6 +958,7 @@ impl TerminalWindow {
             pending_session_reads: Vec::new(),
             sessions_ui: sessions_ui::SessionsUi::default(),
             programs_ui: controls::ProgramsUi::default(),
+            calm: calm::CalmState::default(),
             local: local_events::LocalState::new(crate::notify::local_events()),
             overview: None,
             reported_folders: Vec::new(),
@@ -1555,6 +1562,10 @@ impl TerminalWindow {
                 // A session window's chip first (remote-sessions 10.1).
                 let mut s = self.session_status();
                 s.extend(self.status_chrome());
+                // Each pill with the room it keeps (`calm`).
+                for p in &mut s {
+                    p.min_width = self.pill_room(p.key.as_ref());
+                }
                 // What the status bar shows instead leaves the strip.
                 match self.strip_status_kept() {
                     Some(kept) => kept.iter().filter_map(|i| s.get(*i).cloned()).collect(),
@@ -2146,6 +2157,9 @@ impl TerminalWindow {
         target: B::Target<'_>,
         now: Instant,
     ) -> Result<RenderReport, BackendError> {
+        // The calm rules first (`calm`): the mark's hold and the pills'
+        // rooms as of this frame, and when either may change by time.
+        let (_, calm_wake) = self.calm_update(now);
         // The status bar's line for this frame, and when it must be drawn
         // again (`status_bar`): only a window that is drawn asks for that.
         let (bar_changed, bar_wake) = self.bar_frame(now);
@@ -2153,10 +2167,10 @@ impl TerminalWindow {
         if self.overview.is_some() {
             let mut report = self.render_overview(backend, target, now)?;
             report.drew |= bar_changed;
-            report.wake_at = match (report.wake_at, bar_wake) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            report.wake_at = [report.wake_at, bar_wake, calm_wake]
+                .into_iter()
+                .flatten()
+                .min();
             return Ok(report);
         }
         self.sync_grid();
@@ -2248,7 +2262,7 @@ impl TerminalWindow {
         } else {
             outcome.wake_at
         };
-        let wake_at = [pty_wake, toast_wake, bar_wake]
+        let wake_at = [pty_wake, toast_wake, bar_wake, calm_wake]
             .into_iter()
             .flatten()
             .fold(wake_at, |at, w| Some(at.map_or(w, |a| a.min(w))));

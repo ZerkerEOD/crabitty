@@ -1,7 +1,15 @@
 //! The programs that control a session window's session through the
 //! control API (session-control 4.4): the mark in the strip beside the
-//! sharing pill while the daemon's list is not empty, the list, and the
+//! sharing pill while the daemon's list is not empty and for
+//! [`crate::calm::HOLD`] after (the hold: a program that reads a pane for
+//! a moment every few seconds is one steady mark), the list, and the
 //! "Disconnect" action for a window that may manage the session.
+//!
+//! The mark shows a plug and the most programs attached at once during the
+//! hold; "can type", in the warning tone, when one of them could. With
+//! `tabs.status_pills = "words"` it says "read by a program" while none
+//! can type and "controlled by a program · can type" when one can. Its
+//! tooltip and its list say who is attached now.
 //!
 //! The list is reached from the mark, from the palette's
 //! "Sessions: Programs in Control…" and from the session picker of a
@@ -19,16 +27,20 @@
 
 use std::time::{Duration, Instant};
 
+use crabitty_render::ChromeIcon;
+
 use super::{BannerKind, Pending, TerminalWindow};
 use crate::Host;
-use crate::chrome::StatusChrome;
+use crate::calm::PillKey;
+use crate::chrome::{PillIcon, StatusChrome};
 use crate::palette::Palette;
 use crate::plugins::Tone;
 use crate::session::controls::{
-    DISCONNECT_DETAIL, KickShown, KickStanding, kick_refusal, mark_text, row_text,
+    DISCONNECT_DETAIL, KickShown, KickStanding, kick_refusal, mark_words, may_type, row_text,
 };
 use crate::session::{ControlMember, KickOutcome};
 use crate::shown_time::ShownZone;
+use crate::status_bar::count_text;
 
 /// The prompt id of the list's pick list (the session picker's is 1).
 pub(super) const PROGRAMS: u64 = 2;
@@ -50,6 +62,13 @@ pub(super) const HEADER_VIEW: &str =
     "Programs controlling this session (this window may not disconnect them)";
 /// After a disconnect the daemon carried out.
 pub(super) const DISCONNECTED: &str = "The program was disconnected";
+
+/// What the list says when no program is attached now (the mark may
+/// still be held).
+pub(super) const NONE_ATTACHED: &str = "No program is attached to this session now.";
+
+/// The mark's tooltip while it is held and no program is attached.
+pub(super) const HELD_TOOLTIP: &str = "No program is attached now. The last one left a moment ago.";
 
 /// What the list remembers while it is open.
 #[derive(Debug)]
@@ -80,17 +99,29 @@ impl TerminalWindow {
         }
     }
 
-    /// The mark, when programs control the session.
+    /// The mark, while programs are attached to the session and for the
+    /// hold after the last one left ([`crate::calm::ProgramsHold`]).
     pub(super) fn controls_mark(&self) -> Option<StatusChrome> {
-        let (text, warn) = mark_text(self.controls())?;
+        let held = self.calm.held?;
+        let text = if self.icons() {
+            count_text(held.count, held.can_type)
+        } else {
+            mark_words(held.count, held.can_type)
+        };
         Some(StatusChrome {
             text,
-            tone: if warn { Tone::Warning } else { Tone::Accent },
-            icon: None,
+            tone: if held.can_type {
+                Tone::Warning
+            } else {
+                Tone::Accent
+            },
+            icon: Some(PillIcon::plain(ChromeIcon::Plug)),
             right: false,
             priority: i16::MAX - 2,
             clickable: true,
             width: crate::chrome::StatusWidth::Plugin,
+            key: Some(PillKey::Programs),
+            min_width: 0,
         })
     }
 
@@ -99,9 +130,11 @@ impl TerminalWindow {
     pub fn shows_controls_mark(&self) -> bool {
         let model = self.chrome_model();
         model.visible
-            && self
-                .controls_mark()
-                .is_some_and(|mark| model.status.contains(&mark))
+            && self.controls_mark().is_some()
+            && model
+                .status
+                .iter()
+                .any(|s| s.key == Some(PillKey::Programs))
     }
 
     /// Whether the status item at `index` is the mark.
@@ -109,17 +142,28 @@ impl TerminalWindow {
         self.controls_mark().is_some() && index == self.session_status().len() - 1
     }
 
-    /// The mark's tooltip: the first lines of the list.
+    /// The mark's tooltip: who is attached now in a sentence ("read by"
+    /// while none of them can type, "controlled by" when one can), then
+    /// the first lines of the list; while the mark is held with nobody
+    /// attached, a sentence that says so.
     pub(super) fn controls_tooltip(&self, index: usize) -> Option<String> {
         if !self.is_controls_mark(index) {
             return None;
         }
         let list = self.controls();
+        if list.is_empty() {
+            return Some(HELD_TOOLTIP.to_owned());
+        }
+        let n = list.len();
+        let head = match (n, list.iter().any(may_type)) {
+            (1, false) => "Read by 1 program.".to_owned(),
+            (n, false) => format!("Read by {n} programs."),
+            (1, true) => "Controlled by 1 program, which can type.".to_owned(),
+            (n, true) => format!("Controlled by {n} programs, and at least one can type."),
+        };
         let zone = &self.programs_ui.zone;
-        let mut lines: Vec<String> = list
-            .iter()
-            .take(TOOLTIP_LINES)
-            .map(|m| row_text(m, zone))
+        let mut lines: Vec<String> = std::iter::once(head)
+            .chain(list.iter().take(TOOLTIP_LINES).map(|m| row_text(m, zone)))
             .collect();
         if list.len() > TOOLTIP_LINES {
             lines.push(format!("and {} more", list.len() - TOOLTIP_LINES));
@@ -154,10 +198,7 @@ impl TerminalWindow {
             .map(|m| (m.control, row_text(m, &self.programs_ui.zone)))
             .collect();
         if rows.is_empty() {
-            self.show_banner(
-                "No program controls this session now.".into(),
-                BannerKind::Warning,
-            );
+            self.show_banner(NONE_ATTACHED.into(), BannerKind::Warning);
             host.request_redraw();
             return;
         }
@@ -291,6 +332,8 @@ impl TerminalWindow {
         if let Some(t) = toast {
             self.show_toast(host, t, now);
         }
+        // The mark follows at once (it grows at once and is held after).
+        self.hold_observe(now);
         host.chrome_changed();
         true
     }

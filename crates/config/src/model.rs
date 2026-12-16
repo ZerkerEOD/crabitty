@@ -1056,6 +1056,13 @@ pub struct Tabs {
     // means auto, a template is anything with a `{`, and other text means
     // auto. Checked by `tab_title_error`.
     pub title: String,
+    /// What the status pills in the tab bar show: "icons" shows a small
+    /// picture while all is well and a few words when something needs you,
+    /// and "words" shows each picture with its full words.
+    // Read by the core crate's window at each frame (`chrome_model`) and by
+    // the window's status bar row; the in-terminal client always shows
+    // words.
+    pub status_pills: StatusPills,
 }
 
 impl Default for Tabs {
@@ -1066,8 +1073,21 @@ impl Default for Tabs {
             working_directory: NewWorkingDirectory::default(),
             confirm_close: ConfirmClose::default(),
             title: DEFAULT_TAB_TITLE.to_owned(),
+            status_pills: StatusPills::default(),
         }
     }
+}
+
+/// `tabs.status_pills`: what the status pills in the tab bar show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusPills {
+    /// A small picture while all is well, and a few words when something
+    /// needs you.
+    #[default]
+    Icons,
+    /// Each picture with its full words.
+    Words,
 }
 
 /// `sessions.on_close`: what closing a window does with its programs.

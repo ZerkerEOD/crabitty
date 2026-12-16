@@ -57,7 +57,7 @@ use crate::session::{CallRefused, ConnectionState, HostFigures, Role, StatsSpec}
 use crate::shown_time::Zone;
 use crate::status_bar::{
     BarFigures, BarHit, BarInput, BarLine, BarMarks, BarNeeds, BarPlugin, BarSpec, BarTab,
-    control_text, next_wake, render, shared_text, what_to_sample,
+    control_mark_text, next_wake, render, shared_text, what_to_sample,
 };
 use crate::{Host, Waker};
 
@@ -625,6 +625,8 @@ impl TerminalWindow {
 
     /// What the bar shows now.
     fn bar_input(&self, now_ms: u64) -> BarInput {
+        let (icon_side, icon_gap) =
+            crate::chrome::bar_icon_metrics(self.renderer.geometry().surface.scale.0);
         let chrome = self.chrome_model();
         let tabs = chrome
             .tabs
@@ -671,10 +673,14 @@ impl TerminalWindow {
                     Some(SessionEnd::Closed(why)) => ConnectionState::Closed(why.clone()),
                     None => s.info.state.clone(),
                 };
+                // The programs mark is held as the strip's is (`calm`).
+                let held = self.calm.held;
                 let marks = BarMarks {
                     viewport: self.session_part().is_some(),
                     shared: shared_text(&s.roster, guest_of.as_deref(), s.info.role),
-                    control: control_text(&s.controls),
+                    control: held.and_then(|h| control_mark_text(h.count, h.can_type)),
+                    shared_count: s.others_count(),
+                    control_count: held.map(|h| (h.count, h.can_type)),
                     read_only: s.info.role == Role::ReadOnly,
                     connection: Some(connection),
                 };
@@ -709,6 +715,9 @@ impl TerminalWindow {
             plugins: self.plugin_status().iter().map(BarPlugin::from).collect(),
             now_ms,
             zone: self.bar.zone.clone(),
+            icons: self.icons(),
+            icon_side,
+            icon_gap,
         }
     }
 

@@ -1473,8 +1473,16 @@ fn the_status_line_marks_programs_in_control_apart_from_who_is_attached() {
     assert!(status.contains("[control rw: 2]"), "{status:?}");
     // The programs are not counted with the other account.
     assert!(status.contains("[shared: dana]"), "{status:?}");
+    // The last program left: the mark is held (the most at once, and
+    // that one could type), then leaves at the end of the hold without
+    // any input.
     h.push(Update::Controls(Vec::new()));
     h.poll();
+    h.frame();
+    assert!(h.row(23).contains("[control rw: 2]"), "{:?}", h.row(23));
+    let due = h.app.deadline().expect("a wake at the end of the hold");
+    assert!(due <= h.now + crabitty_core::calm::HOLD, "{due:?}");
+    h.now += crabitty_core::calm::HOLD;
     h.frame();
     assert!(!h.row(23).contains("[control"), "{:?}", h.row(23));
     // Another account's session shows none, whatever comes.
@@ -1484,6 +1492,32 @@ fn the_status_line_marks_programs_in_control_apart_from_who_is_attached() {
     h.poll();
     h.frame();
     assert!(!h.row(23).contains("[control"), "{:?}", h.row(23));
+}
+
+/// A program that reads the session for a moment every three seconds is
+/// one steady mark on the status line.
+#[test]
+fn a_program_that_comes_and_goes_is_one_steady_mark() {
+    // Broken, the mark would come and go with each read, and everything
+    // right of it on the line would move every three seconds.
+    let mut h = H::session();
+    h.push(Update::Controls(vec![program(5, "reader")]));
+    h.poll();
+    h.frame();
+    let first = h.row(23);
+    assert!(first.contains("[control: 1]"), "{first:?}");
+    for _ in 0..20 {
+        h.now += Duration::from_millis(200);
+        h.push(Update::Controls(Vec::new()));
+        h.poll();
+        h.frame();
+        assert_eq!(h.row(23), first);
+        h.now += Duration::from_millis(2_800);
+        h.push(Update::Controls(vec![program(5, "reader")]));
+        h.poll();
+        h.frame();
+        assert_eq!(h.row(23), first);
+    }
 }
 
 #[test]

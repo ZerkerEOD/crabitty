@@ -260,7 +260,8 @@ fn status_segment_shows_and_its_click_runs_the_action() {
     assert_eq!(fake.log(), ["run dev.example.audit.reset window=true"]);
     // A segment naming another plugin's action does not run it.
     fake.contributions.lock().unwrap().status = vec![segment("x", Some("dev.other.thing.run"))];
-    let later = Instant::now() + crate::plugin_ui::STATUS_INTERVAL;
+    // A change of text in the same tone settles for a second.
+    let later = Instant::now() + crate::calm::SETTLE;
     w.refresh_plugin_status(&mut host, later);
     let (_, r) = *w
         .strip_layout()
@@ -508,7 +509,8 @@ fn status_updates_wait_for_their_interval() {
     w.set_plugin_status(&mut host, &[segment("1", None)], &[], t0);
     w.set_plugin_status(&mut host, &[segment("2", None)], &[], t0);
     assert_eq!(w.plugin_status()[0].text, "1");
-    let due = t0 + crate::plugin_ui::STATUS_INTERVAL;
+    // The same tone: a second after the first showed (`calm::SETTLE`).
+    let due = t0 + crate::calm::SETTLE;
     assert_eq!(host.wakes.last(), Some(&due));
     w.on_wake(&mut host, due);
     assert_eq!(w.plugin_status()[0].text, "2");

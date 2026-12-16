@@ -202,6 +202,9 @@ impl TerminalWindow {
             }
         }
         redraw |= self.autoscroll_step(host, now);
+        // The calm rules (`calm`): the programs mark leaves at the end of
+        // its hold and a pill's room shrinks, each on a wake of its own.
+        redraw |= self.calm_wake(host, now);
         redraw |= self.bar_wake(now);
         if self.focused {
             // The IME candidate window follows the real cursor cell (spec

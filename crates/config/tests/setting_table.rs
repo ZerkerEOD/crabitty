@@ -61,6 +61,7 @@ const WINDOW_EVERY_SYSTEM: &[&str] = &[
     "tabs.working_directory",
     "tabs.confirm_close",
     "tabs.title",
+    "tabs.status_pills",
     "splits.divider_width",
     "splits.inactive_dim",
     "splits.focus_follows_mouse",

@@ -268,6 +268,8 @@ pub(super) struct TestHost {
     /// The shell's dialogs cannot change while open: the window waits a
     /// moment for a list before it asks.
     pub(super) fixed_dialogs: bool,
+    /// The wakes the window asked for, in order.
+    pub(super) wakes: Vec<Instant>,
     /// The shell has the confirmation of Close all.
     pub(super) all_dialog: bool,
     pub(super) all_asked: Vec<(PromptId, crate::CloseAllPrompt)>,
@@ -289,7 +291,9 @@ impl TestHost {
 
 impl Host for TestHost {
     fn request_redraw(&mut self) {}
-    fn schedule_wake(&mut self, _: Instant) {}
+    fn schedule_wake(&mut self, at: Instant) {
+        self.wakes.push(at);
+    }
     fn set_title(&mut self, _: &str) {}
     fn bell(&mut self) {}
     fn set_clipboard(&mut self, k: ClipboardKind, t: String) {
@@ -395,9 +399,13 @@ pub(super) fn window_with(config: Config, link: &FakeLink) -> (TerminalWindow, T
     (w, host)
 }
 
+/// A session window whose status pills show their words
+/// (`tabs.status_pills = "words"`): the tests of this file read the pills'
+/// words; the icon form has its own tests (`calm_tests`).
 fn window(link: &FakeLink) -> (TerminalWindow, TestHost) {
     let mut c = Config::default();
     c.window.padding = 0;
+    c.tabs.status_pills = crabitty_config::model::StatusPills::Words;
     window_with(c, link)
 }
 
@@ -2345,9 +2353,13 @@ fn a_window_as_a_guest_opens_no_link() {
 fn the_chips_tooltip_says_everything_whole() {
     use crate::session::RosterWho::Device;
     let (mut w, mut host, link, _, _) = attached();
+    // The state in a sentence first: the words the chip's check mark
+    // stands for in the icon form.
     assert_eq!(
         w.status_tooltip(0).as_deref(),
-        Some("Session: work\nComputer: box\nState: connected")
+        Some(
+            "Connected to the session work on box.\nSession: work\nComputer: box\nState: connected"
+        )
     );
     roster(
         &mut w,
