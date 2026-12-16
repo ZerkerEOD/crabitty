@@ -9,6 +9,7 @@
 //! ```ignore
 //! use crabitty_plugin_sdk::ui::{self, Button, ListPanel, Row, Tone};
 //! ui::Status::new("3 failed").tone(Tone::Warning).action("reset").set("failed")?;
+//! ui::set_status_icon("failed", Some(ui::StatusIcon::Alert), Some("3"))?;
 //! ListPanel::new("hosts", "Hosts")
 //!     .row(Row::new("web1", "web1").detail("10.0.0.1").group("prod"))
 //!     .row_action(Button::new("connect", "Connect"))
@@ -113,6 +114,45 @@ pub fn hide_status(item: &str) -> Result<()> {
 /// Hides a status item in one window. Capability: `ui.status`.
 pub fn hide_status_in(item: &str, window: WindowId) -> Result<()> {
     r(wit::set_status(item, Some(window), None))
+}
+
+/// The icons a status item may show (API 1.7, WIT interface `ui2`): a
+/// fixed list the terminal draws itself, tinted by the theme.
+pub use crate::generated::crabitty::plugin::ui2::StatusIcon;
+
+/// The longest short text beside a status item's icon, in characters; the
+/// host cuts a longer one.
+pub const STATUS_SHORT_MAX: usize = 12;
+
+/// Shows `icon` and the `short` text beside it (a count, a word or two, at
+/// most [`STATUS_SHORT_MAX`] characters) for the manifest-declared item
+/// `item` in every window, where the person chose icons; `None` takes the
+/// icon away again. Kept beside the item's [`Status`] and independent of
+/// it: the order of the two calls does not matter, hiding the status keeps
+/// the choice for the next one, and it is forgotten when the plugin stops.
+/// Shares the item's limit of 10 updates per second with [`Status::set`].
+/// API 1.7: a component that calls it does not load on an older host.
+/// Capability: `ui.status`.
+pub fn set_status_icon(item: &str, icon: Option<StatusIcon>, short: Option<&str>) -> Result<()> {
+    r(crate::generated::crabitty::plugin::ui2::set_status_icon(
+        item, None, icon, short,
+    ))
+}
+
+/// [`set_status_icon`] for one window; a choice for one window is used
+/// there before one for every window. Capability: `ui.status`.
+pub fn set_status_icon_in(
+    item: &str,
+    window: WindowId,
+    icon: Option<StatusIcon>,
+    short: Option<&str>,
+) -> Result<()> {
+    r(crate::generated::crabitty::plugin::ui2::set_status_icon(
+        item,
+        Some(window),
+        icon,
+        short,
+    ))
 }
 
 /// A yes/no question in a native dialog. Answer: [`UiEvent::Confirmed`]

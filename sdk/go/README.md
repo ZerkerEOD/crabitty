@@ -6,15 +6,16 @@ Module `github.com/ZerkerEOD/crabitty/sdk/go`, Apache-2.0 (`LICENSE`). Two tiers
 |---|---|---|
 | `plugin` | component | `plugin.Register(plugin.Handlers{...})`: the exports |
 | `host/...` | component | one package per host interface: `ui`, `terminal`, `events`, `storage`, `settings`, `secrets`, `net`, `clipboard`, `timers`, `log`, `files`, `palette`, `profiles`, `types`; API 1.1 (remote sessions): `bus`, `hooks`, `channels`, `sessions`, `terminal2`, `notify` |
-| `service` | service | the service-plugin wire protocol (`crates/plugin-rpc/WIRE.md`): `service.Run(service.Handlers{...})`, brokered `FS` and `Process`; API 1.1: `Net().Connect` (brokered TCP), the bus, hooks, channels, sessions and `terminal2` calls, and handlers for the 1.1 exports |
+| `service` | service | the service-plugin wire protocol (`crates/plugin-rpc/WIRE.md`): `service.Run(service.Handlers{...})`, brokered `FS` and `Process`; API 1.1: `Net().Connect` (brokered TCP), the bus, hooks, channels, sessions and `terminal2` calls, and handlers for the 1.1 exports; API 1.4: `PanePlace`; API 1.7: `SetStatusIcon` (an icon and a short text for a status item) |
 
 Components are built for the WIT world `plugin-ext` (the 1.0 world `plugin` plus the API 1.1
 interfaces). Every 1.1 export has a default, and a plugin imports only the interfaces it calls, so a
 plugin that uses no 1.1 interface also runs on hosts that serve only `plugin`.
 
-The API 1.2 interfaces (`windows`, `windows-guest`, `sessions2`) are not in this SDK yet: `wit/`
-carries them, the bindings and the `host` packages do not. A Go plugin runs unchanged on a host that
-serves API 1.2.
+The API 1.2 interfaces (`windows`, `windows-guest`, `sessions2`) and the later ones up to API 1.7
+(`ui2`, the icon of a status item) are not in the component bindings yet: `wit/` carries them, the
+bindings and the `host` packages do not (regenerating them needs `generate.sh` with
+componentize-go). A Go plugin runs unchanged on a host that serves a newer API.
 
 Templates: `templates/component`, `templates/service`. Examples: `examples/conformance` (the Go half
 of the WIT conformance plugins), `examples/testservice` (the service the host's tests start in the

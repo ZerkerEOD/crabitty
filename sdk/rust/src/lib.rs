@@ -70,6 +70,11 @@
 //! view's search page is selected first ([`Plugin::selected_at_first`]).
 //! Defaults in [`Plugin`] do nothing.
 //!
+//! API 1.7 (WIT world `plugin-ext7`): an icon from a fixed list and a
+//! short text for a status item ([`ui::set_status_icon`], WIT interface
+//! `ui2`), shown in place of the item's words where the person chose
+//! icons. A component that calls it does not load on an older host.
+//!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
 //! UI; `docs/plugins/testing.md`).
@@ -94,14 +99,14 @@
 mod generated {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
-        // API 1.6 (`plugin` plus the remote-sessions interfaces of 1.1,
+        // API 1.7 (`plugin` plus the remote-sessions interfaces of 1.1,
         // the windows interfaces of 1.2, the views, capture and host
-        // channels of 1.3, where a pane runs of 1.4, and the shares, quiet
-        // channels and ssh panes of 1.6). A component imports only the
-        // interfaces it calls, and the later exports carry their own
-        // types, so a plugin that uses only 1.0 interfaces still runs on
-        // a host serving the 1.0 `plugin` world.
-        world: "plugin-ext6",
+        // channels of 1.3, where a pane runs of 1.4, the shares, quiet
+        // channels and ssh panes of 1.6, and the status icons of 1.7). A
+        // component imports only the interfaces it calls, and the later
+        // exports carry their own types, so a plugin that uses only 1.0
+        // interfaces still runs on a host serving the 1.0 `plugin` world.
+        world: "plugin-ext7",
         pub_export_macro: true,
         default_bindings_module: "crabitty_plugin_sdk::bindings",
     });
@@ -186,7 +191,7 @@ pub mod host {
     pub use crate::generated::crabitty::plugin::{
         capture, channels, channels3, channels4, clipboard, events, events2, files, hooks, log,
         net, palette, profiles, profiles2, secrets, sessions, sessions2, sessions3, settings,
-        shares, storage, terminal, terminal2, terminal3, timers, ui, views, windows,
+        shares, storage, terminal, terminal2, terminal3, timers, ui, ui2, views, windows,
     };
 }
 
