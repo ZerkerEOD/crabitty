@@ -1232,7 +1232,7 @@ impl TerminalWindow {
         let lines: Vec<String> = self
             .session
             .as_ref()
-            .and_then(SessionView::sharing_sentence)
+            .and_then(|s| s.sharing_sentence())
             .into_iter()
             .chain(self.sharing_lines())
             .collect();
