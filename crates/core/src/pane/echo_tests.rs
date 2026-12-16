@@ -831,7 +831,17 @@ mod real {
                 find(&t, b"hi-42").is_some() && count(&t, b"\x1b]133;B\x07") >= 2
             });
             pane.write(b"exit\r".to_vec());
-            until("bash to end", || saw_exit(&pane));
+            until_or(
+                "bash to end",
+                || saw_exit(&pane),
+                || {
+                    format!(
+                        "; the recording: {}; the screen: {:?}",
+                        tail(&tape.get(), 400),
+                        screen(&pane)
+                    )
+                },
+            );
             recording_is_the_stream(&pane, &tape, b"echo hi-$((40+2))");
         } else {
             println!("skipped: bash is not installed, the line-editor half did not run");

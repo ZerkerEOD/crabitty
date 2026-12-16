@@ -355,7 +355,12 @@ fn off_keeps_a_session_windows_strip() {
     c.status_bar.left = items(&["session"]);
     let (w, _host, _link) = stats_window(c);
     assert!(w.strip_height_now() > 0);
-    assert_eq!(w.chrome_model().status[0], w.session_status()[0]);
+    // The model adds the room the label keeps; the rest is the label.
+    let shown = crate::chrome::StatusChrome {
+        min_width: 0,
+        ..w.chrome_model().status[0].clone()
+    };
+    assert_eq!(shown, w.session_status()[0]);
 }
 
 // ---------------------------------------------------------------- geometry

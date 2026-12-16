@@ -13,7 +13,7 @@ use super::TerminalWindow;
 use super::session_tests::{
     FakeLink, TestHost, info, layout_update, local_window, split_layout, window_with,
 };
-use crate::chrome::{IconColor, PillIcon, StatusChrome};
+use crate::chrome::{IconColor, PillIcon, StatusChrome, pill_width};
 use crate::plugins::{StatusIcon, StatusSegment, Tone};
 use crate::session::{
     ConnectionState, ControlMember, ControlTransport, Rights, Role, RosterMember, RosterWho,
@@ -342,12 +342,21 @@ fn the_setting_changes_the_pills_at_once() {
     )]));
     w.on_wake(&mut host, Instant::now());
     assert_eq!(w.chrome_model().status[1].text, "read by a program");
-    let words = w.strip_layout().status[1].1;
+    // What the mark's content needs and the room it keeps (the layout of
+    // this small window has no room to show the words at all).
+    let room = |w: &TerminalWindow| {
+        let s = w.chrome_model().status[1].clone();
+        let scale = w.renderer.geometry().surface.scale.0;
+        let needs = pill_width(&s, scale, &|t| w.renderer.chrome_text_width(t));
+        (needs, s.min_width)
+    };
+    let (words, _) = room(&w);
     w.config.tabs.status_pills = StatusPills::Icons;
     w.on_wake(&mut host, Instant::now());
     assert_eq!(w.chrome_model().status[1].text, "1");
-    let icons = w.strip_layout().status[1].1;
-    assert!(icons[2] < words[2], "{icons:?} {words:?}");
+    let (icons, kept) = room(&w);
+    assert!(icons < words, "{icons} {words}");
+    assert!(kept <= icons, "kept {kept} for a pill that needs {icons}");
 }
 
 #[test]

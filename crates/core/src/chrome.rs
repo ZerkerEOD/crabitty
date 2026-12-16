@@ -3102,7 +3102,12 @@ mod tests {
             let colors = ChromeColors::from_config(&Colors::default());
             let items = strip_items(&m, &l, &colors, &ChromeState::default(), scale, false);
             let r = rectf(l.status[0].1);
-            let icons = icons_of(&items);
+            // The pill's own icon: the strip has others (a tab's close
+            // button, the new-tab button).
+            let icons: Vec<_> = icons_of(&items)
+                .into_iter()
+                .filter(|(_, b, _)| b[0] >= r[0] && b[0] + b[2] <= r[0] + r[2])
+                .collect();
             assert_eq!(icons.len(), 1);
             let (_, b, _) = icons[0];
             let left = b[0] - r[0];

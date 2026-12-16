@@ -411,6 +411,12 @@ fn contributions_enter_and_leave_live_and_bindings_wait_for_the_index() {
         assert_eq!(f.configured.last().unwrap().plugins.disabled, [ID]);
     }
     assert!(!has_plugin_palette_entry(&h));
+    // The plugin's status item stays for the settle time (a second), so
+    // one that comes and goes does not flicker; then it is gone.
+    h.window.on_wake(
+        &mut h.host,
+        std::time::Instant::now() + std::time::Duration::from_secs(2),
+    );
     assert!(h.window.plugin_status().is_empty());
     assert!(
         !h.window
