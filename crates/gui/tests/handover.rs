@@ -1516,8 +1516,13 @@ fn an_answer_lost_after_the_end_never_gives_a_pane_two_readers() {
 
     // Every tick is in the daemon's pane once: none went to the window
     // after the hand-over, and none was lost on the way.
+    // The daemon reads the pane from this moment: what the program wrote
+    // while nobody read is still on its way to it (a slow machine showed
+    // the daemon's pane with the first five ticks only).
+    eventually("the daemon to read what the program wrote meanwhile", || {
+        ticks(&daemon_text(&td, sent[0].0)).len() > 5
+    });
     let seen = ticks(&daemon_text(&td, sent[0].0));
-    assert!(seen.len() > 5, "{seen:?}");
     assert!(counts_from_one(&seen), "{seen:?}");
     let later = format!("tick {}", seen.len() + 20);
     let shown = w.window.focused_pane();
