@@ -16,7 +16,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | Capability | Lets the plugin | Functions | Risk |
 |---|---|---|---|
 | `ui.notify` | show desktop notifications (through the terminal's notification policy and rate limit; attributed to the plugin) | `ui.notify` | low |
-| `ui.status` | fill the status items its manifest declares | `ui.set-status` | low |
+| `ui.status` | fill the status items its manifest declares, and (API 1.7) name an icon for each from the terminal's list | `ui.set-status`, `ui2.set-status-icon` | low |
 | `ui.prompt` | ask confirm, text and pick questions | `ui.open-prompt`, `ui.close-prompt` | low |
 | `ui.panel` | open the panels its manifest declares | `ui.show-*-panel`, `ui.close-panel` | low |
 | `ui.file-dialog` | ask the user for a file, and read or write that one file | `ui.choose-file`, `files.*` | low |
