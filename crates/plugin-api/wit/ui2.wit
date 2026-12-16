@@ -25,7 +25,7 @@ interface ui2 {
         /// A shield: protection or a record kept safe.
         shield,
         /// A recording dot: something records right now.
-        record,
+        %record,
         /// A plug: a connection or a link to another program.
         plug,
         /// Two people: sharing, or others who take part.
