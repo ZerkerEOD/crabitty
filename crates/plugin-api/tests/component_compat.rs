@@ -11,14 +11,15 @@
 //!   interfaces, so it links on a host that serves only `plugin`; its extra
 //!   exports are all 1.1 export interfaces, which such a host ignores.
 //! - Both also link against `plugin-ext2` (API 1.2), `plugin-ext3` (API
-//!   1.3), `plugin-ext4` (API 1.4) and `plugin-ext6` (API 1.6, the world
-//!   the host serves): an older component runs on the newer host
-//!   unchanged.
+//!   1.3), `plugin-ext4` (API 1.4), `plugin-ext6` (API 1.6) and
+//!   `plugin-ext7` (API 1.7, the world the host serves): an older
+//!   component runs on the newer host unchanged.
 //! - A component built with the 1.2 SDK (`tests/fixtures/sdk-1.2-template.wasm`,
 //!   the same template built for the world `plugin-ext2`) still imports
 //!   only 1.0 interfaces, so it links on hosts that serve `plugin` or
 //!   `plugin-ext`; its one new export is `windows-guest`. It links on a
-//!   host serving `plugin-ext3`, `plugin-ext4` or `plugin-ext6` too.
+//!   host serving `plugin-ext3`, `plugin-ext4`, `plugin-ext6` or
+//!   `plugin-ext7` too.
 //!
 //! This is the type-level half of "an old plugin still loads"; the test
 //! kit's conformance tests instantiate the same fixtures in the real host.
@@ -200,6 +201,7 @@ fn draft_1_0_components_still_link() {
             crabitty_plugin_api::worlds::PLUGIN_EXT3,
             crabitty_plugin_api::worlds::PLUGIN_EXT4,
             crabitty_plugin_api::worlds::PLUGIN_EXT6,
+            crabitty_plugin_api::worlds::PLUGIN_EXT7,
         ] {
             let p = link_problems(bytes, &live_wit(), target);
             assert!(p.is_empty(), "{name} against {target}: {p:#?}");
@@ -217,6 +219,7 @@ fn a_1_1_sdk_component_links_on_a_1_0_host() {
         crabitty_plugin_api::worlds::PLUGIN_EXT3,
         crabitty_plugin_api::worlds::PLUGIN_EXT4,
         crabitty_plugin_api::worlds::PLUGIN_EXT6,
+        crabitty_plugin_api::worlds::PLUGIN_EXT7,
     ] {
         let p = link_problems(&bytes, &live_wit(), target);
         assert!(p.is_empty(), "against {target}: {p:#?}");
@@ -253,6 +256,7 @@ fn a_1_2_sdk_component_links_on_older_hosts() {
         crabitty_plugin_api::worlds::PLUGIN_EXT3,
         crabitty_plugin_api::worlds::PLUGIN_EXT4,
         crabitty_plugin_api::worlds::PLUGIN_EXT6,
+        crabitty_plugin_api::worlds::PLUGIN_EXT7,
     ] {
         let p = link_problems(&bytes, &live_wit(), target);
         assert!(p.is_empty(), "against {target}: {p:#?}");
@@ -298,6 +302,7 @@ fn a_component_that_calls_windows_links_only_on_a_1_2_host() {
         crabitty_plugin_api::worlds::PLUGIN_EXT3,
         crabitty_plugin_api::worlds::PLUGIN_EXT4,
         crabitty_plugin_api::worlds::PLUGIN_EXT6,
+        crabitty_plugin_api::worlds::PLUGIN_EXT7,
     ] {
         let p = link_problems(&bytes, &live_wit(), target);
         assert!(p.is_empty(), "against {target}: {p:#?}");

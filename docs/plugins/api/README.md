@@ -146,6 +146,26 @@ API 1.6 for service-tier plugins: `service-ext5` plus everything
 - Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md)
 
+## World `plugin-ext7`
+
+API 1.7: `plugin-ext6` plus icons for status items (`ui2`). The new
+import is gated by the capability `ui.status`; there is no new export,
+so a component built for this world still links on a host that serves
+an older world when it does not call `ui2`, and one built for an older
+world links here. The SDKs build for this world; the older worlds stay
+exactly as they were.
+
+- Imports (the host provides): [`types`](types.md), [`ui2`](ui2.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal`](terminal.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`sessions3`](sessions3.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext7`
+
+API 1.7 for service-tier plugins: `service-ext6` plus everything
+`plugin-ext7` adds.
+
+- Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`ui2`](ui2.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -191,6 +211,7 @@ API 1.6 for service-tier plugins: `service-ext5` plus everything
 | [`log`](log.md) | The plugin's own log, shown in the plugin details page and written to the plugin's log file (capped, rotated). |
 | [`ui`](ui.md) | What a plugin can show without native UI code (spec 6.6): notifications, status items, prompts, panels (text, list, form) and file dialogs. |
 | [`palette`](palette.md) | Dynamic palette entries (for example one per SSH host). |
+| [`ui2`](ui2.md) | Icons for status items (API 1.7). |
 | [`views`](views.md) | Views of API 1.3: a tab of a terminal window that the host draws with its terminal renderer from what the plugin answers (search, one source's timeline of commands, one command's details). |
 | [`views-guest`](views-guest.md) | The plugin's answers for its views. |
 | [`windows`](windows.md) | Windows of API 1.2: what windows this process has, where the desktop lets a window be put, opening and placing windows, bringing back the windows of the last run, and the user's saved layouts.  Every function works on the windows of this process only. |
