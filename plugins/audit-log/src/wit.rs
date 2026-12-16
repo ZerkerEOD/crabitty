@@ -593,6 +593,21 @@ pub fn set_status(item: &str, status: Option<&Status>) -> Vec<u8> {
     w
 }
 
+/// The icons a status item may name (API 1.7, `ui2.status-icon`): the
+/// RPC crate's shape.
+pub use crabitty_plugin_rpc::status::StatusIcon;
+
+/// The name of `ui2.set-status-icon` (API 1.7).
+pub const STATUS_ICON_CALL: &str = crabitty_plugin_rpc::status::names::SET_STATUS_ICON;
+
+/// Arguments of `ui2.set-status-icon` (every window): the icon and the
+/// short text beside it.
+pub fn set_status_icon(item: &str, icon: Option<StatusIcon>, short: Option<&str>) -> Vec<u8> {
+    let args: crabitty_plugin_rpc::status::SetStatusIconArgs =
+        (item.to_owned(), None, icon, short.map(str::to_owned));
+    args.to_bytes()
+}
+
 /// Arguments of `ui.choose-file` in save mode.
 pub fn choose_file_save(title: &str, suggested: &str) -> Vec<u8> {
     let mut w = Vec::new();

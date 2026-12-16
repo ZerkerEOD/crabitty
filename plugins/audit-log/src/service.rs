@@ -33,7 +33,10 @@ use crate::runinfo::{self, HostKind};
 use crate::settings::Settings;
 use crate::store::{DirStore, Store};
 use crate::verify::{self, FolderReport, LinkState, Options, Place};
-use crate::wit::{self, Button, Event, Field, FieldKind, ListRow, Status, Tone, UiEvent};
+use crate::wit::{
+    self, Button, Event, Field, FieldKind, ListRow, STATUS_ICON_CALL, Status, StatusIcon, Tone,
+    UiEvent,
+};
 
 /// Calls into the host.
 pub trait Host {
@@ -303,30 +306,97 @@ pub fn status_of(rec: &Recorder) -> Status {
     status_with(rec, 0)
 }
 
+/// The six states the status item shows, most pressing first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditState {
+    /// Recording the output of this many panes.
+    Recording(usize),
+    /// Checkpoints are not signed.
+    NotSigned,
+    /// Stored output: the last could not be saved.
+    OutputNotStored,
+    /// Command text is not stored.
+    NoText,
+    /// Commands only, no output.
+    CommandsOnly,
+    /// Commands and their output are stored.
+    On,
+}
+
+impl AuditState {
+    /// The state from what decides it, in the order of precedence.
+    pub fn from_parts(
+        recording: usize,
+        unsigned: bool,
+        output_stored: bool,
+        output_failed: bool,
+        command_text: bool,
+    ) -> Self {
+        if recording > 0 {
+            Self::Recording(recording)
+        } else if unsigned {
+            Self::NotSigned
+        } else if output_stored && output_failed {
+            Self::OutputNotStored
+        } else if !command_text {
+            Self::NoText
+        } else if !output_stored {
+            Self::CommandsOnly
+        } else {
+            Self::On
+        }
+    }
+
+    /// The status item's words and tone.
+    pub fn text(self) -> (String, Tone) {
+        match self {
+            Self::Recording(n) => (
+                format!(
+                    "\u{25cf} Recording {n} pane{}",
+                    if n == 1 { "" } else { "s" }
+                ),
+                Tone::Error,
+            ),
+            Self::NotSigned => ("Audit not signed".to_owned(), Tone::Warning),
+            Self::OutputNotStored => ("Audit: output not stored".to_owned(), Tone::Warning),
+            Self::NoText => ("Audit, no text".to_owned(), Tone::Normal),
+            Self::CommandsOnly => ("Audit: commands only".to_owned(), Tone::Normal),
+            Self::On => ("Audit on".to_owned(), Tone::Normal),
+        }
+    }
+
+    /// The icon and the short text beside it where the person chose icons
+    /// (API 1.7): the recording dot alone while recording; otherwise the
+    /// shield, with two words when something is wrong. The words of
+    /// [`Self::text`] stay the full text and the tooltip.
+    pub fn icon(self) -> (StatusIcon, Option<&'static str>) {
+        match self {
+            Self::Recording(_) => (StatusIcon::Record, None),
+            Self::NotSigned => (StatusIcon::Shield, Some("not signed")),
+            Self::OutputNotStored => (StatusIcon::Shield, Some("not stored")),
+            Self::NoText | Self::CommandsOnly | Self::On => (StatusIcon::Shield, None),
+        }
+    }
+}
+
+/// The state of the status item ([`status_with`] counts the same panes).
+pub fn state_with(rec: &Recorder, remote: usize) -> AuditState {
+    let out = rec.output_status();
+    AuditState::from_parts(
+        rec.switched_on().len() + remote,
+        rec.unsigned_reason().is_some(),
+        out.stored,
+        out.failed,
+        rec.settings().command_text,
+    )
+}
+
 /// [`status_of`], counting also `remote` panes that the session daemon records at this window's request (`crate::winrec`).
 pub fn status_with(rec: &Recorder, remote: usize) -> Status {
     let n = rec.switched_on().len() + remote;
     let s = rec.settings();
     let out = rec.output_status();
-    let (text, tone) = if n > 0 {
-        (
-            format!(
-                "\u{25cf} Recording {n} pane{}",
-                if n == 1 { "" } else { "s" }
-            ),
-            Tone::Error,
-        )
-    } else if rec.unsigned_reason().is_some() {
-        ("Audit not signed".to_owned(), Tone::Warning)
-    } else if out.stored && out.failed {
-        ("Audit: output not stored".to_owned(), Tone::Warning)
-    } else if !s.command_text {
-        ("Audit, no text".to_owned(), Tone::Normal)
-    } else if !out.stored {
-        ("Audit: commands only".to_owned(), Tone::Normal)
-    } else {
-        ("Audit on".to_owned(), Tone::Normal)
-    };
+    let (text, tone) = state_with(rec, remote).text();
     let c = rec.stats.commands;
     let mut tip = String::new();
     if out.stored {
@@ -1387,6 +1457,13 @@ impl Service {
         };
         let st = status_with(rec, self.asker.count());
         let _ = host.call("ui.set-status", &wit::set_status("state", Some(&st)));
+        // The icon where the person chose icons (API 1.7). A host that
+        // does not have the call answers `failed`: the words stay.
+        let (icon, short) = state_with(rec, self.asker.count()).icon();
+        let _ = host.call(
+            STATUS_ICON_CALL,
+            &wit::set_status_icon("state", Some(icon), short),
+        );
     }
 
     fn activate<H: Host>(&mut self, host: &mut H) -> Result<(), String> {

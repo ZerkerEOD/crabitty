@@ -319,6 +319,21 @@ fn clean_view(mut v: SessionView) -> SessionView {
     v
 }
 
+/// What the status item shows ([`Model::status_pill`]). The icon is
+/// always the robot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusPill {
+    /// The words: "N agents", or "N agents waiting" with the warning tone.
+    pub text: String,
+    /// The warning tone (an agent waits for the person).
+    pub warn: bool,
+    /// Beside the icon: the number of running agents.
+    pub short: String,
+    /// "N of M agents waiting" while agents wait; otherwise the words are
+    /// the tooltip.
+    pub tooltip: Option<String>,
+}
+
 fn waiting(s: &SessionView) -> bool {
     s.permissions > 0
         || matches!(
@@ -538,6 +553,14 @@ impl Model {
     /// The status segment: running agents only; `None` when none runs.
     /// The flag asks for the warning tone.
     pub fn status(&self) -> Option<(String, bool)> {
+        self.status_pill().map(|p| (p.text, p.warn))
+    }
+
+    /// Everything the status item shows: its words, the warning tone, the
+    /// short text beside the robot icon (the number of running agents, in
+    /// both states) and, while agents wait, a tooltip that says how many
+    /// of how many. `None` when none runs.
+    pub fn status_pill(&self) -> Option<StatusPill> {
         let all: Vec<Listed> = self
             .listed()
             .into_iter()
@@ -546,21 +569,25 @@ impl Model {
         if all.is_empty() {
             return None;
         }
+        let n = all.len();
         let w = all.iter().filter(|l| waiting(&l.view)).count();
         Some(if w > 0 {
-            (
-                format!("{w} agent{} waiting", if w == 1 { "" } else { "s" }),
-                true,
-            )
+            StatusPill {
+                text: format!("{w} agent{} waiting", if w == 1 { "" } else { "s" }),
+                warn: true,
+                short: n.to_string(),
+                tooltip: Some(format!(
+                    "{w} of {n} agent{} waiting",
+                    if n == 1 { "" } else { "s" }
+                )),
+            }
         } else {
-            (
-                format!(
-                    "{} agent{}",
-                    all.len(),
-                    if all.len() == 1 { "" } else { "s" }
-                ),
-                false,
-            )
+            StatusPill {
+                text: format!("{n} agent{}", if n == 1 { "" } else { "s" }),
+                warn: false,
+                short: n.to_string(),
+                tooltip: None,
+            }
         })
     }
 
@@ -1009,6 +1036,52 @@ mod tests {
         );
         assert_eq!(m.status(), Some(("2 agents waiting".into(), true)));
         assert_eq!(m.rows().len(), 2);
+    }
+
+    /// Broken, the short text beside the robot would not be the number of
+    /// running agents in both states, the waiting state would lose its
+    /// warning tone, or the tooltip would not say how many of how many
+    /// wait.
+    #[test]
+    fn the_status_pill_counts_running_agents_beside_the_icon() {
+        let mut m = Model::default();
+        assert_eq!(m.status_pill(), None);
+        m.connect(5, 1);
+        m.apply(
+            5,
+            ServerMsg::Sessions {
+                sessions: vec![
+                    sv("claude:a", State::Working, 0),
+                    sv("claude:b", State::Working, 0),
+                    sv("claude:c", State::Working, 0),
+                ],
+            },
+        );
+        assert_eq!(
+            m.status_pill(),
+            Some(StatusPill {
+                text: "3 agents".into(),
+                warn: false,
+                short: "3".into(),
+                tooltip: None,
+            })
+        );
+        m.apply(
+            5,
+            ServerMsg::Status {
+                session: sv("claude:b", State::Waiting, 1),
+            },
+        );
+        assert_eq!(
+            m.status_pill(),
+            Some(StatusPill {
+                text: "1 agent waiting".into(),
+                warn: true,
+                short: "3".into(),
+                tooltip: Some("1 of 3 agents waiting".into()),
+            })
+        );
+        assert_eq!(m.status(), Some(("1 agent waiting".into(), true)));
     }
 
     #[test]

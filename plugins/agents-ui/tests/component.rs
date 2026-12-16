@@ -340,6 +340,23 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
     g.until("the status segment", |g| {
         (g.status().as_deref() == Some("1 agent waiting")).then_some(())
     });
+    // The robot and the number of running agents beside it, and the
+    // tooltip that says how many of how many wait (API 1.7). Broken, the
+    // committed component was not rebuilt from this source (`build.sh`),
+    // or the call does not reach the segment.
+    g.until("the status icon", |g| {
+        g.host
+            .contributions()
+            .status
+            .iter()
+            .find(|s| s.plugin == ID && s.item == "waiting")
+            .filter(|s| {
+                s.icon == Some(crabitty_core::plugins::StatusIcon::Robot)
+                    && s.short.as_deref() == Some("2")
+                    && s.tooltip.as_deref() == Some("1 of 2 agents waiting")
+            })
+            .map(|_| ())
+    });
     // A held request: a confirm dialog with plain text; Allow sends decide.
     send(
         &mut g,

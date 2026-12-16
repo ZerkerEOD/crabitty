@@ -65,6 +65,9 @@ struct Ui {
     opened: BTreeMap<u64, u64>,
     /// A pane to focus when its window appears.
     pending: Option<Pending>,
+    /// The short text last sent beside the status item's icon: the icon
+    /// choice is sent again only when it changes.
+    icon_short: Option<String>,
 }
 
 thread_local! {
@@ -103,12 +106,26 @@ fn sync_sessions(ui: &mut Ui) {
 }
 
 fn refresh(ui: &mut Ui) {
-    match ui.model.status() {
-        Some((text, warn)) => {
-            let _ = ui::Status::new(text)
-                .tone(if warn { Tone::Warning } else { Tone::Normal })
-                .action("open")
-                .set("waiting");
+    match ui.model.status_pill() {
+        Some(p) => {
+            let mut st = ui::Status::new(p.text)
+                .tone(if p.warn { Tone::Warning } else { Tone::Normal })
+                .action("open");
+            if let Some(t) = p.tooltip {
+                st = st.tooltip(t);
+            }
+            let _ = st.set("waiting");
+            // The robot and the number of running agents where the person
+            // chose icons (API 1.7). It comes with the terminal, which
+            // serves the call; a refusal only leaves the words.
+            if ui.icon_short.as_deref() != Some(p.short.as_str()) {
+                let sent = ui::set_status_icon(
+                    "waiting",
+                    Some(ui::StatusIcon::Robot),
+                    Some(p.short.as_str()),
+                );
+                ui.icon_short = sent.is_ok().then_some(p.short);
+            }
         }
         None => {
             let _ = ui::hide_status("waiting");
