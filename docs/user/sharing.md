@@ -138,8 +138,9 @@ While another account is attached to a session, everyone attached to it can see 
 
 - In a terminal, the status line shows `[shared: dana]`, or `[shared: 3]` for three accounts.
   When one of them can type, it reads `[shared rw: sam]` or `[shared rw: 3]`.
-- In a session window, a pill next to the session's name reads `shared`, or `shared · can
-  type` when one of them can type. Click it for the list: "dana · watching", "sam · can type ·
+- In a session window, a pill next to the session's name shows two people and how many other
+  accounts are attached, and adds `· can type` when one of them can type (with "Status pills"
+  set to "Icons and words" it reads `shared`, or `shared · can type`). Click it for the list: "dana · watching", "sam · can type ·
   typing now".
 - A short message appears when another account comes or goes: "dana is now watching build",
   "sam can now type in build", "dana left build".

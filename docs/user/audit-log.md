@@ -120,8 +120,9 @@ record list: read them in the History tab.
 rules as in an ordinary window: secrets the rules recognise are hidden before anything is
 written, input is never recorded, a recording keeps nothing past its size limit, and it ends
 when the pane closes or when the daemon stops. A recording goes on while no window
-shows the pane. The status item of a session window counts the panes the daemon
-records for that window, also those switched on from another window. It
+shows the pane. The status item of a session window turns into a red dot in a ring while the
+daemon records for that window, and holding the pointer over it says how many panes, also those
+switched on from another window. It
 cannot be switched from a window that shows a session of another computer or of another account,
 from a window attached read-only, or for a pane that mirrors a tmux session; the message says
 which.

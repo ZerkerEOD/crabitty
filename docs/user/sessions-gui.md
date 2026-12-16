@@ -399,10 +399,12 @@ close every window all the same.
 
 ## What the window tells you
 
-A chip shows `<session> @ <host>` and the connection state (connected, reconnecting, connecting,
-ssh prompt, detached, ended, disconnected, plus `read-only` or `independent`). A long name is
-cut in the chip: hold the pointer over it to read the whole name, the computer, the state and how
-many clients are attached. Click the chip for a menu: in a session window "Rename Session…",
+A chip shows `<session> @ <host>` after a small picture of the connection's state: a green check
+mark while it is connected. In any other state the picture changes and the chip says the state in
+words (reconnecting, connecting, ssh prompt, detached, ended, disconnected); `read-only` and
+`independent` are always written out. A long name is cut in the chip: hold the pointer over it to
+read the state in a sentence, the whole name, the computer and how many clients are attached.
+[The status pills](#the-status-pills) below lists every picture. Click the chip for a menu: in a session window "Rename Session…",
 "Detach", "Overview…" and "End Session…"; in an ordinary window, which shows its own name there,
 "Rename Window…", "Make This Window a Session" and "Overview…". Banners explain changes:
 
@@ -431,19 +433,53 @@ session daemon on this computer offer it. [Settings and the config
 file](settings.md#an-older-session-daemon) gives every sentence.
 
 While another account of this machine is attached to the session ([Sharing](sharing.md)), a
-pill after the chip reads `shared`, or `shared · can type` when that account may type. Click it
-to see who is attached: "dana · watching", "sam · can type · typing now". A short message
+pill after the chip shows two people and how many other accounts are attached, and adds
+`· can type` when one of them may type. Click it to see who is attached: "dana · watching", "sam · can type · typing now". A short message
 appears when another account comes or goes ("dana is now watching build", "dana left build").
 Your paired devices do not count.
+
+### The status pills
+
+The chip and the items after it in the tab bar are the status pills. Each shows a small picture
+and, where it helps, a number. While all is well a pill shows no words; when something needs
+you, its picture changes colour and the words come back. Hold the pointer over a pill to read
+everything it stands for.
+
+| Picture | Where | Meaning |
+|---|---|---|
+| green check mark | the chip | connected |
+| amber triangle | the chip | connecting, reconnecting, waiting at an ssh prompt, or detached; the words follow |
+| red cross | the chip | disconnected or ended; the words follow |
+| two people and a number | after the chip | that many other accounts are attached ([Sharing](sharing.md)) |
+| plug and a number | after the chip | that many programs are attached (see below) |
+| robot and a number | a plugin's item | that many agents are running ([Agents](agents.md)); the robot turns amber while one waits for you |
+| shield | a plugin's item | the audit log is on ([The audit log](audit-log.md)); amber with two words when something is wrong |
+| red dot in a ring | a plugin's item | the audit log is recording a pane's output |
+
+The pills never flicker. A pill keeps its width for three seconds after its content became
+shorter, and a plugin's item changes at most once a second, except that a warning shows at
+once.
+
+To read the words all the time, set "Status pills" to "Icons and words" on the Settings page of
+the tab bar (`tabs.status_pills = "words"`). Each pill then shows its picture and its full
+words, for example `build @ buildbox · connected`, `shared`, `read by a program`,
+`15 agents` and `Audit on`. The terminal client (`crabitty attach`) always shows words.
 
 ### Programs that control the session
 
 A program can read a session and type into it without attaching to it: a script that runs
 `crabitty send` or `crabitty run`, the MCP server for an AI tool, another tool. While one or
-more programs do, a mark after the chip (after the `shared` pill, when there is one) reads
-`controlled by a program` or `controlled by 3 programs`. It ends in `· can type` when one of them
-may type into panes: it holds the `write` right. Programs are never counted with the clients
+more programs do, a mark after the chip (after the sharing pill, when there is one) shows a plug
+and how many programs are attached. It ends in `· can type`, in the warning colour, when one of
+them may type into panes: it holds the `write` right. Programs are never counted with the clients
 attached to the session.
+
+The mark stays for ten seconds after the last program left, and shows the most programs that
+were attached at once during that time. A program that reads a pane for a moment every few
+seconds is therefore one steady mark, not one that comes and goes. Hold the pointer over the
+mark to read who is attached now: "Read by 1 program." when none of them can type, "Controlled
+by 1 program, which can type." when one can, and "No program is attached now. The last one left a
+moment ago." while the mark is only being kept.
 
 Click the mark to see the list. "Sessions: Programs in Control…" in the command palette, and
 "Programs controlling this session…" in "Sessions…" of a session window, show it too. Each line

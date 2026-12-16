@@ -20,8 +20,10 @@ has two groups, and each agent appears once, however many sessions the window is
 - **Recent** holds agents that no longer run and whose transcript changed lately, newest
   first. It is folded until you open it; its heading counts them, for example "Recent (3)".
 
-The plugin's item in the status area counts running agents only, and reads "2 agents waiting"
-while running agents wait for you.
+The plugin's item in the status area is a robot and the number of running agents. While running
+agents wait for you the robot turns amber, and holding the pointer over it says how many, for
+example "2 of 15 agents waiting". With "Status pills" set to "Icons and words" the item reads
+"15 agents", or "2 agents waiting" while agents wait.
 
 To tell which transcript belongs to which running agent, the plugin compares the folder the agent
 works in with the folder each transcript records, and the time the agent started. When two agents

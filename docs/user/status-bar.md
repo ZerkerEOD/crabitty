@@ -28,8 +28,10 @@ Some items move out of the tab bar into the status bar when a list holds them:
   hide.
 - `plugins` moves every plugin's item, and `plugin:ID` one plugin's item.
 
-The `shared` pill and the mark of programs that control the session stay in the tab bar; while
-the tab bar is hidden, the `marks` item says the same.
+The sharing pill and the mark of the programs attached to the session stay in the tab bar; while
+the tab bar is hidden, the `marks` item says the same. In the window's bar, plugins' items and
+these two marks are drawn as in the tab bar: as pictures with a number unless "Status pills" is
+set to "Icons and words" ([The status pills](sessions-gui.md#the-status-pills)).
 
 In the bar, a click on the session opens the same menu as a click on its name in the tab bar, a
 click on a tab shows that tab, and a click on a plugin's item does what it does in the tab bar.

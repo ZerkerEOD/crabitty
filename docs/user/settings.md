@@ -295,6 +295,19 @@ Terminals differ in how many wheel steps they send a program for one notch: most
 send three. If such programs scroll more slowly here than in the terminal you are used to, set
 "Wheel steps for mouse programs" to 3.
 
+## Status pills
+
+"Status pills" on the page of the tab bar (`tabs.status_pills`) decides what the session's chip
+and the items after it show. It takes effect at once.
+
+| Choice | In the file | What the pills show |
+|---|---|---|
+| "Icons" (the default) | `"icons"` | a small picture, and a number where there is one; words only when something needs you |
+| "Icons and words" | `"words"` | each picture with its full words, such as `· connected`, `15 agents` and `Audit on` |
+
+[The status pills](sessions-gui.md#the-status-pills) lists the pictures. Whatever you choose, the
+pills do not flicker, and holding the pointer over one says everything it stands for.
+
 ## Profiles
 
 A profile is a `[profile.NAME]` table in the file. Each key in it overrides only itself: the
