@@ -366,6 +366,46 @@ fn a_version_27_snapshot_is_not_used() {
     assert_eq!(decode_snapshot(&encode_snapshot(7, &c), 7), Some(c));
 }
 
+/// `tabs.status_pills` (snapshot version 29) survives the snapshot.
+#[test]
+fn status_pills_round_trips_through_the_snapshot() {
+    // Broken, this shows the choice of words in the status pills lost by
+    // a fast start: the pills would show icons until the background
+    // re-read.
+    let c = parse_str("[tabs]\nstatus_pills = \"words\"\n", Layer::User)
+        .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+        .config;
+    assert_eq!(
+        c.tabs.status_pills,
+        crabitty_config::model::StatusPills::Words
+    );
+    let bytes = encode_snapshot(4, &c);
+    assert_eq!(decode_snapshot(&bytes, 4), Some(c));
+}
+
+/// A snapshot of the version before `tabs.status_pills` is not used: the
+/// settings are read from the files again and a new snapshot is written.
+#[test]
+fn a_version_28_snapshot_is_not_used() {
+    // Broken, this shows a snapshot written before `tabs.status_pills`
+    // read with today's `[tabs]`: every section after it would come from
+    // the wrong bytes.
+    let c = sample();
+    let body = postcard::to_allocvec(&c).unwrap();
+    let mut old = crabitty_config::SNAPSHOT_MAGIC.to_vec();
+    let header = (
+        28u32,
+        crabitty_config::SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION").to_owned(),
+        7u64,
+    );
+    old.extend(postcard::to_allocvec(&header).unwrap());
+    old.extend(&body);
+    assert_eq!(decode_snapshot(&old, 7), None);
+    // The same body under today's version is used.
+    assert_eq!(decode_snapshot(&encode_snapshot(7, &c), 7), Some(c));
+}
+
 /// The keys for programs that control a session (snapshot version 17)
 /// survive the snapshot.
 #[test]

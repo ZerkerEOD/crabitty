@@ -296,6 +296,8 @@ mod label {
             priority,
             clickable: true,
             width: StatusWidth::Chip { name },
+            key: None,
+            min_width: 0,
         }
     }
 
@@ -308,6 +310,8 @@ mod label {
             priority,
             clickable: true,
             width: StatusWidth::Plugin,
+            key: None,
+            min_width: 0,
         }
     }
 

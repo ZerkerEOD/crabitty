@@ -80,6 +80,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("tabs.working_directory", "\"home\""),
     ("tabs.confirm_close", "\"never\""),
     ("tabs.title", "\"{dir}\""),
+    ("tabs.status_pills", "\"words\""),
     ("splits.divider_width", "3"),
     ("splits.inactive_dim", "0.3"),
     ("splits.focus_follows_mouse", "true"),

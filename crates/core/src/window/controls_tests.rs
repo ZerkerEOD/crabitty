@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use super::TerminalWindow;
-use super::controls::{DISCONNECTED, PROGRAMS};
+use super::controls::{DISCONNECTED, HELD_TOOLTIP, NONE_ATTACHED, PROGRAMS};
 use super::session_tests::{FakeLink, TestHost, attached, info};
 use crate::plugins::Tone;
 use crate::session::{
@@ -66,32 +66,76 @@ fn row_id(w: &TerminalWindow, text: &str) -> String {
 
 #[test]
 fn the_mark_shows_while_programs_control_the_session() {
+    // Broken, the mark would not show, would call a reader "in control",
+    // would leave with the program (and flicker with the next read), or
+    // would stay after its hold.
     let (mut w, mut host, link, _, _) = attached();
+    let t0 = Instant::now();
+    let s = std::time::Duration::from_secs;
     let before = status_texts(&w);
     assert_eq!(before.len(), 1);
     // The list the attach brings: an empty one, then one program.
-    controls(&mut w, &mut host, &link, Vec::new());
+    controls_at(&mut w, &mut host, &link, Vec::new(), t0);
     assert_eq!(status_texts(&w), before);
     assert!(!w.shows_controls_mark());
-    controls(&mut w, &mut host, &link, vec![program(5, "agent")]);
+    controls_at(&mut w, &mut host, &link, vec![program(5, "agent")], t0);
     assert!(w.shows_controls_mark());
     let mark = w.chrome_model().status[1].clone();
-    assert_eq!(mark.text, "controlled by a program");
+    // It only reads: "read by", not "controlled by".
+    assert_eq!(mark.text, "read by a program");
     assert_eq!(mark.tone, Tone::Accent);
     assert!(mark.clickable);
+    assert_eq!(
+        w.status_tooltip(1).unwrap().lines().next(),
+        Some("Read by 1 program.")
+    );
     // The chip did not change: the programs are no clients.
     assert_eq!(w.chrome_model().status[0].text, before[0]);
     let mut writer = program(6, "deploy");
     writer.rights = Rights(Rights::WRITE);
-    controls(&mut w, &mut host, &link, vec![program(5, "agent"), writer]);
+    controls_at(
+        &mut w,
+        &mut host,
+        &link,
+        vec![program(5, "agent"), writer],
+        t0 + s(1),
+    );
     let mark = w.chrome_model().status[1].clone();
     assert_eq!(mark.text, "controlled by 2 programs \u{b7} can type");
     assert_eq!(mark.tone, Tone::Warning);
-    // The tooltip is the list.
+    // The tooltip: who is attached now in a sentence, then the list.
     let tip = w.status_tooltip(1).expect("a tooltip");
-    assert_eq!(tip.lines().count(), 2);
+    assert_eq!(tip.lines().count(), 3);
+    assert!(
+        tip.starts_with("Controlled by 2 programs, and at least one can type.\n"),
+        "{tip}"
+    );
     assert!(tip.contains("calls itself \"deploy\""));
-    controls(&mut w, &mut host, &link, Vec::new());
+    // Both leave: the mark is held, as it was, and says nobody is
+    // attached now; a click says so in one sentence.
+    let left = t0 + s(2);
+    controls_at(&mut w, &mut host, &link, Vec::new(), left);
+    assert!(w.shows_controls_mark());
+    let mark = w.chrome_model().status[1].clone();
+    assert_eq!(mark.text, "controlled by 2 programs \u{b7} can type");
+    assert_eq!(w.status_tooltip(1).as_deref(), Some(HELD_TOOLTIP));
+    assert!(w.controls_clicked(&mut host, 1));
+    assert_eq!(w.banner(), Some(NONE_ATTACHED));
+    // Wakes are asked for each moment the mark may change: first when the
+    // lone reader of the first second stops counting (two programs are
+    // still remembered), then at the end of the hold, when it leaves.
+    let first = t0 + s(1) + crate::calm::HOLD;
+    assert!(host.wakes.contains(&first), "{:?}", host.wakes);
+    w.on_wake(&mut host, first);
+    assert_eq!(
+        w.chrome_model().status[1].text,
+        "controlled by 2 programs \u{b7} can type"
+    );
+    let end = left + crate::calm::HOLD;
+    assert!(host.wakes.contains(&end), "{:?}", host.wakes);
+    w.on_wake(&mut host, end - std::time::Duration::from_millis(1));
+    assert!(w.shows_controls_mark());
+    w.on_wake(&mut host, end);
     assert_eq!(status_texts(&w), before);
     assert!(!w.shows_controls_mark());
 }
@@ -116,7 +160,7 @@ fn the_mark_follows_the_sharing_pill_and_both_open_their_own_list() {
         [
             w.chrome_model().status[0].text.clone(),
             "shared".to_owned(),
-            "controlled by a program".to_owned()
+            "read by a program".to_owned()
         ]
     );
     // The pill's menu, and the mark's list.
@@ -266,7 +310,7 @@ fn without_the_right_to_manage_the_list_shows_and_offers_nothing() {
         controls(&mut w, &mut host, &link, vec![program(5, "agent")]);
         assert_eq!(
             w.chrome_model().status.last().unwrap().text,
-            "controlled by a program"
+            "read by a program"
         );
         w.open_programs(&mut host);
         assert_eq!(list_rows(&w).len(), 1);
@@ -288,7 +332,7 @@ fn a_toast_when_programs_begin_not_for_the_list_of_the_attach() {
     // Within ten minutes of the last program: the mark, no toast.
     controls(&mut w, &mut host, &link, vec![program(6, "\x1b[2Jevil")]);
     assert_eq!(w.toast(), None);
-    assert!(status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    assert!(w.shows_controls_mark());
     // After a reconnect the daemon's list says what is there, not what
     // began.
     controls(&mut w, &mut host, &link, Vec::new());
@@ -338,11 +382,14 @@ fn the_toast_waits_ten_minutes_after_the_last_program() {
     );
     assert_eq!(w.toast(), None);
     controls_at(&mut w, &mut host, &link, Vec::new(), t0 + s(60));
-    assert!(!status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    // Held for ten seconds, then gone.
+    assert!(w.shows_controls_mark());
+    w.on_wake(&mut host, t0 + s(70));
+    assert!(!w.shows_controls_mark());
     // Back within ten minutes of the last one: the mark, no toast.
     controls_at(&mut w, &mut host, &link, vec![program(8, "c")], t0 + s(500));
     assert_eq!(w.toast(), None);
-    assert!(status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    assert!(w.shows_controls_mark());
     controls_at(&mut w, &mut host, &link, Vec::new(), t0 + s(501));
     // More than ten minutes after the last one: the toast again.
     controls_at(
@@ -360,12 +407,14 @@ fn a_guest_window_and_an_ended_link_show_no_mark() {
     let (mut w, mut host, link, _, _) = attached();
     link.with(|s| s.guest_of = Some("alex".into()));
     controls(&mut w, &mut host, &link, vec![program(5, "agent")]);
-    assert!(!status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    assert!(!w.shows_controls_mark());
+    // An ended link holds no mark either.
     let (mut w, mut host, link, _, _) = attached();
     controls(&mut w, &mut host, &link, vec![program(5, "agent")]);
+    assert!(w.shows_controls_mark());
     link.push(SessionUpdate::Ended { code: Some(0) });
     w.on_wake(&mut host, Instant::now());
-    assert!(!status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    assert!(!w.shows_controls_mark());
 }
 
 #[test]
@@ -378,7 +427,7 @@ fn the_palette_and_the_session_picker_reach_the_list() {
     )
     .unwrap();
     assert!(w.palette().is_none());
-    assert_eq!(w.banner(), Some("No program controls this session now."));
+    assert_eq!(w.banner(), Some(NONE_ATTACHED));
     controls(&mut w, &mut host, &link, vec![program(5, "agent")]);
     w.perform(
         &mut host,

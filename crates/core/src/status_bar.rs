@@ -31,6 +31,13 @@
 //! figure while a session's daemon is older and sends none (with a tooltip
 //! that says so), and `load` on Windows, which has no load average.
 //!
+//! **Icons** (`tabs.status_pills = "icons"`, the window's row only): a
+//! plugin's item that names an icon shows the icon and its short text, and
+//! the marks of sharing and of the programs show two people and a plug
+//! with their numbers; every word that left them is in their tooltip. The
+//! drawer says how wide an icon is in its unit ([`BarInput::icon_side`]).
+//! With `"words"`, and always in the terminal client, the line is text.
+//!
 //! **Time.** `time` and `date` are the person's own clock in the zone the
 //! drawer gives (UTC with ` UTC` after the time when the zone could not be
 //! read). The codes are those the configuration accepts
@@ -55,9 +62,11 @@ use crabitty_session_proto::host_stats::{
     STATS_BATTERY, STATS_CPU, STATS_DISK, STATS_LOAD, STATS_MEM, STATS_UPTIME,
 };
 
-use crate::chrome::elide_middle;
+use crabitty_render::ChromeIcon;
+
+use crate::chrome::{PillIcon, elide_middle, status_icon};
 use crate::park::TaskState;
-use crate::plugins::{StatusSegment, Tone};
+use crate::plugins::{StatusIcon, StatusSegment, Tone};
 use crate::session::controls::may_type;
 use crate::session::{ConnectionState, ControlMember, Role, RosterMember, RosterWho};
 
@@ -202,6 +211,12 @@ pub struct BarMarks {
     /// The mark of the programs that control the session
     /// ([`control_text`]).
     pub control: Option<String>,
+    /// On one's own session, while other accounts are attached: how many,
+    /// and whether one of them can type (the sharing mark's icon form).
+    pub shared_count: Option<(usize, bool)>,
+    /// The programs the mark counts, and whether one can type (the mark's
+    /// icon form).
+    pub control_count: Option<(usize, bool)>,
     /// Attached read-only.
     pub read_only: bool,
     /// The link's state; shown only when worth showing
@@ -239,6 +254,10 @@ pub struct BarPlugin {
     pub clickable: bool,
     /// Higher stays longer when room runs out, among plugin items.
     pub priority: i16,
+    /// The icon its plugin named for it.
+    pub icon: Option<StatusIcon>,
+    /// The short text beside the icon; a plugin's text, cleaned here.
+    pub short: Option<String>,
 }
 
 impl From<&StatusSegment> for BarPlugin {
@@ -251,6 +270,8 @@ impl From<&StatusSegment> for BarPlugin {
             tooltip: s.tooltip.clone(),
             clickable: s.action.is_some(),
             priority: s.priority,
+            icon: s.icon,
+            short: s.short.clone(),
         }
     }
 }
@@ -293,6 +314,13 @@ pub struct BarInput {
     /// The person's own zone; none when it could not be read (the time is
     /// then UTC and says so).
     pub zone: Option<Arc<Zone>>,
+    /// Icons in place of words where all is well (`tabs.status_pills =
+    /// "icons"`): only the window's row; the terminal client shows words.
+    pub icons: bool,
+    /// The width of an icon in the measure's unit.
+    pub icon_side: u32,
+    /// The space between an icon and the text after it.
+    pub icon_gap: u32,
 }
 
 // ============================================================== the output
@@ -323,8 +351,11 @@ pub enum BarHit {
 pub struct BarSegment {
     /// The item that made it.
     pub item: BarItem,
-    /// Its text, cleaned and, where room ran out, cut with `…`.
+    /// Its text, cleaned and, where room ran out, cut with `…`; empty for
+    /// a segment that shows its icon alone.
     pub text: String,
+    /// An icon before the text (the window's row in icon form only).
+    pub icon: Option<PillIcon>,
     /// Colour of the text ([`Tone::Accent`] is the terminal client's
     /// highlight).
     pub tone: Tone,
@@ -555,11 +586,29 @@ pub fn shared_text(roster: &[RosterMember], guest_of: Option<&str>, role: Role) 
 /// without a person allowing each write; nothing while none does.
 #[must_use]
 pub fn control_text(list: &[ControlMember]) -> Option<String> {
-    if list.is_empty() {
+    control_mark_text(list.len(), list.iter().any(may_type))
+}
+
+/// [`control_text`] from the count and whether one can type (a held
+/// mark's, [`crate::calm::HeldMark`]).
+#[must_use]
+pub fn control_mark_text(count: usize, can_type: bool) -> Option<String> {
+    if count == 0 {
         return None;
     }
-    let rw = if list.iter().any(may_type) { " rw" } else { "" };
-    Some(format!("[control{rw}: {}]", list.len()))
+    let rw = if can_type { " rw" } else { "" };
+    Some(format!("[control{rw}: {count}]"))
+}
+
+/// A count as an icon's pill shows it: the number, and `· can type` when
+/// one of them can.
+#[must_use]
+pub fn count_text(count: usize, can_type: bool) -> String {
+    if can_type {
+        format!("{count} \u{b7} can type")
+    } else {
+        count.to_string()
+    }
 }
 
 // ================================================================= formats
@@ -922,6 +971,7 @@ pub fn next_wake(spec: &BarSpec, now_ms: u64) -> Duration {
 struct Draft {
     item: BarItem,
     text: String,
+    icon: Option<PillIcon>,
     tone: Tone,
     tooltip: Option<String>,
     hit: BarHit,
@@ -937,11 +987,17 @@ impl Draft {
             kept: matches!(item, BarItem::Marks | BarItem::Prefix),
             item: item.clone(),
             text,
+            icon: None,
             tone,
             tooltip: None,
             hit: BarHit::Nothing,
             rank: (rank, 0),
         }
+    }
+
+    fn icon(mut self, icon: PillIcon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     fn hit(mut self, hit: BarHit) -> Self {
@@ -980,9 +1036,26 @@ fn rank(item: &BarItem) -> u8 {
     }
 }
 
-fn plugin_draft(item: &BarItem, p: &BarPlugin) -> Draft {
-    let mut d = Draft::new(item, clean(&p.text, MAX_ITEM_CHARS), p.tone, rank(item))
-        .tooltip(p.tooltip.as_deref().map(|t| clean(t, MAX_LONG_CHARS)));
+fn plugin_draft(item: &BarItem, p: &BarPlugin, icons: bool) -> Draft {
+    let tooltip = p.tooltip.as_deref().map(|t| clean(t, MAX_LONG_CHARS));
+    let mut d = match p.icon.filter(|_| icons) {
+        // The icon and its short text; every word that left is in the
+        // tooltip (the plugin's own, else its whole text).
+        Some(icon) => {
+            let short = p
+                .short
+                .as_deref()
+                .map(|t| clean(t, MAX_ITEM_CHARS))
+                .unwrap_or_default();
+            let whole = clean(&p.text, MAX_LONG_CHARS);
+            Draft::new(item, short, p.tone, rank(item))
+                .icon(status_icon(icon))
+                .tooltip(tooltip.or_else(|| (!whole.is_empty()).then_some(whole)))
+        }
+        None => {
+            Draft::new(item, clean(&p.text, MAX_ITEM_CHARS), p.tone, rank(item)).tooltip(tooltip)
+        }
+    };
     d.rank.1 = p.priority;
     if p.clickable {
         d = d.hit(BarHit::Plugin {
@@ -1055,10 +1128,18 @@ fn drafts(item: &BarItem, spec: &BarSpec, input: &BarInput, out: &mut Vec<Draft>
                 out.push(Draft::new(item, "[viewport]".into(), Tone::Normal, r));
             }
             if let Some(s) = &m.shared {
-                out.push(Draft::new(item, clean(s, MAX_ITEM_CHARS), Tone::Accent, r));
+                let words = clean(s, MAX_ITEM_CHARS);
+                out.push(match m.shared_count.filter(|_| input.icons) {
+                    Some((n, rw)) => counted(item, n, rw, words, ChromeIcon::People, r),
+                    None => Draft::new(item, words, Tone::Accent, r),
+                });
             }
             if let Some(c) = &m.control {
-                out.push(Draft::new(item, clean(c, MAX_ITEM_CHARS), Tone::Accent, r));
+                let words = clean(c, MAX_ITEM_CHARS);
+                out.push(match m.control_count.filter(|_| input.icons) {
+                    Some((n, rw)) => counted(item, n, rw, words, ChromeIcon::Plug, r),
+                    None => Draft::new(item, words, Tone::Accent, r),
+                });
             }
             if m.read_only {
                 out.push(Draft::new(item, "read-only".into(), Tone::Normal, r));
@@ -1110,12 +1191,12 @@ fn drafts(item: &BarItem, spec: &BarSpec, input: &BarInput, out: &mut Vec<Draft>
         }
         BarItem::Plugins => {
             for p in &input.plugins {
-                out.push(plugin_draft(item, p));
+                out.push(plugin_draft(item, p, input.icons));
             }
         }
         BarItem::Plugin(id) => {
             for p in input.plugins.iter().filter(|p| p.plugin == *id) {
-                out.push(plugin_draft(item, p));
+                out.push(plugin_draft(item, p, input.icons));
             }
         }
         BarItem::Cmd(name) => {
@@ -1133,13 +1214,23 @@ fn drafts(item: &BarItem, spec: &BarSpec, input: &BarInput, out: &mut Vec<Draft>
     }
 }
 
+/// A mark in icon form: `icon` and the count, in the warning tone with
+/// `· can type` when one of them can; its words are the tooltip.
+fn counted(item: &BarItem, n: usize, rw: bool, words: String, icon: ChromeIcon, r: u8) -> Draft {
+    let tone = if rw { Tone::Warning } else { Tone::Accent };
+    Draft::new(item, count_text(n, rw), tone, r)
+        .icon(PillIcon::plain(icon))
+        .tooltip(Some(words))
+}
+
 fn group_drafts(items: &[BarItem], spec: &BarSpec, input: &BarInput) -> Vec<Draft> {
     let mut out = Vec::new();
     for item in items {
         drafts(item, spec, input, &mut out);
     }
-    // An empty text (an empty mode or prefix label) is no segment.
-    out.retain(|d| !d.text.is_empty());
+    // An empty text (an empty mode or prefix label) is no segment, unless
+    // it shows an icon.
+    out.retain(|d| !d.text.is_empty() || d.icon.is_some());
     out
 }
 
@@ -1159,12 +1250,41 @@ fn group_width(segs: &[(Draft, u32)], sep_w: u32) -> u32 {
         .saturating_add(sep_w.saturating_mul(shown.saturating_sub(1)))
 }
 
+/// How a segment's icon is measured: its side, and the gap before text.
+#[derive(Clone, Copy)]
+struct IconSize {
+    side: u32,
+    gap: u32,
+}
+
+impl IconSize {
+    /// The room of `d`'s icon (none without one): its side, and the gap
+    /// when text follows.
+    fn of(self, d: &Draft) -> u32 {
+        match (&d.icon, d.text.is_empty()) {
+            (None, _) => 0,
+            (Some(_), true) => self.side,
+            (Some(_), false) => self.side.saturating_add(self.gap),
+        }
+    }
+}
+
+/// A draft's width: its icon's room and its text's.
+fn draft_width(d: &Draft, measure: Measure<'_>, icon: IconSize) -> u32 {
+    let text = if d.text.is_empty() {
+        0
+    } else {
+        measure(&d.text)
+    };
+    icon.of(d).saturating_add(text)
+}
+
 /// The room the kept segments of a group need, whole.
-fn kept_width(drafts: &[Draft], sep_w: u32, measure: Measure<'_>) -> u32 {
+fn kept_width(drafts: &[Draft], sep_w: u32, measure: Measure<'_>, icon: IconSize) -> u32 {
     let widths: Vec<u32> = drafts
         .iter()
         .filter(|d| d.kept)
-        .map(|d| measure(&d.text))
+        .map(|d| draft_width(d, measure, icon))
         .filter(|w| *w > 0)
         .collect();
     let n = widths.len() as u32;
@@ -1186,24 +1306,31 @@ fn elide(text: &str, room: u32, measure: Measure<'_>) -> String {
 
 /// `seg` now shows `text`; its whole text becomes the tooltip when it had
 /// none.
-fn set_cut(seg: &mut (Draft, u32), text: String, measure: Measure<'_>) {
+fn set_cut(seg: &mut (Draft, u32), text: String, measure: Measure<'_>, icon: IconSize) {
     if seg.0.tooltip.is_none() && !seg.0.text.is_empty() {
         seg.0.tooltip = Some(std::mem::take(&mut seg.0.text));
     }
-    seg.1 = if text.is_empty() { 0 } else { measure(&text) };
     seg.0.text = text;
+    seg.1 = draft_width(&seg.0, measure, icon);
+}
+
+/// The room `seg`'s text may have when it must lose `over`.
+fn text_room(seg: &(Draft, u32), over: u32, icon: IconSize) -> u32 {
+    seg.1.saturating_sub(over).saturating_sub(icon.of(&seg.0))
 }
 
 /// The group cut and thinned until it is at most `room` wide.
-fn fit(drafts: Vec<Draft>, room: u32, sep_w: u32, measure: Measure<'_>) -> Vec<(Draft, u32)> {
+fn fit(
+    drafts: Vec<Draft>,
+    room: u32,
+    sep_w: u32,
+    measure: Measure<'_>,
+    icon: IconSize,
+) -> Vec<(Draft, u32)> {
     let mut segs: Vec<(Draft, u32)> = drafts
         .into_iter()
         .map(|d| {
-            let w = if d.text.is_empty() {
-                0
-            } else {
-                measure(&d.text)
-            };
+            let w = draft_width(&d, measure, icon);
             (d, w)
         })
         .collect();
@@ -1221,11 +1348,11 @@ fn fit(drafts: Vec<Draft>, room: u32, sep_w: u32, measure: Measure<'_>) -> Vec<(
             .min_by(|(ia, (a, _)), (ib, (b, _))| a.rank.cmp(&b.rank).then(ib.cmp(ia)))
             .map(|(i, _)| i);
         if let Some(i) = pick {
-            let text = elide(&segs[i].0.text, segs[i].1.saturating_sub(over), measure);
+            let text = elide(&segs[i].0.text, text_room(&segs[i], over, icon), measure);
             if text.is_empty() || text == "\u{2026}" {
                 segs.remove(i);
             } else {
-                set_cut(&mut segs[i], text, measure);
+                set_cut(&mut segs[i], text, measure, icon);
             }
             continue;
         }
@@ -1239,8 +1366,14 @@ fn fit(drafts: Vec<Draft>, room: u32, sep_w: u32, measure: Measure<'_>) -> Vec<(
         else {
             return segs;
         };
-        let text = elide(&segs[i].0.text, segs[i].1.saturating_sub(over), measure);
-        set_cut(&mut segs[i], text, measure);
+        // An icon whose text is gone already goes too.
+        if segs[i].0.icon.is_some() && segs[i].0.text.is_empty() {
+            segs[i].0.icon = None;
+            segs[i].1 = 0;
+            continue;
+        }
+        let text = elide(&segs[i].0.text, text_room(&segs[i], over, icon), measure);
+        set_cut(&mut segs[i], text, measure, icon);
     }
 }
 
@@ -1258,6 +1391,7 @@ fn place(segs: Vec<(Draft, u32)>, mut x: u32, sep_w: u32) -> Vec<BarSegment> {
         out.push(BarSegment {
             item: d.item,
             text: d.text,
+            icon: d.icon,
             tone: d.tone,
             tooltip: d.tooltip,
             hit: d.hit,
@@ -1287,28 +1421,32 @@ pub fn render(spec: &BarSpec, input: &BarInput, width: u32, measure: Measure<'_>
     // A group's width with the gap that parts it from the next.
     let with_gap = |w: u32| if w > 0 { w.saturating_add(gap) } else { 0 };
 
+    let icon = IconSize {
+        side: input.icon_side,
+        gap: input.icon_gap,
+    };
     let left = group_drafts(&spec.left, spec, input);
     let center = group_drafts(&spec.center, spec, input);
     let right = group_drafts(&spec.right, spec, input);
-    let need_l = kept_width(&left, sep_w, measure);
-    let need_c = kept_width(&center, sep_w, measure);
+    let need_l = kept_width(&left, sep_w, measure, icon);
+    let need_c = kept_width(&center, sep_w, measure, icon);
 
     let right_room = width
         .saturating_sub(with_gap(need_l))
         .saturating_sub(with_gap(need_c));
-    let right = fit(right, right_room, sep_w, measure);
+    let right = fit(right, right_room, sep_w, measure, icon);
     let used_r = group_width(&right, sep_w);
 
     let left_room = width
         .saturating_sub(with_gap(used_r))
         .saturating_sub(with_gap(need_c));
-    let left = fit(left, left_room, sep_w, measure);
+    let left = fit(left, left_room, sep_w, measure, icon);
     let used_l = group_width(&left, sep_w);
 
     let center_room = width
         .saturating_sub(with_gap(used_l))
         .saturating_sub(with_gap(used_r));
-    let center = fit(center, center_room, sep_w, measure);
+    let center = fit(center, center_room, sep_w, measure, icon);
     let used_c = group_width(&center, sep_w);
 
     let lo = with_gap(used_l);
@@ -1483,6 +1621,7 @@ mod tests {
             control: Some("[control: 1]".into()),
             read_only: true,
             connection: Some(ConnectionState::Connecting),
+            ..BarMarks::default()
         };
         i.prefix = Some("^B".into());
         let line = render(&spec, &i, 200, &cells);
@@ -1794,6 +1933,7 @@ mod tests {
             control: None,
             read_only: true,
             connection: Some(ConnectionState::Connecting),
+            ..BarMarks::default()
         };
         input.prefix = Some("^B".into());
         for measure in [&chars as Measure<'_>, &cells] {
@@ -2199,5 +2339,96 @@ mod tests {
         let long = clip(&"x".repeat(100), MAX_TAB_TITLE_CHARS);
         assert_eq!(long.chars().count(), MAX_TAB_TITLE_CHARS);
         assert!(long.ends_with('\u{2026}'));
+    }
+
+    /// The input of the window's row with icons: a plugin item with an
+    /// icon and a short text, one with an icon alone, one without, and
+    /// both marks.
+    fn icon_input(icons: bool) -> BarInput {
+        BarInput {
+            icons,
+            icon_side: 2,
+            icon_gap: 1,
+            marks: BarMarks {
+                shared: Some("[shared rw: 2]".into()),
+                shared_count: Some((2, true)),
+                control: Some("[control: 1]".into()),
+                control_count: Some((1, false)),
+                ..BarMarks::default()
+            },
+            plugins: vec![
+                BarPlugin {
+                    plugin: "a".into(),
+                    item: "x".into(),
+                    text: "Audit on".into(),
+                    icon: Some(StatusIcon::Shield),
+                    short: Some("on".into()),
+                    ..BarPlugin::default()
+                },
+                BarPlugin {
+                    plugin: "b".into(),
+                    item: "y".into(),
+                    text: "3 agents".into(),
+                    icon: Some(StatusIcon::Robot),
+                    ..BarPlugin::default()
+                },
+                BarPlugin {
+                    plugin: "c".into(),
+                    item: "z".into(),
+                    text: "main".into(),
+                    ..BarPlugin::default()
+                },
+            ],
+            ..BarInput::default()
+        }
+    }
+
+    /// Broken, the row would show icons where the person chose words (or
+    /// in the terminal client), lose the words an icon stands for, or
+    /// measure an icon as nothing.
+    #[test]
+    fn the_rows_icons_follow_the_setting() {
+        let spec = BarSpec {
+            left: vec![BarItem::Plugins],
+            right: vec![BarItem::Marks],
+            ..BarSpec::default()
+        };
+        let line = render(&spec, &icon_input(true), 200, &chars);
+        let shown: Vec<(Option<ChromeIcon>, &str, u32)> = line
+            .left
+            .iter()
+            .chain(&line.right)
+            .map(|s| (s.icon.map(|i| i.icon), s.text.as_str(), s.width))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Some(ChromeIcon::Shield), "on", 2 + 1 + 2),
+                (Some(ChromeIcon::Robot), "", 2),
+                (None, "main", 4),
+                (Some(ChromeIcon::People), "2 \u{b7} can type", 2 + 1 + 12),
+                (Some(ChromeIcon::Plug), "1", 2 + 1 + 1),
+            ]
+        );
+        // The words that left are the tooltips; a warning where one can
+        // type.
+        assert_eq!(line.left[0].tooltip.as_deref(), Some("Audit on"));
+        assert_eq!(line.left[1].tooltip.as_deref(), Some("3 agents"));
+        assert_eq!(line.right[0].tooltip.as_deref(), Some("[shared rw: 2]"));
+        assert_eq!(line.right[0].tone, Tone::Warning);
+        assert_eq!(line.right[1].tone, Tone::Accent);
+        assert_eq!(
+            line.left[1].icon.and_then(|i| i.over).map(|o| o.0),
+            Some(ChromeIcon::RobotEyes)
+        );
+        // Words: exactly the line of before, no icon anywhere.
+        let words = render(&spec, &icon_input(false), 200, &chars);
+        assert!(words.segments().all(|s| s.icon.is_none()));
+        assert_eq!(texts(&words.left), ["Audit on", "3 agents", "main"]);
+        assert_eq!(texts(&words.right), ["[shared rw: 2]", "[control: 1]"]);
+        // A row too short for a mark's words: its icon goes last, never
+        // looping.
+        let tight = render(&spec, &icon_input(true), 3, &chars);
+        assert!(tight.segments().map(|s| s.width).sum::<u32>() <= 3);
     }
 }

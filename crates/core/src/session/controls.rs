@@ -163,25 +163,33 @@ pub fn row_text(m: &ControlMember, zone: &ShownZone) -> String {
     cols.join(SEP)
 }
 
-/// The mark on a session while programs control it, and whether one of
-/// them can type (shown as a warning); `None` for an empty
-/// list. The count is of programs only: it is never a count of clients.
+/// The mark on a session while programs are attached, and whether one of
+/// them can type (shown as a warning); `None` for an empty list. The
+/// count is of programs only: it is never a count of clients.
 #[must_use]
 pub fn mark_text(list: &[ControlMember]) -> Option<(String, bool)> {
     if list.is_empty() {
         return None;
     }
-    let n = list.len();
     let types = list.iter().any(may_type);
+    Some((mark_words(list.len(), types), types))
+}
+
+/// The mark's words for `n` programs: "read by a program" while none of
+/// them can type (a program that only reads is not in control), and
+/// "controlled by a program · can type" when one can.
+#[must_use]
+pub fn mark_words(n: usize, can_type: bool) -> String {
+    let verb = if can_type { "controlled by" } else { "read by" };
     let mut text = if n == 1 {
-        "controlled by a program".to_owned()
+        format!("{verb} a program")
     } else {
-        format!("controlled by {n} programs")
+        format!("{verb} {n} programs")
     };
-    if types {
+    if can_type {
         text.push_str(" \u{b7} can type");
     }
-    Some((text, types))
+    text
 }
 
 /// Why a disconnect could not be asked, as the link says it
@@ -473,12 +481,19 @@ mod tests {
 
     #[test]
     fn the_mark_counts_programs_and_warns_when_one_may_type() {
+        // Broken, a program that only reads would be named as controlling
+        // the session, or one that can type would not be warned of.
         assert_eq!(mark_text(&[]), None);
         let mut a = member(1, "a");
         a.rights = Rights(Rights::READS);
         assert_eq!(
             mark_text(std::slice::from_ref(&a)),
-            Some(("controlled by a program".to_owned(), false))
+            Some(("read by a program".to_owned(), false))
+        );
+        assert_eq!(mark_words(3, false), "read by 3 programs");
+        assert_eq!(
+            mark_words(1, true),
+            "controlled by a program \u{b7} can type"
         );
         let b = member(2, "b");
         assert!(may_type(&b));

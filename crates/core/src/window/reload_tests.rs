@@ -599,6 +599,10 @@ const READ_ON_USE: &[(&str, &str)] = &[
     ("tabs.working_directory", "each new tab"),
     ("tabs.confirm_close", "each close"),
     (
+        "tabs.status_pills",
+        "chrome_model and the status bar row, at each frame",
+    ),
+    (
         "splits.divider_width",
         "the layout, at each frame and each resize",
     ),

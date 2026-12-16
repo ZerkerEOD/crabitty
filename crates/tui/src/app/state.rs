@@ -9,10 +9,11 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crabitty_config::remote::StatusPosition;
+use crabitty_core::calm::ProgramsHold;
 use crabitty_core::keybind::Chord;
 use crabitty_core::launch::control::{MOVE_FORMS, parse_move_source};
 use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
-use crabitty_core::session::controls::{KickShown, KickStanding, kick_refusal};
+use crabitty_core::session::controls::{KickShown, KickStanding, kick_refusal, may_type};
 use crabitty_core::session::{
     CONTROLS_MAX, ConnectionState, ControlMember, IntentId, Presence, Role, RosterMember,
     SessionInfoView, ViewMode,
@@ -21,7 +22,7 @@ use crabitty_core::session_layout::{
     CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
 };
 use crabitty_core::shown_time::{ShownZone, Zone};
-use crabitty_core::status_bar::{BarInput, BarMarks, BarSpec};
+use crabitty_core::status_bar::{BarInput, BarMarks, BarSpec, control_mark_text};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
@@ -406,6 +407,10 @@ pub struct App {
     /// The programs that control the session, as the daemon last said.
     /// Never counted as clients.
     controls: Vec<ControlMember>,
+    /// The programs mark, held for `crabitty_core::calm::HOLD` after the
+    /// last program left (a program that reads a pane for a moment every
+    /// few seconds is one steady mark).
+    controls_hold: ProgramsHold,
     /// What to say on leaving when the owner of another account's session
     /// ended this client's access.
     farewell: Option<String>,
@@ -510,6 +515,7 @@ impl App {
             detached: false,
             roster: Vec::new(),
             controls: Vec::new(),
+            controls_hold: ProgramsHold::new(),
             farewell: None,
             window_offered: false,
             window_opening: false,
@@ -1107,6 +1113,11 @@ impl App {
                 if self.link.guest_of().is_none() {
                     list.truncate(CONTROLS_MAX);
                     self.controls = list;
+                    self.controls_hold.observe(
+                        now,
+                        self.controls.len(),
+                        self.controls.iter().any(may_type),
+                    );
                     let open = self.overlay.iter_mut().chain(self.queue.iter_mut());
                     for o in open {
                         if let Overlay::Programs(p) = o {
@@ -2978,14 +2989,18 @@ impl App {
                     self.link.guest_of().as_deref(),
                     self.info.role,
                 ),
+                // Held as the window's mark is (`crabitty_core::calm`).
                 control: if self.link.guest_of().is_none() {
-                    status::control_text(&self.controls)
+                    self.controls_hold
+                        .mark(self.last_render)
+                        .and_then(|h| control_mark_text(h.count, h.can_type))
                 } else {
                     None
                 },
                 // Another account's session says how it is shared instead.
                 read_only: self.info.role == Role::ReadOnly && self.link.guest_of().is_none(),
                 connection: Some(self.info.state.clone()),
+                ..BarMarks::default()
             },
             prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
             // The folder the focused pane's program last reported (OSC 7),
@@ -3071,7 +3086,9 @@ impl App {
             .flatten();
         // A search typed in the History screen, sent after its pause.
         let typed = self.history.as_ref().and_then(HistoryScreen::deadline);
-        [msg, clock, bar, typed].into_iter().flatten().min()
+        // The programs mark leaves at the end of its hold.
+        let held = self.controls_hold.next_change(self.last_render);
+        [msg, clock, bar, typed, held].into_iter().flatten().min()
     }
 
     /// The focused pane's engine (tests).

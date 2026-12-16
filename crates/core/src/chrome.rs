@@ -48,6 +48,24 @@
 //! narrower instead of being hidden, its name cut in the middle so the
 //! host and the state after it stay readable.
 //!
+//! **Calm pills** (`docs/specs/daily-driver.md` 4.3; [`crate::calm`]): a
+//! pill may carry a minimum width ([`StatusChrome::min_width`], the room
+//! the window remembers it had). The layout gives that room only after
+//! every pill that shows has its own and only within the budget: the
+//! memory never hides a pill, never narrows the label and never passes a
+//! pill's limit. The text sits at the pill's start, the spare room at its
+//! end.
+//!
+//! **Icons** (`tabs.status_pills`): a pill may start with a procedural
+//! icon ([`PillIcon`]), drawn [`metrics::PILL_ICON`] logical pixels square
+//! in a colour of its own ([`IconColor`]), with a second shape over it in
+//! another colour where it has one (the robot's eyes). Every icon colour
+//! is raised to a contrast of [`ICON_CONTRAST`] against what is behind
+//! the pill; text colours are not changed. A pill with an icon and no
+//! text is square-ish: the same padding on both sides of the icon. A
+//! plugin names an icon from a fixed list ([`status_icon`] maps it), never
+//! a picture.
+//!
 //! **The indicator** (plugins spec 2.5, 7.2): while a plugin uses
 //! `scrollback.read`, `terminal.commands`, `terminal.record` or `pty.write`
 //! (a bundled plugin using one its manifest declares does not light it;
@@ -56,10 +74,11 @@
 //! [`crate::plugin_ui::indicator_label`]) on a filled red label in
 //! fixed colours (no theme, plugin theme included, can change them), at
 //! the right end next to the caption buttons, drawn after everything else
-//! in the strip. It always gets its room first. Plugin segments cannot
-//! draw icons, and their only background is the faint one the strip's
-//! own colours give a clickable segment, so a segment cannot look like
-//! it. The pointer over it names each plugin and what it is doing.
+//! in the strip. It always gets its room first. A plugin segment can show
+//! only an icon of the fixed list (never the eye), and its only
+//! background is the faint one the strip's own colours give a clickable
+//! segment, so a segment cannot look like it. The pointer over it names
+//! each plugin and what it is doing.
 //! When the strip is hidden the window draws the same label floating in
 //! the top-right corner, last in the overlay layer
 //! ([`floating_indicator`]).
@@ -72,8 +91,9 @@
 use crabitty_config::model::Colors;
 use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
 
+use crate::calm::PillKey;
 use crate::layout::{Rect, TabId};
-use crate::plugins::Tone;
+use crate::plugins::{StatusIcon, Tone};
 
 /// What the platform gives us around the content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -147,18 +167,19 @@ pub struct TabChrome {
     pub view: bool,
 }
 
-/// A plugin's status segment as the strip shows it (already sanitised by
+/// A status pill as the strip shows it: the window's label and marks, or
+/// a plugin's segment (already sanitised by
 /// [`crate::plugin_ui::StatusBoard`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusChrome {
-    /// One line of plain text.
+    /// One line of plain text; empty for a pill that shows its icon alone.
     pub text: String,
     /// Colour of the text.
     pub tone: Tone,
-    /// A procedural icon before the text. Plugins cannot set one (the WIT
-    /// `status` record has no icon); the core may, for its own segments.
+    /// A procedural icon before the text: the core's own for its pills, or
+    /// one of the fixed list a plugin named ([`status_icon`]).
     /// [`ChromeIcon::Eye`] is never drawn in a segment.
-    pub icon: Option<ChromeIcon>,
+    pub icon: Option<PillIcon>,
     /// Which end of the status area.
     pub right: bool,
     /// Higher stays longer when space runs out.
@@ -167,7 +188,100 @@ pub struct StatusChrome {
     pub clickable: bool,
     /// How wide it may get and how it gives way.
     pub width: StatusWidth,
+    /// Which pill it is, for the room the window remembers
+    /// ([`crate::calm::SlotMemory`]); `None` keeps no memory.
+    pub key: Option<PillKey>,
+    /// The room it keeps, physical pixels (0: none): the layout gives it
+    /// up to this much where the budget has room ([`crate::calm`]).
+    pub min_width: u32,
 }
+
+/// The colour an icon in a pill is drawn in: a role of the strip's
+/// colours, raised to [`ICON_CONTRAST`] against what is behind the pill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IconColor {
+    /// The pill's text colour (its tone's).
+    #[default]
+    Text,
+    /// The success colour ([`ChromeColors::success`]).
+    Success,
+    /// The warning colour.
+    Warning,
+    /// The error colour.
+    Error,
+    /// The theme's accent (its red).
+    Accent,
+}
+
+/// An icon in a pill: a shape, its colour, and a second shape drawn over
+/// it in the same box in another colour (two layers make two colours).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PillIcon {
+    /// The shape.
+    pub icon: ChromeIcon,
+    /// Its colour.
+    pub color: IconColor,
+    /// A second shape over it, and its colour.
+    pub over: Option<(ChromeIcon, IconColor)>,
+}
+
+impl PillIcon {
+    /// `icon` in the pill's text colour, alone.
+    #[must_use]
+    pub const fn plain(icon: ChromeIcon) -> Self {
+        Self {
+            icon,
+            color: IconColor::Text,
+            over: None,
+        }
+    }
+
+    /// `icon` in `color`, alone.
+    #[must_use]
+    pub const fn colored(icon: ChromeIcon, color: IconColor) -> Self {
+        Self {
+            icon,
+            color,
+            over: None,
+        }
+    }
+}
+
+/// The icon a plugin's item shows for the icon its plugin named: the one
+/// place the plugin's list meets the renderer's shapes. The robot is two
+/// layers: its head in the pill's colour, its eyes in the accent.
+#[must_use]
+pub const fn status_icon(icon: StatusIcon) -> PillIcon {
+    let shape = match icon {
+        StatusIcon::Check => ChromeIcon::Check,
+        StatusIcon::Cross => ChromeIcon::Cross,
+        StatusIcon::Robot => {
+            return PillIcon {
+                icon: ChromeIcon::Robot,
+                color: IconColor::Text,
+                over: Some((ChromeIcon::RobotEyes, IconColor::Accent)),
+            };
+        }
+        StatusIcon::Shield => ChromeIcon::Shield,
+        StatusIcon::Record => ChromeIcon::Record,
+        StatusIcon::Plug => ChromeIcon::Plug,
+        StatusIcon::People => ChromeIcon::People,
+        StatusIcon::Lock => ChromeIcon::Lock,
+        StatusIcon::Alert => ChromeIcon::Alert,
+        StatusIcon::Bell => ChromeIcon::Bell,
+        StatusIcon::Search => ChromeIcon::Search,
+    };
+    PillIcon::plain(shape)
+}
+
+/// A pill in the warning or error tone that shows its icon without words
+/// gets a small dot ([`ChromeIcon::Badge`]) over the icon in that tone's
+/// colour. Off until the owner has seen the icon sheet.
+pub const BADGE_ON_TONE: bool = false;
+
+/// The contrast every icon colour in a pill is raised to against what is
+/// behind the pill (text colours are not changed by it).
+pub const ICON_CONTRAST: f32 = 3.0;
 
 /// How wide a status segment may get and what happens to it when the strip
 /// is short.
@@ -346,6 +460,8 @@ pub mod metrics {
     /// cap height of the default 11 pt text, as Windows 11 draws its
     /// 10 px caption glyphs (our choice). Strokes are one logical pixel.
     pub const ICON: u16 = 10;
+    /// The box of an icon in a status pill and in the status bar row.
+    pub const PILL_ICON: u16 = 10;
     /// Height of the status bar (`[status_bar] show`), one line of the
     /// chrome font with a little room above and below it.
     pub const BAR_HEIGHT: u16 = 22;
@@ -398,8 +514,18 @@ pub fn strip_height(
 /// The box an icon is drawn in: [`metrics::ICON`] logical pixels (never
 /// more than `area`), centred in `area` (a button or a marker slot).
 pub fn icon_box(area: [f32; 4], scale: f32) -> [f32; 4] {
+    icon_box_of(area, px(metrics::ICON, scale))
+}
+
+/// The box of a pill's icon: [`metrics::PILL_ICON`] logical pixels (never
+/// more than `area`), centred in `area`.
+pub fn pill_icon_box(area: [f32; 4], scale: f32) -> [f32; 4] {
+    icon_box_of(area, px(metrics::PILL_ICON, scale))
+}
+
+fn icon_box_of(area: [f32; 4], side: u32) -> [f32; 4] {
     let [x, y, w, h] = area;
-    let side = (px(metrics::ICON, scale) as f32).min(w).min(h).max(0.0);
+    let side = (side as f32).min(w).min(h).max(0.0);
     [
         x + ((w - side) / 2.0).floor(),
         y + ((h - side) / 2.0).floor(),
@@ -428,26 +554,57 @@ fn segment_margin(s: &StatusChrome, scale: f32) -> u32 {
     }
 }
 
+/// The room of a pill's icon and the gap between it and the text: the
+/// icon's side, and half a padding when text follows.
+fn icon_room(has_text: bool, scale: f32) -> u32 {
+    let gap = if has_text {
+        px(metrics::STATUS_PADDING, scale) / 2
+    } else {
+        0
+    };
+    px(metrics::PILL_ICON, scale) + gap
+}
+
 /// Everything in a status segment but its text: paddings, its icon and
-/// the space around a clickable one's background.
+/// the space around a clickable one's background. A pill with an icon
+/// and no text has the same padding on both sides of its icon.
 fn segment_extras(s: &StatusChrome, scale: f32) -> u32 {
     let pad = px(metrics::STATUS_PADDING, scale);
     let icon = if s.icon.is_some() {
-        px(metrics::ICON, scale) + pad / 2
+        icon_room(!s.text.is_empty(), scale)
     } else {
         0
     };
     2 * pad + 2 * segment_margin(s, scale) + icon
 }
 
+/// The widest a pill of its kind gets.
+fn segment_cap(s: &StatusChrome, scale: f32) -> u32 {
+    px(
+        match s.width {
+            StatusWidth::Plugin => metrics::STATUS_MAX_WIDTH,
+            StatusWidth::Chip { .. } => metrics::CHIP_MAX_WIDTH,
+        },
+        scale,
+    )
+}
+
 /// A status segment's width: padding, its icon, its text, the space
 /// around a clickable one's background, capped by its kind's limit.
 fn segment_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
-    let cap = match s.width {
-        StatusWidth::Plugin => metrics::STATUS_MAX_WIDTH,
-        StatusWidth::Chip { .. } => metrics::CHIP_MAX_WIDTH,
+    let text = if s.text.is_empty() {
+        0
+    } else {
+        text_width(&s.text)
     };
-    (segment_extras(s, scale) + text_width(&s.text)).min(px(cap, scale))
+    (segment_extras(s, scale) + text).min(segment_cap(s, scale))
+}
+
+/// The width a pill's content needs, as the layout gives it when the strip
+/// has room and no memory widens it: what the window's slot memory
+/// ([`crate::calm::SlotMemory`]) is told.
+pub fn pill_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    segment_width(s, scale, text_width)
 }
 
 /// The narrowest a window label gets: its extras and
@@ -548,11 +705,12 @@ impl StripLayout {
         let budget = right
             .saturating_sub(drag + new_w + menu_w + tab_reserve)
             .min(width * 2 / 5);
-        let mut widths: Vec<u32> = model
+        let natural: Vec<u32> = model
             .status
             .iter()
             .map(|s| segment_width(s, scale, text_width))
             .collect();
+        let mut widths = natural.clone();
         let mut shown = vec![false; model.status.len()];
         let mut used = 0u32;
         // The window's label first: it shrinks to what is left of the
@@ -578,6 +736,33 @@ impl StripLayout {
                 used += widths[i];
                 shown[i] = true;
             }
+        }
+        // The room the pills remember last (`crate::calm`), in the same
+        // order (the label, then by priority), and only what the budget
+        // has left once every shown pill has its own: the memory never
+        // hides a pill, never narrows the label and never passes a pill's
+        // limit.
+        let mut extra: Vec<usize> = (0..model.status.len()).filter(|i| shown[*i]).collect();
+        extra.sort_by_key(|i| {
+            let s = &model.status[*i];
+            (
+                !matches!(s.width, StatusWidth::Chip { .. }),
+                std::cmp::Reverse(s.priority),
+            )
+        });
+        for i in extra {
+            let s = &model.status[i];
+            if widths[i] < natural[i] {
+                // The label was narrowed to fit: no room to remember.
+                continue;
+            }
+            let want = s.min_width.min(segment_cap(s, scale));
+            let add = want
+                .saturating_sub(widths[i])
+                .min(budget.saturating_sub(used))
+                .min(right.saturating_sub(used));
+            widths[i] += add;
+            used += add;
         }
         let mut status = Vec::new();
         let mut status_labels = Vec::new();
@@ -744,6 +929,9 @@ pub struct ChromeColors {
     pub close_hover: [u8; 4],
     /// Warning text (status segments).
     pub warning: [u8; 4],
+    /// The success colour of an icon that says all is well (the theme's
+    /// palette colour 2).
+    pub success: [u8; 4],
     /// Faint background of a clickable status segment: the strip's
     /// background a little towards the text colour.
     pub chip: [u8; 4],
@@ -894,6 +1082,122 @@ fn mix(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 
+/// `top` drawn over the opaque `under` (straight alpha), opaque.
+fn over(top: [u8; 4], under: [u8; 4]) -> [u8; 4] {
+    let a = f32::from(top[3]) / 255.0;
+    mix(under, [top[0], top[1], top[2], 255], a)
+}
+
+/// `c` raised to [`ICON_CONTRAST`] against `behind` (its alpha kept).
+fn raised(c: [u8; 4], behind: [u8; 4]) -> [u8; 4] {
+    let rgb = |c: [u8; 4]| crabitty_render::Rgb::new(c[0], c[1], c[2]);
+    let r = crabitty_render::ensure_contrast(rgb(c), rgb(behind), ICON_CONTRAST, false);
+    [r.r, r.g, r.b, c[3]]
+}
+
+impl ChromeColors {
+    /// What is behind a pill, as well as it is known: the strip's colour,
+    /// with a clickable pill's faint background over it. On glass the
+    /// strip's tint lies over what shows through the window, which is not
+    /// known; the strip's own colour stands for it.
+    #[must_use]
+    pub fn behind_pill(&self, clickable: bool) -> [u8; 4] {
+        if !clickable {
+            return self.bar;
+        }
+        match &self.glass {
+            Some(g) => over(g.chip, self.bar),
+            None => self.chip,
+        }
+    }
+
+    /// The colour of an icon of `color` in a pill whose text is `text`,
+    /// on `behind`: raised to [`ICON_CONTRAST`] (the text keeps its own
+    /// colour).
+    #[must_use]
+    pub fn icon_color(&self, color: IconColor, text: [u8; 4], behind: [u8; 4]) -> [u8; 4] {
+        let c = match color {
+            IconColor::Text => text,
+            IconColor::Success => self.success,
+            IconColor::Warning => self.warning,
+            IconColor::Error => self.error,
+            IconColor::Accent => self.accent,
+        };
+        raised(c, behind)
+    }
+
+    /// The text colour of `tone` in a pill or the status bar row: the
+    /// accent tone is the bright text (the theme's accent is often a dark
+    /// red that does not read on the strip).
+    #[must_use]
+    pub fn tone_color(&self, tone: Tone) -> [u8; 4] {
+        match tone {
+            Tone::Normal => self.inactive_fg,
+            Tone::Accent => self.active_fg,
+            Tone::Warning => self.warning,
+            Tone::Error => self.error,
+        }
+    }
+}
+
+/// The icons of `icon` drawn in `rect` (two items when it has a second
+/// layer, and the badge where [`BADGE_ON_TONE`] puts one), their colours
+/// raised against `behind` and then dimmed to `alpha`.
+#[allow(clippy::too_many_arguments)]
+fn pill_icon_items(
+    out: &mut Vec<ChromeItem>,
+    icon: &PillIcon,
+    rect: [f32; 4],
+    colors: &ChromeColors,
+    tone: Tone,
+    behind: [u8; 4],
+    alone: bool,
+    alpha: f32,
+) {
+    if icon.icon == ChromeIcon::Eye {
+        return;
+    }
+    let text = colors.tone_color(tone);
+    out.push(ChromeItem::Icon {
+        icon: icon.icon,
+        rect,
+        color: dim(colors.icon_color(icon.color, text, behind), alpha),
+    });
+    if let Some((shape, color)) = icon.over.filter(|(s, _)| *s != ChromeIcon::Eye) {
+        out.push(ChromeItem::Icon {
+            icon: shape,
+            rect,
+            color: dim(colors.icon_color(color, text, behind), alpha),
+        });
+    }
+    let badge = match tone {
+        Tone::Warning => Some(IconColor::Warning),
+        Tone::Error => Some(IconColor::Error),
+        Tone::Normal | Tone::Accent => None,
+    };
+    if BADGE_ON_TONE
+        && alone
+        && let Some(color) = badge
+    {
+        out.push(ChromeItem::Icon {
+            icon: ChromeIcon::Badge,
+            rect,
+            color: dim(colors.icon_color(color, text, behind), alpha),
+        });
+    }
+}
+
+/// The side of an icon in the status bar row and the gap after it when
+/// text follows, physical pixels (what the window tells the row's model
+/// through [`crate::status_bar::BarInput`]).
+#[must_use]
+pub fn bar_icon_metrics(scale: f32) -> (u32, u32) {
+    (
+        px(metrics::PILL_ICON, scale),
+        px(metrics::STATUS_PADDING, scale) / 2,
+    )
+}
+
 impl ChromeColors {
     /// Resolves the strip colours.
     pub fn from_config(c: &Colors) -> Self {
@@ -912,6 +1216,7 @@ impl ChromeColors {
             hover: mix(bg, fg, 0.16),
             close_hover: [0xc4, 0x2b, 0x1c, 255],
             warning: c.palette.get(3).copied().map_or([0xcd, 0xcd, 0, 255], rgba),
+            success: c.palette.get(2).copied().map_or([0, 0xcd, 0, 255], rgba),
             chip: mix(bar, fg, 0.1),
             chip_hover: mix(bar, fg, 0.2),
             glass: None,
@@ -1333,34 +1638,33 @@ fn status_items(
         }
         // The text's box: inside the background's side space.
         let r: Rect = [r[0] + margin, r[1], r[2].saturating_sub(2 * margin), r[3]];
-        let color = dim(
-            match s.tone {
-                Tone::Normal => colors.inactive_fg,
-                // The theme's accent is often a dark red that does not
-                // read on the strip: accent text is the bright text, bold.
-                Tone::Accent => colors.active_fg,
-                Tone::Warning => colors.warning,
-                Tone::Error => colors.error,
-            },
-            alpha,
-        );
+        // The theme's accent is often a dark red that does not read on
+        // the strip: accent text is the bright text, bold.
+        let color = dim(colors.tone_color(s.tone), alpha);
         let mut x = r[0] + pad;
-        if let Some(icon) = s.icon.filter(|i| *i != ChromeIcon::Eye) {
-            let side = px(ICON, scale);
-            out.push(ChromeItem::Icon {
+        if let Some(icon) = &s.icon {
+            let side = px(PILL_ICON, scale);
+            pill_icon_items(
+                out,
                 icon,
-                rect: icon_box(rectf([x, r[1], side, r[3]]), scale),
-                color,
-            });
-            x += side + pad / 2;
+                pill_icon_box(rectf([x, r[1], side, r[3]]), scale),
+                colors,
+                s.tone,
+                colors.behind_pill(s.clickable),
+                text.is_empty(),
+                alpha,
+            );
+            x += icon_room(!text.is_empty(), scale);
         }
-        out.push(ChromeItem::Text(ChromeText {
-            text: text.clone(),
-            rect: rectf([x, r[1], (r[0] + r[2]).saturating_sub(x + pad), r[3]]),
-            color,
-            align: TextAlign::Start,
-            bold: s.tone == Tone::Accent,
-        }));
+        if !text.is_empty() {
+            out.push(ChromeItem::Text(ChromeText {
+                text: text.clone(),
+                rect: rectf([x, r[1], (r[0] + r[2]).saturating_sub(x + pad), r[3]]),
+                color,
+                align: TextAlign::Start,
+                bold: s.tone == Tone::Accent,
+            }));
+        }
     }
 }
 
@@ -1639,8 +1943,9 @@ pub fn bar_items(
             }
         }
     }
+    let (icon_side, icon_gap) = bar_icon_metrics(scale);
     for (i, (seg, r)) in line.segments().zip(&layout.segments).enumerate() {
-        if r[2] == 0 || seg.text.is_empty() {
+        if r[2] == 0 || (seg.text.is_empty() && seg.icon.is_none()) {
             continue;
         }
         let active = seg.hit != BarHit::Nothing
@@ -1662,22 +1967,32 @@ pub fn bar_items(
                 glass.map_or(colors.chip_hover, |g| g.chip_hover),
             );
         }
-        let color = dim(
-            match seg.tone {
-                Tone::Normal => colors.inactive_fg,
-                Tone::Accent => colors.active_fg,
-                Tone::Warning => colors.warning,
-                Tone::Error => colors.error,
-            },
-            alpha,
-        );
-        out.push(ChromeItem::Text(ChromeText {
-            text: seg.text.clone(),
-            rect: rectf(*r),
-            color,
-            align: TextAlign::Start,
-            bold: seg.tone == Tone::Accent,
-        }));
+        let color = dim(colors.tone_color(seg.tone), alpha);
+        let mut text_rect = *r;
+        if let Some(icon) = &seg.icon {
+            let side = icon_side.min(r[2]);
+            pill_icon_items(
+                &mut out,
+                icon,
+                icon_box_of(rectf([r[0], r[1], side, r[3]]), side),
+                colors,
+                seg.tone,
+                colors.bar,
+                seg.text.is_empty(),
+                alpha,
+            );
+            let used = (side + icon_gap).min(r[2]);
+            text_rect = [r[0] + used, r[1], r[2] - used, r[3]];
+        }
+        if !seg.text.is_empty() {
+            out.push(ChromeItem::Text(ChromeText {
+                text: seg.text.clone(),
+                rect: rectf(text_rect),
+                color,
+                align: TextAlign::Start,
+                bold: seg.tone == Tone::Accent,
+            }));
+        }
     }
     out
 }
@@ -1801,6 +2116,8 @@ mod tests {
             priority,
             clickable: true,
             width: StatusWidth::Plugin,
+            key: None,
+            min_width: 0,
         }
     }
 
@@ -1870,7 +2187,7 @@ mod tests {
         assert_eq!(l.indicator.unwrap()[2], 60, "half the strip at most");
         // A hostile segment cannot borrow the eye.
         m.status = vec![StatusChrome {
-            icon: Some(ChromeIcon::Eye),
+            icon: Some(PillIcon::plain(ChromeIcon::Eye)),
             ..segment("fake", 9, true)
         }];
         m.indicator = None;
@@ -2738,5 +3055,170 @@ mod tests {
                 "{all:?}"
             );
         }
+    }
+
+    // ------------------------------------------------------- icons in pills
+
+    fn icons_of(items: &[ChromeItem]) -> Vec<(ChromeIcon, [f32; 4], [u8; 4])> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                ChromeItem::Icon { icon, rect, color } => Some((*icon, *rect, *color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An icon without text is a square-ish pill: padding on both sides of
+    /// the icon, no room for text; with text the gap after the icon.
+    /// Broken, an icon-only pill would keep room for words it does not
+    /// show, or its icon would sit off its middle.
+    #[test]
+    fn an_icon_only_pill_is_square_ish() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let pad = px(metrics::STATUS_PADDING, scale);
+            let side = px(metrics::PILL_ICON, scale);
+            let margin = px(metrics::STATUS_GAP, scale) / 2;
+            let alone = StatusChrome {
+                icon: Some(PillIcon::plain(ChromeIcon::Shield)),
+                ..segment("", 0, true)
+            };
+            let worded = StatusChrome {
+                icon: Some(PillIcon::plain(ChromeIcon::Shield)),
+                ..segment("on", 0, true)
+            };
+            let text = (20.0 * scale).round() as u32;
+            assert_eq!(
+                pill_width(&alone, scale, &measure(scale)),
+                2 * pad + 2 * margin + side
+            );
+            assert_eq!(
+                pill_width(&worded, scale, &measure(scale)),
+                2 * pad + 2 * margin + side + pad / 2 + text
+            );
+            let mut m = model(1, CaptionMode::System);
+            m.status = vec![alone];
+            let l = StripLayout::compute(&m, (1000.0 * scale) as u32, scale, &measure(scale));
+            let colors = ChromeColors::from_config(&Colors::default());
+            let items = strip_items(&m, &l, &colors, &ChromeState::default(), scale, false);
+            let r = rectf(l.status[0].1);
+            let icons = icons_of(&items);
+            assert_eq!(icons.len(), 1);
+            let (_, b, _) = icons[0];
+            let left = b[0] - r[0];
+            let right = r[0] + r[2] - (b[0] + b[2]);
+            assert!((left - right).abs() <= 1.0, "{left} {right}");
+            assert!(
+                !items.iter().any(|i| matches!(i, ChromeItem::Text(t) if t.rect[0] >= r[0] && t.rect[0] < r[0] + r[2])),
+                "no text item"
+            );
+        }
+    }
+
+    /// The robot a plugin names is two icons in the same box: its head in
+    /// the pill's colour, its eyes in the accent. Every name of the
+    /// plugins' list maps to a shape, never the eye. Broken, the robot
+    /// would lose its second colour, or a plugin could name the eye.
+    #[test]
+    fn the_robot_is_two_layers_and_the_list_maps_to_shapes() {
+        use crate::plugins::StatusIcon as S;
+        let robot = status_icon(S::Robot);
+        assert_eq!(robot.icon, ChromeIcon::Robot);
+        assert_eq!(robot.over, Some((ChromeIcon::RobotEyes, IconColor::Accent)));
+        for (named, shape) in [
+            (S::Check, ChromeIcon::Check),
+            (S::Cross, ChromeIcon::Cross),
+            (S::Shield, ChromeIcon::Shield),
+            (S::Record, ChromeIcon::Record),
+            (S::Plug, ChromeIcon::Plug),
+            (S::People, ChromeIcon::People),
+            (S::Lock, ChromeIcon::Lock),
+            (S::Alert, ChromeIcon::Alert),
+            (S::Bell, ChromeIcon::Bell),
+            (S::Search, ChromeIcon::Search),
+        ] {
+            assert_eq!(status_icon(named), PillIcon::plain(shape));
+        }
+        let mut m = model(1, CaptionMode::System);
+        m.status = vec![StatusChrome {
+            icon: Some(robot),
+            ..segment("2", 0, true)
+        }];
+        let l = StripLayout::compute(&m, 1000, 1.0, &measure(1.0));
+        let colors = ChromeColors::from_config(&Colors::default());
+        let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+        let icons = icons_of(&items);
+        let head = icons.iter().find(|i| i.0 == ChromeIcon::Robot).unwrap();
+        let eyes = icons.iter().find(|i| i.0 == ChromeIcon::RobotEyes).unwrap();
+        assert_eq!(head.1, eyes.1, "the same box");
+        let behind = colors.behind_pill(true);
+        assert_eq!(
+            eyes.2,
+            colors.icon_color(IconColor::Accent, colors.inactive_fg, behind)
+        );
+        let at = |icon| icons.iter().position(|i| i.0 == icon).unwrap();
+        assert!(
+            at(ChromeIcon::Robot) < at(ChromeIcon::RobotEyes),
+            "eyes over"
+        );
+    }
+
+    /// The success colour is the theme's palette colour 2; an icon colour
+    /// that does not reach 3 to 1 against the pill is raised, one that
+    /// does is kept; text keeps its own colour. Broken, a check mark would
+    /// vanish on a theme whose green is near the strip, or the text would
+    /// change colour with the icons.
+    #[test]
+    fn icon_colours_reach_three_to_one_and_text_is_left_alone() {
+        let mut c = Colors::default();
+        c.palette[2] = crabitty_config::ColorValue {
+            r: 0x12,
+            g: 0x34,
+            b: 0x56,
+        };
+        let colors = ChromeColors::from_config(&c);
+        assert_eq!(colors.success, [0x12, 0x34, 0x56, 255]);
+        let rgb = |c: [u8; 4]| crabitty_render::Rgb::new(c[0], c[1], c[2]);
+        let behind = colors.behind_pill(true);
+        // A colour as dark as the strip is raised to 3 to 1.
+        let dark = [behind[0], behind[1], behind[2], 255];
+        let raised = colors.icon_color(IconColor::Text, dark, behind);
+        assert!(crabitty_render::contrast_ratio(rgb(raised), rgb(behind)) >= 3.0);
+        // One that reads is kept.
+        let white = [255, 255, 255, 255];
+        let on_dark = colors.icon_color(IconColor::Text, white, [0, 0, 0, 255]);
+        assert_eq!(on_dark, white);
+        // In a strip: the warning pill's text is the warning colour as it
+        // is; its icon at least 3 to 1.
+        c.palette[3] = crabitty_config::ColorValue {
+            r: c.background.r,
+            g: c.background.g,
+            b: c.background.b,
+        };
+        let colors = ChromeColors::from_config(&c);
+        let mut m = model(1, CaptionMode::System);
+        m.status = vec![StatusChrome {
+            tone: Tone::Warning,
+            icon: Some(PillIcon::plain(ChromeIcon::Alert)),
+            ..segment("look", 0, true)
+        }];
+        let l = StripLayout::compute(&m, 1000, 1.0, &measure(1.0));
+        let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+        let text = items
+            .iter()
+            .find_map(|i| match i {
+                ChromeItem::Text(t) if t.text == "look" => Some(t.color),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(text, colors.warning, "text unchanged");
+        let (_, _, icon) = icons_of(&items)[0];
+        assert!(
+            crabitty_render::contrast_ratio(rgb(icon), rgb(colors.behind_pill(true))) >= 3.0,
+            "{icon:?}"
+        );
+        // A pill with words never has the badge (only an icon alone may,
+        // with `BADGE_ON_TONE`).
+        assert!(!icons_of(&items).iter().any(|i| i.0 == ChromeIcon::Badge));
     }
 }

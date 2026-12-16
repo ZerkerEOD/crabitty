@@ -2720,6 +2720,21 @@
       ],
       "type": "object"
     },
+    "StatusPills": {
+      "description": "`tabs.status_pills`: what the status pills in the tab bar show.",
+      "oneOf": [
+        {
+          "const": "icons",
+          "description": "A small picture while all is well, and a few words when something\nneeds you.",
+          "type": "string"
+        },
+        {
+          "const": "words",
+          "description": "Each picture with its full words.",
+          "type": "string"
+        }
+      ]
+    },
     "StatusPosition": {
       "description": "`client.status`.",
       "oneOf": [
@@ -2792,6 +2807,11 @@
           "$ref": "#/$defs/TabBarMode",
           "default": "auto",
           "description": "When the tab bar is shown. Where the tab bar is also the title bar,\nas on Windows, it is always shown. Without it, switch tabs with keys\nor the command palette."
+        },
+        "status_pills": {
+          "$ref": "#/$defs/StatusPills",
+          "default": "icons",
+          "description": "What the status pills in the tab bar show: \"icons\" shows a small\npicture while all is well and a few words when something needs you,\nand \"words\" shows each picture with its full words."
         },
         "title": {
           "default": "auto",
@@ -3395,6 +3415,7 @@
         "confirm_close": "running",
         "new_tab_position": "end",
         "show": "auto",
+        "status_pills": "icons",
         "title": "auto",
         "working_directory": "inherit"
       },

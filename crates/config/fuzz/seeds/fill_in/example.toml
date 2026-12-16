@@ -236,6 +236,10 @@ confirm_close = "running"
 # sets), or a template such as "{program} {dir}" (fields: title, program,
 # shell, dir, cwd, host). A renamed tab keeps its name. (live)
 title = "auto"
+# Status pills in the tab bar: "icons" (a small picture while all is well
+# and a few words when something needs you) or "words" (each picture with
+# its full words). (live)
+status_pills = "icons"
 
 [splits]
 # Divider width in logical pixels, 1 to 20. (live)

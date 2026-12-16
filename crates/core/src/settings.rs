@@ -1591,6 +1591,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("tabs.working_directory", "tabs", "New tab directory"),
     ("tabs.confirm_close", "tabs", "Confirm closing"),
     ("tabs.title", "tabs", "Tab titles"),
+    ("tabs.status_pills", "tabs", "Status pills"),
     ("splits.divider_width", "tabs", "Divider width"),
     ("splits.inactive_dim", "tabs", "Dim inactive panes"),
     ("splits.focus_follows_mouse", "tabs", "Focus follows mouse"),
@@ -1966,6 +1967,8 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ),
     ("tabs.confirm_close", "always", "Always"),
     ("tabs.confirm_close", "never", "Never"),
+    ("tabs.status_pills", "icons", "Icons"),
+    ("tabs.status_pills", "words", "Icons and words"),
     (
         "splits.working_directory",
         "inherit",
@@ -3123,6 +3126,35 @@ mod tests {
             assert_eq!(row(p).when(), When::AtOnce, "{p}");
             assert!(row(p).note.is_none(), "{p}");
         }
+    }
+
+    /// `tabs.status_pills` has its row on the page of the tab bar: a
+    /// choice of icons or icons and words, applied at once, its help one
+    /// plain sentence. Broken, this shows the setting missing from the
+    /// screen, on another page, with labels that do not say what it does,
+    /// or a value the file refuses.
+    #[test]
+    fn the_status_pills_row() {
+        let m = SettingsModel::build(&Config::default());
+        let row = m.row("tabs.status_pills").expect("a row");
+        assert_eq!(row.page, m.row("tabs.show").unwrap().page);
+        assert_eq!(row.title, "Status pills");
+        assert!(matches!(&row.widget, Widget::Choice(v) if v == &["icons", "words"]));
+        assert_eq!(row.choice_labels(), ["Icons", "Icons and words"]);
+        assert_eq!(row.current, Some(Value::String("icons".into())));
+        assert_eq!(row.when(), When::AtOnce);
+        assert!(
+            row.help
+                .starts_with("What the status pills in the tab bar show"),
+            "{}",
+            row.help
+        );
+        assert_eq!(
+            row.help.matches(". ").count(),
+            0,
+            "one sentence: {}",
+            row.help
+        );
     }
 
     /// The status bar, the overview and the right-click rule have their

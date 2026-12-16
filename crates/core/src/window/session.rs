@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crabitty_config::Config;
-use crabitty_render::ChromeItem;
+use crabitty_render::{ChromeIcon, ChromeItem};
 use crabitty_session_proto::intent::{
     self as pi, Intent, IntentOutcome, Launch, ParkReason, SizePolicy,
 };
@@ -43,7 +43,8 @@ use super::model::{wp, wt};
 use super::park::{RestoreTarget, restore_intent};
 use super::{BannerKind, PaneState, Pending, TerminalWindow};
 use crate::action::{ActionArg, ActionError, TabIndex};
-use crate::chrome::{StatusChrome, StatusWidth};
+use crate::calm::PillKey;
+use crate::chrome::{IconColor, PillIcon, StatusChrome, StatusWidth};
 use crate::layout::{Axis, Layout, PaneId, Rect, TabId};
 use crate::plugins::Tone;
 use crate::session::{
@@ -51,6 +52,7 @@ use crate::session::{
     SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
 use crate::session_layout::{CellRect, followed_cell, view_origin};
+use crate::status_bar::count_text;
 use crate::{ClipboardKind, ConfirmRequest, Host, Pane, PaneSource, PromptId, Waker, WinSize};
 
 /// How far from an edge marker a press still counts as on it, in logical
@@ -286,12 +288,14 @@ impl SessionView {
             .filter(|m| m.who == RosterWho::Account && !m.me)
     }
 
-    /// The sharing pill's text and tone. On one's own session while
-    /// another account is attached: `shared`, or `shared · can type` when
-    /// one of them may type (in the warning tone: that account can act as
-    /// the owner). On another account's session, always: whose session it
-    /// is and what this window may do. `None` otherwise.
-    fn sharing_pill(&self) -> Option<(String, Tone)> {
+    /// The sharing pill's text and tone, after the two people. On one's
+    /// own session while another account is attached: `shared`, or
+    /// `shared · can type` when one of them may type (in the warning tone:
+    /// that account can act as the owner); with `icons`, the number of
+    /// other accounts in place of `shared`. On another account's session,
+    /// always: whose session it is and what this window may do. `None`
+    /// otherwise.
+    fn sharing_pill(&self, icons: bool) -> Option<(String, Tone)> {
         if let Some(owner) = self.guest_of() {
             let what = match self.own_role() {
                 Role::ReadOnly => "watching",
@@ -299,13 +303,44 @@ impl SessionView {
             };
             return Some((format!("{owner}'s session \u{b7} {what}"), Tone::Accent));
         }
-        let mut others = self.other_accounts().peekable();
-        others.peek()?;
-        if others.any(|m| m.role == Role::ReadWrite) {
-            Some(("shared \u{b7} can type".to_owned(), Tone::Warning))
-        } else {
-            Some(("shared".to_owned(), Tone::Accent))
+        let (n, rw) = self.others_count()?;
+        let tone = if rw { Tone::Warning } else { Tone::Accent };
+        let text = match (icons, rw) {
+            (true, _) => count_text(n, rw),
+            (false, true) => "shared \u{b7} can type".to_owned(),
+            (false, false) => "shared".to_owned(),
+        };
+        Some((text, tone))
+    }
+
+    /// On one's own session: how many other accounts are attached and
+    /// whether one of them may type; `None` while none is (and always on
+    /// another account's session).
+    pub(super) fn others_count(&self) -> Option<(usize, bool)> {
+        if self.link.guest_of().is_some() {
+            return None;
         }
+        let n = self.other_accounts().count();
+        let rw = self.other_accounts().any(|m| m.role == Role::ReadWrite);
+        (n > 0).then_some((n, rw))
+    }
+
+    /// The first line of the sharing pill's tooltip: what the pill says in
+    /// a sentence (the words its icon stands for).
+    fn sharing_sentence(&self) -> Option<String> {
+        let (n, rw) = self.others_count()?;
+        let mut s = match n {
+            1 => "Shared with 1 other account.".to_owned(),
+            n => format!("Shared with {n} other accounts."),
+        };
+        if rw {
+            s.push_str(if n == 1 {
+                " That account can type."
+            } else {
+                " At least one of them can type."
+            });
+        }
+        Some(s)
     }
 
     /// One line per other attachment: its name, what it may do and
@@ -391,6 +426,68 @@ impl SessionView {
         }
     }
 
+    /// The chip's icon: a check in the success colour while connected, a
+    /// cross in the error colour once disconnected or ended, an attention
+    /// triangle in the warning colour while the state needs the person.
+    fn chip_icon(&self) -> PillIcon {
+        let (icon, color) = match (&self.end, &self.info.state) {
+            (Some(SessionEnd::Ended(_) | SessionEnd::Closed(_)), _)
+            | (None, ConnectionState::Closed(_)) => (ChromeIcon::Cross, IconColor::Error),
+            (Some(SessionEnd::Detached { .. }), _)
+            | (
+                None,
+                ConnectionState::Connecting
+                | ConnectionState::Prompting
+                | ConnectionState::Reconnecting { .. },
+            ) => (ChromeIcon::Alert, IconColor::Warning),
+            (None, ConnectionState::Connected { .. }) => (ChromeIcon::Check, IconColor::Success),
+        };
+        PillIcon::colored(icon, color)
+    }
+
+    /// The state in one sentence, the first line of the chip's tooltip:
+    /// the words the chip's icon stands for.
+    fn state_sentence(&self) -> String {
+        let name = self.chip_name(256);
+        let host = crate::notify::sanitize(&self.info.host, 256);
+        let at = if host.is_empty() {
+            String::new()
+        } else {
+            format!(" on {host}")
+        };
+        match (&self.end, &self.info.state) {
+            (Some(SessionEnd::Ended(_)), _) => format!("The session {name}{at} has ended."),
+            (Some(SessionEnd::Detached { .. }), _) => {
+                format!("This window is detached from the session {name}{at}.")
+            }
+            (Some(SessionEnd::Closed(_)), _) | (None, ConnectionState::Closed(_)) => {
+                format!("Disconnected from the session {name}{at}.")
+            }
+            (None, ConnectionState::Connecting) => {
+                format!("Connecting to the session {name}{at}.")
+            }
+            (None, ConnectionState::Prompting) => format!(
+                "Connecting to the session {name}{at}: the SSH prompt is waiting for an answer."
+            ),
+            (
+                None,
+                ConnectionState::Reconnecting {
+                    next_attempt_ms, ..
+                },
+            ) => format!(
+                "The connection to the session {name}{at} was lost. The next try is in {} s.",
+                next_attempt_ms.div_ceil(1000)
+            ),
+            (None, ConnectionState::Connected { screen_mode }) => {
+                let mut s = format!("Connected to the session {name}{at}.");
+                if *screen_mode {
+                    s.push_str(" It is shown in screen mode.");
+                }
+                s
+            }
+        }
+    }
+
     /// The chip's state words and tone (spec 10.1).
     fn chip_state(&self) -> (String, Tone) {
         match (&self.end, &self.info.state) {
@@ -433,8 +530,10 @@ impl SessionView {
 
     /// The chip's text (`name @ host · state`, then the marks), how many
     /// characters of it are the name (the part cut first when the strip is
-    /// short), and its tone (spec 10.1).
-    fn chip(&self) -> (String, usize, Tone) {
+    /// short), and its tone (spec 10.1). With `icons`, a connected session
+    /// leaves out "connected" (its check mark says it); every other state
+    /// keeps its words.
+    fn chip(&self, icons: bool) -> (String, usize, Tone) {
         let (state, tone) = self.chip_state();
         let name = self.chip_name(64);
         let name_chars = name.chars().count();
@@ -444,8 +543,16 @@ impl SessionView {
             text.push_str(" @ ");
             text.push_str(&host);
         }
-        text.push_str(" \u{b7} ");
-        text.push_str(&state);
+        let state = match (&self.end, &self.info.state) {
+            (None, ConnectionState::Connected { screen_mode }) if icons => {
+                screen_mode.then(|| "screen mode".to_owned())
+            }
+            _ => Some(state),
+        };
+        if let Some(state) = state {
+            text.push_str(" \u{b7} ");
+            text.push_str(&state);
+        }
         if self.read_only() {
             text.push_str(" \u{b7} read-only");
         }
@@ -456,11 +563,12 @@ impl SessionView {
     }
 
     /// Everything the chip says, whole, one fact a line, for its tooltip:
-    /// the name, the computer, the state, read-only or independent, and how
-    /// many clients are attached once the daemon has said.
+    /// the state in a sentence, the name, the computer, the state,
+    /// read-only or independent, and how many clients are attached once
+    /// the daemon has said.
     fn chip_tooltip(&self) -> String {
         let name = self.chip_name(256);
-        let mut lines = vec![format!("Session: {name}")];
+        let mut lines = vec![self.state_sentence(), format!("Session: {name}")];
         let host = crate::notify::sanitize(&self.info.host, 256);
         if !host.is_empty() {
             lines.push(format!("Computer: {host}"));
@@ -974,6 +1082,7 @@ impl TerminalWindow {
     /// ([`chip_tooltip`](Self::chip_tooltip)) and opens its menu on a
     /// click ([`chip_menu`](Self::chip_menu)).
     pub(super) fn session_status(&self) -> Vec<StatusChrome> {
+        let icons = self.icons();
         let Some(s) = &self.session else {
             let text = self.window_name().to_owned();
             let name = text.chars().count();
@@ -985,30 +1094,36 @@ impl TerminalWindow {
                 priority: i16::MIN,
                 clickable: true,
                 width: StatusWidth::Chip { name },
+                key: Some(PillKey::Label),
+                min_width: 0,
             }];
         };
-        let (text, name, tone) = s.chip();
+        let (text, name, tone) = s.chip(icons);
         let mut out = vec![StatusChrome {
             text,
             tone,
-            icon: None,
+            icon: Some(s.chip_icon()),
             right: false,
             priority: i16::MAX,
             clickable: true,
             width: StatusWidth::Chip { name },
+            key: Some(PillKey::Label),
+            min_width: 0,
         }];
         // The sharing pill right after the chip; it gives way only after
         // every plugin's segment. It is the window's own, so the quiet
         // mode of bundled plugins has nothing to do with it.
-        if let Some((text, tone)) = s.sharing_pill() {
+        if let Some((text, tone)) = s.sharing_pill(icons) {
             out.push(StatusChrome {
                 text,
                 tone,
-                icon: None,
+                icon: Some(PillIcon::plain(ChromeIcon::People)),
                 right: false,
                 priority: i16::MAX - 1,
                 clickable: true,
                 width: StatusWidth::Plugin,
+                key: Some(PillKey::Sharing),
+                min_width: 0,
             });
         }
         // The mark of the programs that control the session, after the
@@ -1068,7 +1183,7 @@ impl TerminalWindow {
             && self
                 .session
                 .as_ref()
-                .is_some_and(|s| s.sharing_pill().is_some())
+                .is_some_and(|s| s.sharing_pill(false).is_some())
     }
 
     /// The people the sharing pill lists, one line each.
@@ -1108,11 +1223,20 @@ impl TerminalWindow {
         true
     }
 
-    /// The tooltip of the sharing pill: its list.
+    /// The tooltip of the sharing pill: on one's own session what the pill
+    /// says in a sentence, then its list.
     pub(super) fn sharing_tooltip(&self, index: usize) -> Option<String> {
-        self.is_sharing_pill(index)
-            .then(|| self.sharing_lines().join("\n"))
-            .filter(|t| !t.is_empty())
+        if !self.is_sharing_pill(index) {
+            return None;
+        }
+        let lines: Vec<String> = self
+            .session
+            .as_ref()
+            .and_then(SessionView::sharing_sentence)
+            .into_iter()
+            .chain(self.sharing_lines())
+            .collect();
+        Some(lines.join("\n")).filter(|t| !t.is_empty())
     }
 
     /// A new roster: kept for the pill, and on one's own session a toast

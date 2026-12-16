@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use crabitty_config::ActionRef;
 
 use super::{BannerKind, PaletteState, Pending, TerminalWindow};
-use crate::chrome::{StatusChrome, StatusWidth};
+use crate::calm::PillKey;
+use crate::chrome::{StatusChrome, StatusWidth, status_icon};
 use crate::palette::Palette;
 use crate::plugin_ui::{self, PluginPrompt, StatusBoard};
 use crate::plugins::{Invocation, PluginSummary, StatusSegment, UiEvent};
@@ -50,8 +51,9 @@ impl TerminalWindow {
 
     /// Takes the plugins' status segments and summaries (the indicator
     /// lights while a summary has `high_risk_active`). Updates of one item
-    /// are coalesced to 10 per second; a waiting update is shown from
-    /// [`on_wake`](Self::on_wake) at its deadline.
+    /// are coalesced and settle ([`StatusBoard`]: a change towards warning
+    /// or error at once, any other at most once a second); a waiting
+    /// update is shown from [`on_wake`](Self::on_wake) at its deadline.
     pub fn set_plugin_status(
         &mut self,
         host: &mut dyn Host,
@@ -104,7 +106,8 @@ impl TerminalWindow {
     /// The tooltip of the status item at `index` of the strip's status
     /// list: for the first, the window's label, everything it may not
     /// have room to show; otherwise the text its plugin sent (sanitised
-    /// and cut by the board), `None` when it sent none.
+    /// and cut by the board), and when it sent none, the item's whole text
+    /// where its icon stands in for it; `None` otherwise.
     pub(super) fn status_tooltip(&self, index: usize) -> Option<String> {
         if index == 0 {
             return Some(self.chip_tooltip());
@@ -115,7 +118,10 @@ impl TerminalWindow {
         if let Some(t) = self.controls_tooltip(index) {
             return Some(t);
         }
-        self.plugin_segment_at(index).and_then(|s| s.tooltip)
+        let s = self.plugin_segment_at(index)?;
+        let hidden = self.icons() && s.icon.is_some();
+        s.tooltip
+            .or_else(|| (hidden && !s.text.is_empty()).then_some(s.text))
     }
 
     /// The indicator's tooltip: each plugin it is lit for and what it is
@@ -124,17 +130,34 @@ impl TerminalWindow {
         plugin_ui::indicator_tooltip(&self.plugin_ui.summaries)
     }
 
+    /// The plugins' items as pills: an item whose plugin named an icon
+    /// shows the icon, and with `tabs.status_pills = "icons"` its short
+    /// text (or the icon alone) in place of its text; an item without an
+    /// icon shows its text.
     pub(super) fn status_chrome(&self) -> Vec<StatusChrome> {
+        let icons = self.icons();
         self.plugin_status()
             .into_iter()
-            .map(|s| StatusChrome {
-                text: s.text,
-                tone: s.tone,
-                icon: None,
-                right: s.right,
-                priority: s.priority,
-                clickable: s.action.is_some(),
-                width: StatusWidth::Plugin,
+            .map(|s| {
+                let icon = s.icon.map(status_icon);
+                let text = match (&icon, icons) {
+                    (Some(_), true) => s.short.clone().unwrap_or_default(),
+                    _ => s.text.clone(),
+                };
+                StatusChrome {
+                    text,
+                    tone: s.tone,
+                    icon,
+                    right: s.right,
+                    priority: s.priority,
+                    clickable: s.action.is_some(),
+                    width: StatusWidth::Plugin,
+                    key: Some(PillKey::Plugin {
+                        plugin: s.plugin,
+                        item: s.item,
+                    }),
+                    min_width: 0,
+                }
             })
             .collect()
     }

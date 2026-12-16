@@ -230,14 +230,18 @@ fn seg(item: &str, text: &str, window: Option<WindowId>) -> StatusSegment {
 
 #[test]
 fn status_updates_are_coalesced_per_item() {
+    // Broken, a plugin's item would change on screen as often as its
+    // plugin sends (a flicker), or one item's wait would hold back
+    // another's, or an item would show something it no longer says.
     let w = WindowId(7);
     let t0 = Instant::now();
+    let settle = crate::calm::SETTLE;
     let mut b = StatusBoard::new();
     assert_eq!(b.update(&[seg("a", "1", None)], t0), None);
     let shown =
         |b: &StatusBoard| -> Vec<String> { b.visible(w).into_iter().map(|s| s.text).collect() };
-    assert_eq!(shown(&b), ["1"]);
-    // A flood within the interval: only the last value waits.
+    assert_eq!(shown(&b), ["1"], "a first appearance shows at once");
+    // A flood within the second: only the last value waits.
     let mut deadline = None;
     for i in 2..50 {
         deadline = b.update(
@@ -246,35 +250,102 @@ fn status_updates_are_coalesced_per_item() {
         );
     }
     assert_eq!(shown(&b), ["1"]);
-    assert_eq!(deadline, Some(t0 + STATUS_INTERVAL));
+    assert_eq!(deadline, Some(t0 + settle));
     // Another item is not held back by the first.
     b.update(
         &[seg("a", "49", None), seg("b", "other", Some(w))],
         t0 + Duration::from_millis(60),
     );
     assert_eq!(shown(&b), ["1", "other"]);
-    let (changed, next) = b.tick(t0 + Duration::from_millis(99));
+    let (changed, next) = b.tick(t0 + settle - Duration::from_millis(1));
     assert!(!changed);
-    assert_eq!(next, Some(t0 + STATUS_INTERVAL));
-    let (changed, next) = b.tick(t0 + STATUS_INTERVAL);
+    assert_eq!(next, Some(t0 + settle));
+    let (changed, next) = b.tick(t0 + settle);
     assert!(changed);
     assert_eq!(next, None);
     assert_eq!(shown(&b), ["49", "other"]);
-    // Ten updates per second get through one by one.
-    let mut seen = 0;
+    // Ten changes in a second show as at most two.
+    let start = t0 + settle;
+    let mut seen = vec![shown(&b)[0].clone()];
     for i in 0..10u64 {
-        let t = t0 + STATUS_INTERVAL * (2 + i as u32);
+        let t = start + Duration::from_millis(100 * i);
         b.update(
             &[seg("a", &format!("n{i}"), None), seg("b", "other", Some(w))],
             t,
         );
-        if shown(&b)[0] == format!("n{i}") {
-            seen += 1;
+        b.tick(t);
+        let now = shown(&b)[0].clone();
+        if seen.last() != Some(&now) {
+            seen.push(now);
         }
     }
-    assert_eq!(seen, 10);
-    // Hiding an item is coalesced too; other windows never see it.
+    b.tick(start + settle);
+    let now = shown(&b)[0].clone();
+    if seen.last() != Some(&now) {
+        seen.push(now);
+    }
+    assert!(seen.len() <= 3, "{seen:?}");
+    assert_eq!(
+        seen.last().map(String::as_str),
+        Some("n9"),
+        "the last one shows"
+    );
+    // Other windows never see an item of this one.
     assert_eq!(b.visible(WindowId(8)).len(), 1);
+}
+
+#[test]
+fn an_item_settles_unless_it_becomes_more_urgent() {
+    // Broken, a warning or an error would wait a second to show, a change
+    // back to normal would show at once (and flicker with the next), or a
+    // removed item would vanish and come back.
+    let w = WindowId(1);
+    let t0 = Instant::now();
+    let settle = crate::calm::SETTLE;
+    let tone = |b: &StatusBoard| b.visible(w).first().map(|s| s.tone);
+    let with = |tone: Tone| StatusSegment {
+        tone,
+        ..seg("a", "sync", None)
+    };
+    let mut b = StatusBoard::new();
+    b.update(&[with(Tone::Normal)], t0);
+    // Towards warning: at once (after the floor of the interval).
+    b.update(&[with(Tone::Warning)], t0 + STATUS_INTERVAL);
+    assert_eq!(tone(&b), Some(Tone::Warning));
+    // Towards error: at once too.
+    b.update(&[with(Tone::Error)], t0 + STATUS_INTERVAL * 2);
+    assert_eq!(tone(&b), Some(Tone::Error));
+    // Back to normal: a second after the last change shown.
+    let last = t0 + STATUS_INTERVAL * 2;
+    let next = b.update(&[with(Tone::Normal)], last + Duration::from_millis(300));
+    assert_eq!(tone(&b), Some(Tone::Error));
+    assert_eq!(next, Some(last + settle));
+    b.tick(last + settle);
+    assert_eq!(tone(&b), Some(Tone::Normal));
+    // A removed item stays a second.
+    let shown_at = last + settle;
+    let next = b.update(&[], shown_at + Duration::from_millis(10));
+    assert_eq!(b.visible(w).len(), 1);
+    assert_eq!(next, Some(shown_at + settle));
+    // Back within the second: it never left.
+    b.update(&[with(Tone::Normal)], shown_at + Duration::from_millis(500));
+    b.tick(shown_at + settle);
+    assert_eq!(b.visible(w).len(), 1);
+    // Removed for good: gone a second later.
+    b.update(&[], shown_at + settle * 2);
+    b.tick(shown_at + settle * 3);
+    assert!(b.visible(w).is_empty());
+    // An item that never showed before shows at once.
+    b.update(&[seg("new", "hello", None)], shown_at + settle * 3);
+    assert_eq!(b.visible(w).len(), 1);
+    // An item with an icon and no text shows; one with neither does not.
+    let icon_only = StatusSegment {
+        icon: Some(crate::plugins::StatusIcon::Shield),
+        ..seg("i", "", None)
+    };
+    let mut b = StatusBoard::new();
+    b.update(&[icon_only, seg("e", "", None)], t0);
+    assert_eq!(b.visible(w).len(), 1);
 }
 
 #[test]
