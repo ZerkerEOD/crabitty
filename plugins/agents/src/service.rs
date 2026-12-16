@@ -34,6 +34,12 @@ pub const TICK_MS: u32 = 500;
 pub const IDLE_POLL_MS: u64 = 5_000;
 /// The process scan's period (spec 17.2).
 pub const SCAN_MS: u64 = 5_000;
+/// How long a program outside the panes must have run before it counts as
+/// an agent, and how soon the scan looks again after it met a younger one.
+/// A helper another tool starts for an instant (an agent's own command
+/// line asked for a list every few seconds) is not an agent; counted, it
+/// would make the number of agents come and go.
+pub const CONFIRM_MS: u64 = 2_000;
 /// The file scan's period while a client is connected or an agent runs
 /// (our choice); a new agent program starts one at once.
 pub const FILES_MS: u64 = 60_000;
@@ -276,6 +282,9 @@ pub struct Service {
     files: BTreeMap<String, FileRec>,
     /// Running programs: identity to (start time, first seen in ms).
     seen: BTreeMap<u64, (u64, u64)>,
+    /// Programs outside the panes that were too young to count at the
+    /// last scan ([`CONFIRM_MS`]).
+    young: BTreeSet<u64>,
     /// The transcript each program had at the last scan (identity, start
     /// time): two agents never swap.
     ties: BTreeMap<u64, (u64, String)>,
@@ -347,6 +356,7 @@ impl Service {
             fresh: std::cell::RefCell::new(BTreeMap::new()),
             files: BTreeMap::new(),
             seen: BTreeMap::new(),
+            young: BTreeSet::new(),
             ties: BTreeMap::new(),
             pane_pids: BTreeMap::new(),
             running: Vec::new(),
@@ -1437,6 +1447,16 @@ impl Service {
         }
     }
 
+    /// How long a program has run at `t` (ms): since its start where the
+    /// system tells it as a time, else since the plugin first saw it.
+    fn age_ms(&self, r: &Running, ident: u64, t: u64) -> u64 {
+        let since = match self.start_unit.epoch_ms(r.started) {
+            Some(ms) => ms,
+            None => self.seen.get(&ident).map_or(t, |(_, first)| *first),
+        };
+        t.saturating_sub(since)
+    }
+
     /// The earliest a program can have started (ms): its start where the
     /// system tells it as a time, else 0.
     fn earliest(&self, r: &Running, exact: bool) -> u64 {
@@ -1498,6 +1518,27 @@ impl Service {
                 fresh = true;
             }
         }
+        // A program outside the panes counts once it has run for a
+        // moment ([`CONFIRM_MS`]); one in a pane counts at once. Until
+        // then it is left out, and the next look comes soon.
+        let mut young = BTreeSet::new();
+        let (running, idents): (Vec<Running>, Vec<u64>) = running
+            .into_iter()
+            .zip(idents)
+            .filter(|(r, i)| {
+                let counts = r.pane.is_some() || !exact || self.age_ms(r, *i, t) >= CONFIRM_MS;
+                if !counts {
+                    young.insert(*i);
+                }
+                counts
+            })
+            .unzip();
+        // One that counts from this scan on is new to the list.
+        fresh |= idents.iter().any(|i| self.young.contains(i));
+        if !young.is_empty() {
+            self.last_scan_ms = t.saturating_sub(SCAN_MS.saturating_sub(CONFIRM_MS));
+        }
+        self.young = young;
         if fresh {
             // A new program: its transcript is looked for at once.
             self.last_files_ms = None;

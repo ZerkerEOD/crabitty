@@ -10,7 +10,7 @@ use crabitty_plugin_agents::fake::FakeHost;
 use crabitty_plugin_agents::host::ProcessInfo;
 use crabitty_plugin_agents::live::StartUnit;
 use crabitty_plugin_agents::schema::{Agent, ClientMsg, ServerMsg, SessionView, State};
-use crabitty_plugin_agents::service::{HOOK_GRACE_MS, PEEK_BYTES, Service};
+use crabitty_plugin_agents::service::{CONFIRM_MS, HOOK_GRACE_MS, PEEK_BYTES, Service};
 use crabitty_plugin_rpc::remote as rr;
 
 /// "Now" of the fake clock at the start of every test.
@@ -523,4 +523,69 @@ fn a_start_from_another_device_keeps_to_the_workspaces() {
         w.h.opened,
         [(3, vec!["claude".to_owned()], Some(r"C:\w\p".to_owned()))]
     );
+}
+
+/// A helper that another tool starts outside the panes for an instant,
+/// again and again (an agent's own command line asked for a list every
+/// few seconds), is never counted as a running agent, on a system that
+/// tells start times as a time and on one that does not. Broken, the
+/// number of agents would go up and down each time a scan met a helper.
+#[test]
+fn a_helper_that_runs_for_an_instant_is_never_an_agent() {
+    for unit in [StartUnit::MacMicros, StartUnit::LinuxTicks] {
+        let mut w = World::new(&[]);
+        w.svc.set_start_unit(unit);
+        let steady = proc(900, "claude", T0 - 60_000, Some("/w/o"), &[800, 1]);
+        // The steady agent is known first (on a system without start
+        // times as a time, that takes the two looks).
+        w.h.procs = Some(vec![steady.clone()]);
+        w.tick(5_000);
+        w.tick(CONFIRM_MS);
+        let running = |w: &mut World| w.listed().iter().filter(|v| v.running).count();
+        assert_eq!(running(&mut w), 1, "{unit:?}");
+        for n in 0..6u32 {
+            // A scan meets a helper that started this instant ...
+            let helper = proc(5_000 + n, "claude", w.h.now + 4_990, Some("/w/o"), &[4_000, 1]);
+            w.h.procs = Some(vec![steady.clone(), helper]);
+            w.tick(5_000);
+            assert_eq!(running(&mut w), 1, "{unit:?}: a helper counted, round {n}");
+            // ... and it is gone at the look that follows soon.
+            w.h.procs = Some(vec![steady.clone()]);
+            w.tick(CONFIRM_MS);
+            assert_eq!(running(&mut w), 1, "{unit:?}: round {n}");
+        }
+    }
+}
+
+/// A program outside the panes that goes on running is listed at the
+/// look that follows its first sighting, two seconds later, not a whole
+/// scan later. Broken, a real agent in another terminal would never be
+/// listed, or only after a long wait.
+#[test]
+fn a_new_program_outside_the_panes_is_listed_two_seconds_later() {
+    for unit in [StartUnit::MacMicros, StartUnit::LinuxTicks] {
+        let mut w = World::new(&[]);
+        w.svc.set_start_unit(unit);
+        w.tick(5_000);
+        w.h.procs = Some(vec![proc(
+            900,
+            "claude",
+            w.h.now + 4_900,
+            Some("/w/o"),
+            &[800, 1],
+        )]);
+        w.tick(5_000);
+        assert!(
+            !w.listed().iter().any(|v| v.running),
+            "{unit:?}: counted in its first instant"
+        );
+        w.tick(CONFIRM_MS);
+        let l = w.listed();
+        let v = l
+            .iter()
+            .find(|v| v.running)
+            .unwrap_or_else(|| panic!("{unit:?}: {l:?}"));
+        assert!(v.outside, "{unit:?}: {v:?}");
+        assert_eq!(v.pid, Some(900), "{unit:?}");
+    }
 }
