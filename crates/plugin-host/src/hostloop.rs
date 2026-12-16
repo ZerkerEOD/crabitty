@@ -24,7 +24,8 @@ use crabitty_core::layout::{PaneId, WindowId};
 use crabitty_core::plugins::{
     BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent, HookReplier, HookRequest,
     Invocation, MenuContribution, MenuPlace, OutputSink, PluginDetail, PluginRequest, PluginState,
-    PluginSummary, ProfileContribution, StartWhen, StartupBand, StatusSegment, Tone, UiEvent,
+    PluginSummary, ProfileContribution, StartWhen, StartupBand, StatusIcon, StatusSegment, Tone,
+    UiEvent,
 };
 use crabitty_plugin_api::index::{
     CachedEntry, CachedProfile, FileStamp, IndexEntry, ManifestIndex,
@@ -110,6 +111,17 @@ pub struct StatusValue {
     pub tone: Tone,
 }
 
+/// An icon choice from `ui2.set-status-icon` (API 1.7), sanitised: kept
+/// per item and window beside the status value and independently of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusLook {
+    /// The icon.
+    pub icon: StatusIcon,
+    /// The short text beside it (one line, at most
+    /// `crabitty_core::plugin_ui::limits::STATUS_SHORT` characters).
+    pub short: Option<String>,
+}
+
 /// Messages to the host thread.
 #[derive(Debug)]
 pub enum HostMsg {
@@ -171,6 +183,19 @@ pub enum HostMsg {
         window: Option<u64>,
         /// Content.
         status: Option<StatusValue>,
+    },
+    /// `ui2.set-status-icon` (API 1.7).
+    StatusIcon {
+        /// Plugin.
+        plugin: String,
+        /// The sending instance's generation.
+        generation: u64,
+        /// Item.
+        item: String,
+        /// Window.
+        window: Option<u64>,
+        /// The icon and its short text; `None` takes the icon away.
+        look: Option<StatusLook>,
     },
     /// `palette.set-entries`.
     Palette {
@@ -454,6 +479,10 @@ struct Slot {
     status: BTreeMap<(String, Option<u64>), StatusValue>,
     status_limit: HashMap<String, RateLimiter>,
     status_pending: HashMap<(String, Option<u64>), (Option<StatusValue>, Instant)>,
+    /// Icon choices (`ui2.set-status-icon`), by item and window; they
+    /// share `status_limit` with the status values.
+    status_icon: BTreeMap<(String, Option<u64>), StatusLook>,
+    status_icon_pending: HashMap<(String, Option<u64>), (Option<StatusLook>, Instant)>,
     high_risk_until: Option<Instant>,
     /// The high-risk capability used last.
     high_risk_cap: Option<String>,
@@ -498,6 +527,8 @@ impl Slot {
             status: BTreeMap::new(),
             status_limit: HashMap::new(),
             status_pending: HashMap::new(),
+            status_icon: BTreeMap::new(),
+            status_icon_pending: HashMap::new(),
             high_risk_until: None,
             high_risk_cap: None,
             after_stop: AfterStop::Nothing,
@@ -1035,6 +1066,8 @@ impl HostLoop {
         let s = &mut self.slots[i];
         s.status.clear();
         s.status_pending.clear();
+        s.status_icon.clear();
+        s.status_icon_pending.clear();
         s.compiling_since = None;
         s.starting_shown = false;
         s.timers_in_flight.clear();
@@ -1288,6 +1321,8 @@ impl HostLoop {
         // unloaded plugin shows nothing there).
         s.status.clear();
         s.status_pending.clear();
+        s.status_icon.clear();
+        s.status_icon_pending.clear();
         if let Some(sh) = s.shared.take() {
             *lock(&sh.worker) = None;
             for p in lock(&sh.panels).drain() {
@@ -1865,6 +1900,8 @@ impl HostLoop {
                 *lock(&sh.subscription) = Default::default();
             }
             self.slots[i].status.clear();
+            self.slots[i].status_icon.clear();
+            self.slots[i].status_icon_pending.clear();
             self.timers.retain(|_, t| t.plugin != id);
             self.views_end(id, view_loop::End::SwitchedOff);
             self.update_subscriptions();
@@ -2056,7 +2093,68 @@ impl HostLoop {
         }
     }
 
+    /// An icon choice (`ui2.set-status-icon`): kept as a status value is,
+    /// counted by the same limiter of the item, so the two calls together
+    /// make at most [`STATUS_PER_SECOND`] updates a second per item; extra
+    /// ones wait and the newest of each is applied.
+    fn status_icon(
+        &mut self,
+        id: &str,
+        item: String,
+        window: Option<u64>,
+        look: Option<StatusLook>,
+    ) {
+        let now = Instant::now();
+        let Some(s) = self.slot(id) else { return };
+        if s.shared.is_none() {
+            return;
+        }
+        let lim = s
+            .status_limit
+            .entry(item.clone())
+            .or_insert_with(|| RateLimiter::new(STATUS_PER_SECOND));
+        if lim.allow_at(now) {
+            s.status_icon_pending.remove(&(item.clone(), window));
+            match look {
+                Some(v) => {
+                    s.status_icon.insert((item, window), v);
+                }
+                None => {
+                    s.status_icon.remove(&(item, window));
+                }
+            }
+            self.dirty = true;
+        } else {
+            let at = now + lim.wait_at(now);
+            s.status_icon_pending.insert((item, window), (look, at));
+        }
+    }
+
     fn flush_status(&mut self, now: Instant) {
+        for s in &mut self.slots {
+            let due: Vec<(String, Option<u64>)> = s
+                .status_icon_pending
+                .iter()
+                .filter(|(_, (_, at))| *at <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in due {
+                if let Some((v, _)) = s.status_icon_pending.remove(&k) {
+                    if let Some(l) = s.status_limit.get_mut(&k.0) {
+                        let _ = l.allow_at(now);
+                    }
+                    match v {
+                        Some(v) => {
+                            s.status_icon.insert(k, v);
+                        }
+                        None => {
+                            s.status_icon.remove(&k);
+                        }
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
         for s in &mut self.slots {
             let due: Vec<(String, Option<u64>)> = s
                 .status_pending
@@ -2419,6 +2517,12 @@ impl HostLoop {
                 let Some(decl) = s.manifest.status.iter().find(|d| d.id == *item) else {
                     continue;
                 };
+                // The choice for this window, else the one for every
+                // window (API 1.7); a plugin that never chose shows words.
+                let look = s
+                    .status_icon
+                    .get(&(item.clone(), *window))
+                    .or_else(|| s.status_icon.get(&(item.clone(), None)));
                 c.status.push(StatusSegment {
                     plugin: id.to_owned(),
                     item: item.clone(),
@@ -2429,8 +2533,8 @@ impl HostLoop {
                     tone: v.tone,
                     right: matches!(decl.side, StatusSide::Right),
                     priority: decl.priority,
-                    icon: None,
-                    short: None,
+                    icon: look.map(|l| l.icon),
+                    short: look.and_then(|l| l.short.clone()),
                 });
             }
             for a in &s.manifest.activation {
@@ -2575,6 +2679,9 @@ impl HostLoop {
         }
         for s in &self.slots {
             for (_, at) in s.status_pending.values() {
+                t = t.min(*at);
+            }
+            for (_, at) in s.status_icon_pending.values() {
                 t = t.min(*at);
             }
             if let Some(h) = s.high_risk_until
@@ -2727,6 +2834,17 @@ impl HostLoop {
             } => {
                 if self.is_current(&plugin, generation) {
                     self.status(&plugin, item, window, status);
+                }
+            }
+            HostMsg::StatusIcon {
+                plugin,
+                generation,
+                item,
+                window,
+                look,
+            } => {
+                if self.is_current(&plugin, generation) {
+                    self.status_icon(&plugin, item, window, look);
                 }
             }
             HostMsg::Palette {
@@ -3807,5 +3925,168 @@ mod generation_tests {
         h.idle_band_at = Some(now);
         h.tick(now);
         assert!(h.idle_band_done());
+    }
+
+    fn icon(generation: u64, window: Option<u64>, look: Option<StatusLook>) -> HostMsg {
+        HostMsg::StatusIcon {
+            plugin: ID.into(),
+            generation,
+            item: "s".into(),
+            window,
+            look,
+        }
+    }
+
+    fn robot(short: &str) -> Option<StatusLook> {
+        Some(StatusLook {
+            icon: StatusIcon::Robot,
+            short: Some(short.into()),
+        })
+    }
+
+    fn status_in(window: Option<u64>, text: Option<&str>) -> HostMsg {
+        HostMsg::Status {
+            plugin: ID.into(),
+            generation: CURRENT,
+            item: "s".into(),
+            window,
+            status: text.map(|t| StatusValue {
+                text: t.into(),
+                tooltip: None,
+                action: None,
+                tone: Tone::Normal,
+            }),
+        }
+    }
+
+    /// The icon and short text of the plugin's segments, by window.
+    fn looks(h: &mut HostLoop) -> Vec<(Option<WindowId>, Option<StatusIcon>, Option<String>)> {
+        h.flush_status(Instant::now() + Duration::from_secs(5));
+        published(h)
+            .status
+            .iter()
+            .filter(|s| s.plugin == ID)
+            .map(|s| (s.window, s.icon, s.short.clone()))
+            .collect()
+    }
+
+    /// Broken, the segment the core receives would not carry the icon and
+    /// the short text the plugin chose, `none` would not take them away,
+    /// or a plugin that never chose (an older plugin) would get an icon.
+    #[test]
+    fn the_segment_carries_the_chosen_icon_and_short_text() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        assert_eq!(looks(&mut h), [(None, None, None)], "words only");
+        h.handle(icon(CURRENT, None, robot("15")));
+        assert_eq!(
+            looks(&mut h),
+            [(None, Some(StatusIcon::Robot), Some("15".into()))]
+        );
+        h.handle(icon(CURRENT, None, None));
+        assert_eq!(looks(&mut h), [(None, None, None)], "taken away");
+    }
+
+    /// Broken, the order of the two calls would matter, clearing the
+    /// status would forget the icon, or an icon without a status value
+    /// would show a pill.
+    #[test]
+    fn the_choice_is_kept_beside_the_status_value() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        // Icon first: nothing shows until there is a status value.
+        h.handle(icon(CURRENT, None, robot("3")));
+        assert!(looks(&mut h).is_empty(), "no pill without a value");
+        h.handle(status(CURRENT));
+        assert_eq!(
+            looks(&mut h),
+            [(None, Some(StatusIcon::Robot), Some("3".into()))]
+        );
+        // Cleared and set again: the choice is still there.
+        h.handle(status_in(None, None));
+        assert!(looks(&mut h).is_empty(), "hidden");
+        h.handle(status_in(None, Some("again")));
+        assert_eq!(
+            looks(&mut h),
+            [(None, Some(StatusIcon::Robot), Some("3".into()))]
+        );
+    }
+
+    /// Broken, a choice for one window would not apply to that window's
+    /// value, or would leak into another window's.
+    #[test]
+    fn a_choice_for_one_window_comes_before_the_one_for_every_window() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status_in(Some(1), Some("one")));
+        h.handle(status_in(Some(2), Some("two")));
+        h.handle(icon(CURRENT, None, robot("all")));
+        h.handle(icon(
+            CURRENT,
+            Some(2),
+            Some(StatusLook {
+                icon: StatusIcon::Bell,
+                short: None,
+            }),
+        ));
+        let mut l = looks(&mut h);
+        l.sort_by_key(|(w, _, _)| w.map(|w| w.0));
+        assert_eq!(
+            l,
+            [
+                (
+                    Some(WindowId(1)),
+                    Some(StatusIcon::Robot),
+                    Some("all".into())
+                ),
+                (Some(WindowId(2)), Some(StatusIcon::Bell), None),
+            ]
+        );
+    }
+
+    /// Broken, an ended plugin's icon choice would survive into its next
+    /// instance, or an old instance's choice would be taken.
+    #[test]
+    fn the_choice_is_forgotten_when_the_plugin_stops() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(icon(OLD, None, robot("old")));
+        h.flush_status(Instant::now() + Duration::from_secs(5));
+        assert!(slot(&h).status_icon.is_empty(), "an old instance's");
+        h.handle(status(CURRENT));
+        h.handle(icon(CURRENT, None, robot("1")));
+        assert_eq!(slot(&h).status_icon.len(), 1);
+        let i = h.slot_idx(ID).unwrap();
+        h.slots[i].state = SlotState::Stopping;
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Stopped(None),
+        });
+        assert!(slot(&h).status_icon.is_empty(), "stopped");
+        h.handle(icon(CURRENT, None, robot("late")));
+        h.flush_status(Instant::now() + Duration::from_secs(5));
+        assert!(slot(&h).status_icon.is_empty(), "after its end");
+    }
+
+    /// Broken, the icon call would not count against the item's limit of
+    /// updates (the two calls share it), or a limited choice would be
+    /// lost instead of shown when the limit allows.
+    #[test]
+    fn the_icon_call_shares_the_items_limit() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        // One update a second, already used: the next call waits.
+        let i = h.slot_idx(ID).unwrap();
+        let mut lim = RateLimiter::new(1);
+        assert!(lim.allow_at(Instant::now()));
+        h.slots[i].status_limit.insert("s".into(), lim);
+        h.handle(icon(CURRENT, None, robot("9")));
+        assert!(slot(&h).status_icon.is_empty(), "applied over the limit");
+        assert_eq!(slot(&h).status_icon_pending.len(), 1);
+        assert!(h.next_wake(Instant::now()) <= Instant::now() + Duration::from_secs(1));
+        assert_eq!(
+            looks(&mut h),
+            [(None, Some(StatusIcon::Robot), Some("9".into()))],
+            "shown once the limit allows"
+        );
+        assert!(slot(&h).status_icon_pending.is_empty());
     }
 }

@@ -581,6 +581,70 @@ fn walk(p: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Broken, a service's `ui2.set-status-icon` would not reach the segment
+/// the core receives (icon and short text), an icon index the host does
+/// not know would be taken as some icon instead of refused, or `none`
+/// would not take the icon away.
+#[test]
+fn a_service_names_an_icon_for_its_status_item() {
+    use crabitty_core::plugins::StatusIcon;
+    use crabitty_plugin_rpc::status as rs;
+    let mut text = manifest(&["ui.status"], &[]);
+    text.push_str("\n[[status]]\nid = \"state\"\ntitle = \"State\"\n");
+    let mut kit = Testkit::load_service(bin("plugin-rpc-test-service"))
+        .manifest(text)
+        .trust(TrustLevel::Bundled)
+        .grant_all()
+        .start()
+        .unwrap();
+    // `ui.set-status("state", none, some({text "on", none, none, normal}))`.
+    let mut status = ("state".to_owned(), None::<u64>).to_bytes();
+    status.push(1);
+    status.extend("on".to_owned().to_bytes());
+    status.extend([0, 0, 0]);
+    assert_eq!(host_call(&mut kit, "ui.set-status", &status), [0]);
+    let icon: rs::SetStatusIconArgs = (
+        "state".into(),
+        None,
+        Some(rs::StatusIcon::Robot),
+        Some("15".into()),
+    );
+    assert_eq!(
+        host_call(&mut kit, rs::names::SET_STATUS_ICON, &icon.to_bytes()),
+        [0]
+    );
+    let look = |k: &Testkit| {
+        k.contributions()
+            .status
+            .iter()
+            .find(|s| s.plugin == ID)
+            .map(|s| (s.text.clone(), s.icon, s.short.clone()))
+    };
+    kit.wait_for("the icon", |k| {
+        look(&*k) == Some(("on".into(), Some(StatusIcon::Robot), Some("15".into())))
+    });
+    // Index 11 is past the list: the call is refused, the choice stays.
+    let unknown = format!(
+        "{}|{}",
+        rs::names::SET_STATUS_ICON,
+        hex(&[5, b's', b't', b'a', b't', b'e', 0, 1, 11, 0])
+    );
+    let out = act(&mut kit, "call", Some(&unknown));
+    assert!(out.starts_with("failed:ui2.set-status-icon"), "{out}");
+    assert_eq!(
+        look(&kit),
+        Some(("on".into(), Some(StatusIcon::Robot), Some("15".into())))
+    );
+    let none: rs::SetStatusIconArgs = ("state".into(), None, None, None);
+    assert_eq!(
+        host_call(&mut kit, rs::names::SET_STATUS_ICON, &none.to_bytes()),
+        [0]
+    );
+    kit.wait_for("the icon to go", |k| {
+        look(&*k) == Some(("on".into(), None, None))
+    });
+}
+
 /// A link with a registered scheme reaches a service's `links.on-uri`.
 #[test]
 fn uri_links_reach_a_service() {
