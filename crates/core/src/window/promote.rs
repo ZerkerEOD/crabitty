@@ -379,6 +379,11 @@ impl TerminalWindow {
     pub fn set_window_name(&mut self, name: &str) -> bool {
         let renamed = self.name.set(name);
         self.name.1 |= renamed;
+        if renamed {
+            // The person's own change shows at once: the label keeps no
+            // room for the old name (`calm`).
+            self.calm.slots.forget(&crate::calm::PillKey::Label);
+        }
         self.record_sync();
         renamed
     }

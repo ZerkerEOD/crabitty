@@ -314,3 +314,21 @@ fn the_hold_keeps_a_bounded_memory() {
     let now = t0 + Duration::from_secs(5);
     assert_eq!(h.mark(now).map(|m| m.count), Some(1));
 }
+
+/// A pill forgets its room when asked (the person renamed the window):
+/// the shorter name gets its own width at once, and the other pills keep
+/// theirs. Broken, a renamed window's label would stand wide for three
+/// seconds with nothing in the spare room.
+#[test]
+fn a_forgotten_pill_keeps_no_room() {
+    let t0 = Instant::now();
+    let mut m = SlotMemory::new();
+    let other = PillKey::Programs;
+    m.update(t0, [(PillKey::Label, 200), (other.clone(), 60)]);
+    m.update(t0 + ms(10), [(PillKey::Label, 90), (other.clone(), 40)]);
+    assert_eq!((m.width(&PillKey::Label), m.width(&other)), (200, 60));
+    m.forget(&PillKey::Label);
+    assert_eq!(m.width(&PillKey::Label), 0);
+    m.update(t0 + ms(20), [(PillKey::Label, 90), (other.clone(), 40)]);
+    assert_eq!((m.width(&PillKey::Label), m.width(&other)), (90, 60));
+}

@@ -257,6 +257,12 @@ impl SlotMemory {
             .min()
     }
 
+    /// `key` forgets its room: a change the person made themselves (a new
+    /// name) shows at once, with no room kept for the old one.
+    pub fn forget(&mut self, key: &PillKey) {
+        self.slots.remove(key);
+    }
+
     /// Every pill forgets its room (the pills changed what they show).
     pub fn clear(&mut self) {
         self.slots.clear();
