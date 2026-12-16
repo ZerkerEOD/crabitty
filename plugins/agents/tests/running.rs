@@ -545,7 +545,13 @@ fn a_helper_that_runs_for_an_instant_is_never_an_agent() {
         assert_eq!(running(&mut w), 1, "{unit:?}");
         for n in 0..6u32 {
             // A scan meets a helper that started this instant ...
-            let helper = proc(5_000 + n, "claude", w.h.now + 4_990, Some("/w/o"), &[4_000, 1]);
+            let helper = proc(
+                5_000 + n,
+                "claude",
+                w.h.now + 4_990,
+                Some("/w/o"),
+                &[4_000, 1],
+            );
             w.h.procs = Some(vec![steady.clone(), helper]);
             w.tick(5_000);
             assert_eq!(running(&mut w), 1, "{unit:?}: a helper counted, round {n}");
