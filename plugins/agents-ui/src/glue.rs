@@ -114,10 +114,11 @@ fn refresh(ui: &mut Ui) {
             if let Some(t) = p.tooltip {
                 st = st.tooltip(t);
             }
-            let _ = st.set("waiting");
             // The robot and the number of running agents where the person
-            // chose icons (API 1.7). It comes with the terminal, which
-            // serves the call; a refusal only leaves the words.
+            // chose icons (API 1.7), before the status they belong to: the
+            // item then shows in its icon form from its first moment. It
+            // comes with the terminal, which serves the call; a refusal
+            // only leaves the words.
             if ui.icon_short.as_deref() != Some(p.short.as_str()) {
                 let sent = ui::set_status_icon(
                     "waiting",
@@ -126,6 +127,7 @@ fn refresh(ui: &mut Ui) {
                 );
                 ui.icon_short = sent.is_ok().then_some(p.short);
             }
+            let _ = st.set("waiting");
         }
         None => {
             let _ = ui::hide_status("waiting");

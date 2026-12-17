@@ -613,8 +613,8 @@ fn status_texts_and_tooltip_without_an_output_store() {
     );
 }
 
-/// Broken, one of the six states would show another icon than the brief's
-/// (the recording dot while recording, the shield otherwise), would lose
+/// Broken, one of the six states would show another icon than the one meant for
+/// it (the recording dot while recording, the shield otherwise), would lose
 /// its two words ("not signed", "not stored") beside the icon, would put
 /// words beside the icon where all is well, or the words of the status
 /// would change.
@@ -700,7 +700,7 @@ fn each_state_names_its_icon_and_short_text() {
     assert_eq!(status_of(&r).text, "\u{25cf} Recording 1 pane");
 }
 
-/// Broken, the service would not send the icon call after the status, or
+/// Broken, the service would not send the icon call with the status, or
 /// would send it with another item, icon or short text than its state's.
 #[test]
 fn the_service_sends_the_icon_beside_the_status() {

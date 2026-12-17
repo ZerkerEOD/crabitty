@@ -1455,15 +1455,17 @@ impl Service {
             let _ = host.call("ui.set-status", &wit::set_status("state", None));
             return;
         };
-        let st = status_with(rec, self.asker.count());
-        let _ = host.call("ui.set-status", &wit::set_status("state", Some(&st)));
-        // The icon where the person chose icons (API 1.7). A host that
-        // does not have the call answers `failed`: the words stay.
+        // The icon where the person chose icons (API 1.7), before the
+        // status it belongs to: the item then shows in its icon form from
+        // its first moment, not as words that turn into an icon. A host
+        // that does not have the call answers `failed`: the words stay.
         let (icon, short) = state_with(rec, self.asker.count()).icon();
         let _ = host.call(
             STATUS_ICON_CALL,
             &wit::set_status_icon("state", Some(icon), short),
         );
+        let st = status_with(rec, self.asker.count());
+        let _ = host.call("ui.set-status", &wit::set_status("state", Some(&st)));
     }
 
     fn activate<H: Host>(&mut self, host: &mut H) -> Result<(), String> {

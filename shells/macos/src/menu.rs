@@ -341,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn the_brief_s_items_are_there() {
+    fn the_menu_s_items_are_there() {
         let menus = main_menu();
         let find = |title: &str| items(&menus).find(|i| i.title == title).cloned();
         let product = crabitty_brand::PRODUCT_NAME;
