@@ -135,7 +135,9 @@ short)`:
 | `search` | a search, or a watch on something |
 
 Show an icon when all is well, with a count where there is one; add the short words when the state
-needs the person ("not signed"). The tone of the status value still colours the pill.
+needs the person ("not signed"). The tone of the status value still colours the pill. The robot
+in a warning or error pill also carries a small dot in the error colour on its corner: set the
+warning tone while a helper waits for the person.
 
 ```rust
 ui::Status::new(format!("{n} failed")).tone(Tone::Warning).action("reset").set("failed")?;

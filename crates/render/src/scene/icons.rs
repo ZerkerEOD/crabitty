@@ -78,42 +78,23 @@ impl Geo {
         }
     }
 
-    /// An eye `size` of the side wide, in whole pixels, two at the least.
-    fn eye(&self, size: f32) -> f32 {
-        (size * self.n + 0.5).floor().max(2.0) / self.n
-    }
-
-    /// Whether `(x, y)` is in one of two square eyes [`Geo::eye`] wide, their
-    /// tops at `top`, about `gap` apart and centred, on whole pixels.
-    fn eyes(&self, x: f32, y: f32, top: f32, size: f32, gap: f32) -> bool {
-        let n = self.n;
-        let w = self.eye(size) * n;
-        let mut k = (gap * n + 0.5).floor().max(1.0);
-        if ((n - k) % 2.0).abs() >= 1.0 {
-            // The nearer of the two gaps that centre the pair.
-            k = if gap * n > k || k <= 1.0 {
-                k + 1.0
-            } else {
-                k - 1.0
-            };
-        }
-        let left = (n - 2.0 * w - k) / 2.0 / n;
-        let (w, y0) = (w / n, self.edge(top));
-        let right = 1.0 - left - w;
-        (y0..y0 + w).contains(&y)
-            && ((left..left + w).contains(&x) || (right..right + w).contains(&x))
-    }
-
-    /// The robot's eyes: cut out of [`ChromeIcon::Robot`], drawn by
-    /// [`ChromeIcon::RobotEyes`].
+    /// The robot's visor, one wide slot on whole pixels: cut out of
+    /// [`ChromeIcon::Robot`], drawn by [`ChromeIcon::RobotEyes`]. Two
+    /// pixels high at the least; below five pixels there is no room for
+    /// it and the helmet stays whole.
     fn robot_eyes(&self, x: f32, y: f32) -> bool {
-        self.eyes(x, y, ROBOT_EYES_TOP, ROBOT_EYE, 0.12)
+        let top = self.edge(ROBOT_VISOR_TOP);
+        let high = self.edge(ROBOT_VISOR).max(2.0 / self.n);
+        let side = self.edge(ROBOT_VISOR_SIDE);
+        self.n >= 5.0 && in_box(x, y, [side, top, 1.0 - side, top + high])
     }
 }
 
-/// Where the robot's eyes start, and how wide each is (of the side).
-const ROBOT_EYES_TOP: f32 = 0.46;
-const ROBOT_EYE: f32 = 0.2;
+/// Where the robot's visor starts, how high it is, and how far it stays
+/// from the sides (of the side).
+const ROBOT_VISOR_TOP: f32 = 0.48;
+const ROBOT_VISOR: f32 = 0.14;
+const ROBOT_VISOR_SIDE: f32 = 0.26;
 
 /// Distance from `(x, y)` to the segment `a`–`b`.
 fn seg(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -210,37 +191,16 @@ impl Geo {
                 seg(x, y, (a, a), (b, b)) <= w || seg(x, y, (b, a), (a, b)) <= w
             }
             ChromeIcon::Robot => {
-                // A rounded head with ears and an antenna; the eyes are
-                // holes for `RobotEyes`, and a mouth where there is room.
-                let head = [
-                    self.edge(0.12),
-                    self.edge(0.3),
-                    1.0 - self.edge(0.12),
-                    self.edge(0.94),
-                ];
-                let ear = self.edge(0.06).max(t);
-                let ears = in_box(
-                    x,
-                    y,
-                    [
-                        (head[0] - ear).max(0.0),
-                        self.edge(0.5),
-                        (head[2] + ear).min(1.0),
-                        self.edge(0.72),
-                    ],
-                );
-                let mx = self.mid(0.5);
-                let stalk = (x - mx).abs() <= h && (self.edge(0.12)..head[1]).contains(&y);
-                let rb = (1.5 * h).max(0.1);
-                let ball = dist(x, y, (mx, rb)) <= rb;
-                // Under the eyes: a gap, the mouth and a chin, a stroke each.
-                let my = self.edge(ROBOT_EYES_TOP) + self.eye(ROBOT_EYE) + t;
-                let mouth = my + 2.0 * t <= head[3]
-                    && (my..my + t).contains(&y)
-                    && (self.edge(0.33)..1.0 - self.edge(0.33)).contains(&x);
-                (rounded(x, y, head, 0.14) || ears || stalk || ball)
-                    && !mouth
-                    && !self.robot_eyes(x, y)
+                // A helmet: a dome on straight sides, an ear piece on each
+                // side; the visor is a hole for `RobotEyes`.
+                let (l, top) = (self.edge(0.14), self.edge(0.1));
+                let r = 0.5 - l;
+                let cy = top + r;
+                let dome = y < cy && dist(x, y, (0.5, cy)) <= r;
+                let lower = in_box(x, y, [l, cy - 0.01, 1.0 - l, self.edge(0.94)]);
+                let ear = self.edge(0.02);
+                let ears = in_box(x, y, [ear, self.edge(0.44), 1.0 - ear, self.edge(0.7)]);
+                (dome || lower || ears) && !self.robot_eyes(x, y)
             }
             ChromeIcon::RobotEyes => self.robot_eyes(x, y),
             ChromeIcon::Shield => {
@@ -406,7 +366,7 @@ mod tests {
     fn every_icon_draws_inside_its_square_at_every_size() {
         for side in [1u16, 5, 8, 10, 13, 16, 24, 40] {
             for icon in ALL {
-                // Two eyes and the gap between them need five pixels.
+                // The visor needs five pixels.
                 if icon == ChromeIcon::RobotEyes && side < 5 {
                     continue;
                 }
@@ -499,12 +459,12 @@ mod tests {
         }
     }
 
-    /// The robot's eyes lie inside the head's outline box, are drawn
-    /// whole, and share no pixel with the head. If they shared one, the
-    /// red would be drawn over body ink there (a smudge); if they lay
+    /// The robot's visor lies inside the helmet's outline box, is drawn
+    /// whole, and shares no pixel with the helmet. If they shared one, the
+    /// red would be drawn over body ink there (a smudge); if it lay
     /// elsewhere, the two layers would not register.
     #[test]
-    fn robot_eyes_fill_the_holes_in_the_head() {
+    fn the_robots_visor_fills_the_hole_in_the_helmet() {
         let ink_box = |m: &[u8], side: u16| {
             let mut b = [side, side, 0, 0];
             for y in 0..side {
@@ -519,18 +479,18 @@ mod tests {
         for (side, stroke) in PILL_SIZES {
             let head = icon_mask(ChromeIcon::Robot, side, stroke);
             let eyes = icon_mask(ChromeIcon::RobotEyes, side, stroke);
-            assert!(eyes.iter().any(|&c| c > 0), "no eyes at {side}");
+            assert!(eyes.iter().any(|&c| c > 0), "no visor at {side}");
             let (h, e) = (ink_box(&head, side), ink_box(&eyes, side));
             assert!(
                 e[0] >= h[0] && e[1] >= h[1] && e[2] <= h[2] && e[3] <= h[3],
-                "eyes {e:?} outside the head {h:?} at {side}"
+                "visor {e:?} outside the helmet {h:?} at {side}"
             );
             for (i, (&a, &b)) in head.iter().zip(&eyes).enumerate() {
                 assert!(a == 0 || b == 0, "pixel {i} is in both layers at {side}");
             }
             assert!(
                 eyes.iter().all(|&c| c == 0 || c == 255),
-                "the eyes are not on whole pixels at {side}"
+                "the visor is not on whole pixels at {side}"
             );
         }
     }

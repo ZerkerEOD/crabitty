@@ -59,9 +59,11 @@
 //! **Icons** (`tabs.status_pills`): a pill may start with a procedural
 //! icon ([`PillIcon`]), drawn [`metrics::PILL_ICON`] logical pixels square
 //! in a colour of its own ([`IconColor`]), with a second shape over it in
-//! another colour where it has one (the robot's eyes). Every icon colour
-//! is raised to a contrast of [`ICON_CONTRAST`] against what is behind
-//! the pill; text colours are not changed. A pill with an icon and no
+//! another colour where it has one (the robot's visor), and the robot
+//! in a warning or error pill carries a small dot in the error colour
+//! ([`PillIcon::badge`]). Every icon colour is raised to a contrast of
+//! [`ICON_CONTRAST`] against what is behind the pill; text colours are
+//! not changed. A pill with an icon and no
 //! text is square-ish: the same padding on both sides of the icon. A
 //! plugin names an icon from a fixed list ([`status_icon`] maps it), never
 //! a picture.
@@ -245,11 +247,24 @@ impl PillIcon {
             over: None,
         }
     }
+
+    /// The colour of the small dot ([`ChromeIcon::Badge`]) this icon
+    /// carries in a pill of `tone`, if it carries one: the robot in a
+    /// warning or error pill (an agent waits for the person) has a dot in
+    /// the error colour on its corner. No other icon has one: an amber
+    /// shield or triangle already says what it has to.
+    #[must_use]
+    pub const fn badge(&self, tone: Tone) -> Option<IconColor> {
+        match (self.icon, tone) {
+            (ChromeIcon::Robot, Tone::Warning | Tone::Error) => Some(IconColor::Error),
+            _ => None,
+        }
+    }
 }
 
 /// The icon a plugin's item shows for the icon its plugin named: the one
 /// place the plugin's list meets the renderer's shapes. The robot is two
-/// layers: its head in the pill's colour, its eyes in the accent.
+/// layers: its helmet in the pill's colour, its visor in the accent.
 #[must_use]
 pub const fn status_icon(icon: StatusIcon) -> PillIcon {
     let shape = match icon {
@@ -273,11 +288,6 @@ pub const fn status_icon(icon: StatusIcon) -> PillIcon {
     };
     PillIcon::plain(shape)
 }
-
-/// A pill in the warning or error tone that shows its icon without words
-/// gets a small dot ([`ChromeIcon::Badge`]) over the icon in that tone's
-/// colour. Off until the owner has seen the icon sheet.
-pub const BADGE_ON_TONE: bool = false;
 
 /// The contrast every icon colour in a pill is raised to against what is
 /// behind the pill (text colours are not changed by it).
@@ -1141,9 +1151,8 @@ impl ChromeColors {
 }
 
 /// The icons of `icon` drawn in `rect` (two items when it has a second
-/// layer, and the badge where [`BADGE_ON_TONE`] puts one), their colours
+/// layer, and the dot where [`PillIcon::badge`] puts one), their colours
 /// raised against `behind` and then dimmed to `alpha`.
-#[allow(clippy::too_many_arguments)]
 fn pill_icon_items(
     out: &mut Vec<ChromeItem>,
     icon: &PillIcon,
@@ -1151,7 +1160,6 @@ fn pill_icon_items(
     colors: &ChromeColors,
     tone: Tone,
     behind: [u8; 4],
-    alone: bool,
     alpha: f32,
 ) {
     if icon.icon == ChromeIcon::Eye {
@@ -1170,15 +1178,7 @@ fn pill_icon_items(
             color: dim(colors.icon_color(color, text, behind), alpha),
         });
     }
-    let badge = match tone {
-        Tone::Warning => Some(IconColor::Warning),
-        Tone::Error => Some(IconColor::Error),
-        Tone::Normal | Tone::Accent => None,
-    };
-    if BADGE_ON_TONE
-        && alone
-        && let Some(color) = badge
-    {
+    if let Some(color) = icon.badge(tone) {
         out.push(ChromeItem::Icon {
             icon: ChromeIcon::Badge,
             rect,
@@ -1651,7 +1651,6 @@ fn status_items(
                 colors,
                 s.tone,
                 colors.behind_pill(s.clickable),
-                text.is_empty(),
                 alpha,
             );
             x += icon_room(!text.is_empty(), scale);
@@ -1978,7 +1977,6 @@ pub fn bar_items(
                 colors,
                 seg.tone,
                 colors.bar,
-                seg.text.is_empty(),
                 alpha,
             );
             let used = (side + icon_gap).min(r[2]);
@@ -3168,6 +3166,60 @@ mod tests {
         );
     }
 
+    /// While an agent waits the robot's pill is in the warning tone: the
+    /// robot is amber, keeps its count, and carries a dot in the error
+    /// colour in the same box, drawn last. A robot in a normal pill has no
+    /// dot, and neither has any other icon in a warning pill. Broken, a
+    /// waiting agent would look like a running one, or every amber pill
+    /// would grow a dot.
+    #[test]
+    fn a_waiting_robot_carries_a_dot_in_the_error_colour() {
+        use crate::plugins::StatusIcon as S;
+        let colors = ChromeColors::from_config(&Colors::default());
+        let draw = |icon: PillIcon, tone: Tone| {
+            let mut m = model(1, CaptionMode::System);
+            m.status = vec![StatusChrome {
+                tone,
+                icon: Some(icon),
+                ..segment("15", 0, true)
+            }];
+            let l = StripLayout::compute(&m, 1000, 1.0, &measure(1.0));
+            let r = rectf(l.status[0].1);
+            let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+            icons_of(&items)
+                .into_iter()
+                .filter(|(_, b, _)| b[0] >= r[0] && b[0] + b[2] <= r[0] + r[2])
+                .collect::<Vec<_>>()
+        };
+        let behind = colors.behind_pill(true);
+        for tone in [Tone::Warning, Tone::Error] {
+            let icons = draw(status_icon(S::Robot), tone);
+            let shapes: Vec<_> = icons.iter().map(|i| i.0).collect();
+            assert_eq!(
+                shapes,
+                [ChromeIcon::Robot, ChromeIcon::RobotEyes, ChromeIcon::Badge],
+                "{tone:?}"
+            );
+            assert_eq!(icons[0].1, icons[2].1, "the same box");
+            assert_eq!(
+                icons[0].2,
+                colors.icon_color(IconColor::Text, colors.tone_color(tone), behind)
+            );
+            assert_eq!(
+                icons[2].2,
+                colors.icon_color(IconColor::Error, colors.tone_color(tone), behind)
+            );
+        }
+        for tone in [Tone::Normal, Tone::Accent] {
+            let icons = draw(status_icon(S::Robot), tone);
+            assert!(!icons.iter().any(|i| i.0 == ChromeIcon::Badge), "{tone:?}");
+        }
+        for named in [S::Shield, S::Alert, S::Cross, S::Record, S::Plug] {
+            let icons = draw(status_icon(named), Tone::Warning);
+            assert_eq!(icons.len(), 1, "{named:?}");
+        }
+    }
+
     /// The success colour is the theme's palette colour 2; an icon colour
     /// that does not reach 3 to 1 against the pill is raised, one that
     /// does is kept; text keeps its own colour. Broken, a check mark would
@@ -3222,8 +3274,7 @@ mod tests {
             crabitty_render::contrast_ratio(rgb(icon), rgb(colors.behind_pill(true))) >= 3.0,
             "{icon:?}"
         );
-        // A pill with words never has the badge (only an icon alone may,
-        // with `BADGE_ON_TONE`).
+        // Only the robot carries the dot.
         assert!(!icons_of(&items).iter().any(|i| i.0 == ChromeIcon::Badge));
     }
 }

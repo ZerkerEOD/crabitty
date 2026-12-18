@@ -160,9 +160,9 @@ pub enum ChromeIcon {
     Check,
     /// A cross, heavier than [`ChromeIcon::Close`]: disconnected, failed.
     Cross,
-    /// A robot's head without its eyes: agents.
+    /// A robot's helmet without its visor: agents.
     Robot,
-    /// The eyes of [`ChromeIcon::Robot`], drawn over it in a second colour.
+    /// The visor of [`ChromeIcon::Robot`], drawn over it in a second colour.
     RobotEyes,
     /// A shield: the audit log.
     Shield,
