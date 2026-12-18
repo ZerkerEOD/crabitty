@@ -51,7 +51,8 @@ pub enum Spec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum End {
     /// The command exited by itself: its exit code, none when a signal
-    /// ended it (Linux, macOS).
+    /// ended it (Linux, macOS). A command that writes on after its first
+    /// line can be ended that way: nothing reads the rest.
     Exited(Option<i32>),
     /// The timeout came first; the command and everything it started were
     /// ended.

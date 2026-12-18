@@ -213,9 +213,14 @@ fn sh(line: &str) -> Spec {
 #[cfg(unix)]
 #[test]
 fn unix_first_line_and_exit_code() {
+    // Reading stops at the end of the first line. A shell that writes its
+    // second line by itself may then find the pipe closed and be ended by
+    // that signal (no exit code), so this run is asked for its line only.
     let out = run(&sh("printf 'one\\ntwo\\n'"), Duration::from_secs(5)).unwrap();
     assert_eq!(out.line, "one");
-    assert_eq!(out.end, End::Exited(Some(0)));
+    assert!(matches!(out.end, End::Exited(_)), "{out:?}");
+    let out = run(&sh("echo one"), Duration::from_secs(5)).unwrap();
+    assert_eq!((out.line.as_str(), out.end), ("one", End::Exited(Some(0))));
     let out = run(&sh("echo x; exit 3"), Duration::from_secs(5)).unwrap();
     assert_eq!((out.line.as_str(), out.end), ("x", End::Exited(Some(3))));
     let argv = Spec::Argv(vec!["/bin/sh".into(), "-c".into(), "echo argv".into()]);
