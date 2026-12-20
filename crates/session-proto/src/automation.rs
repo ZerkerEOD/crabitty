@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{PaneId, SessionId, TabId};
-use crate::intent::Launch;
+use crate::intent::{Dir, Launch};
 pub use crate::layout::ExitDoc;
 use crate::msg::SessionInfo;
 use crate::overview::TreePane;
@@ -112,6 +112,35 @@ pub enum ManageOp {
         launch: Launch,
         /// Focus the new pane and show its tab.
         select: bool,
+    },
+    /// A pane that shares its tab becomes a tab of its own, where new tabs
+    /// go; that tab is shown and the pane focused (feature `PANE_MOVES`:
+    /// the intent `PaneToTab`). Its program keeps running; its id stays.
+    PaneToTab {
+        /// The pane.
+        pane: PaneId,
+    },
+    /// A pane leaves its tab and becomes a split in another tab of the
+    /// same session; that tab is shown and the pane focused (feature
+    /// `PANE_MOVES`: the intent `JoinPane`).
+    JoinPane {
+        /// The pane.
+        pane: PaneId,
+        /// The tab it joins.
+        tab: TabId,
+        /// The pane of `tab` it goes beside; `None`: that tab's focused
+        /// pane.
+        beside: Option<PaneId>,
+        /// Where it goes; `None`: along the longer side of `beside`.
+        axis: Option<SplitAxis>,
+    },
+    /// A pane changes places with its neighbour in a direction (feature
+    /// `PANE_MOVES`: the intent `SwapPane`).
+    SwapPane {
+        /// The pane.
+        pane: PaneId,
+        /// Where its neighbour is.
+        dir: Dir,
     },
 }
 

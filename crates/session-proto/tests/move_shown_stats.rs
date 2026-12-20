@@ -260,6 +260,38 @@ fn a_moves_answer_holds_at_most_its_name_sentence_and_lists() {
         select: true,
         confirmed: true,
     }));
+    // A pane that arrives as a tab (feature `PANE_MOVES`) travels in the
+    // same kind.
+    assert!(passes(&ControlMsg::MoveIn {
+        call: u32::MAX,
+        into: MoveInto::Attached,
+        what: MoveWhat::PaneAsTab {
+            session: SessionId(u64::MAX),
+            pane: PaneId(u64::MAX),
+        },
+        select: false,
+        confirmed: false,
+    }));
+}
+
+/// Broken, this shows the pane moves' bit moved onto another bit, or not
+/// offered by this build on some system (a window would grey the moves
+/// against a daemon that makes them).
+#[test]
+fn pane_moves_have_their_bit_and_it_is_offered() {
+    assert_eq!(features::PANE_MOVES, 1 << 23);
+    assert_eq!(
+        features::OFFERED & features::PANE_MOVES,
+        features::PANE_MOVES
+    );
+    for other in [
+        features::PRELUDE,
+        features::SHARING,
+        features::MOVE_IN,
+        features::REMOTE_MARKS,
+    ] {
+        assert_eq!(features::PANE_MOVES & other, 0);
+    }
 }
 
 // ------------------------------------------------------------------ who shows a session

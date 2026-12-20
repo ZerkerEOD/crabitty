@@ -790,7 +790,18 @@ impl SplitTree {
     /// edge (no wrap). `layout` must be the unzoomed layout
     /// ([`SplitTree::layout_all`]); a move ends the zoom.
     pub fn focus_direction(&mut self, dir: Direction, layout: &Layout) -> Option<PaneId> {
-        let f = layout.rect_of(self.focused)?;
+        let target = self.neighbour(self.focused, dir, layout)?;
+        self.zoomed = None;
+        self.set_focus(target);
+        Some(target)
+    }
+
+    /// The pane [`focus_direction`](Self::focus_direction) would move to
+    /// from `from` (not necessarily the focused pane), with the same rules;
+    /// `None` at an edge or when `from` is not laid out. `layout` must be
+    /// the unzoomed layout ([`SplitTree::layout_all`]). Changes nothing.
+    pub fn neighbour(&self, from: PaneId, dir: Direction, layout: &Layout) -> Option<PaneId> {
+        let f = layout.rect_of(from)?;
         let span = |r: Rect, axis: Axis| {
             let (s, l) = along(r, axis);
             (i64::from(s), i64::from(s) + i64::from(l))
@@ -810,7 +821,7 @@ impl SplitTree {
         let best = layout
             .panes
             .iter()
-            .filter(|(p, _)| *p != self.focused)
+            .filter(|(p, _)| *p != from)
             .filter_map(|(p, r)| {
                 let (c0, c1) = span(*r, axis);
                 let distance = if dir.forward() { c0 - f1 } else { f0 - c1 };
@@ -822,10 +833,33 @@ impl SplitTree {
                 (overlap > 0).then_some((distance, -overlap, rank(*p), q0, *p))
             })
             .min()?;
-        let target = best.4;
+        Some(best.4)
+    }
+
+    /// Two panes change places (`swap_pane`): the tree's shape and every
+    /// ratio stay, so each pane takes the other's rectangle. The focus
+    /// stays on the same pane (it moves with it) and the focus history is
+    /// unchanged; a zoom ends. Swapping a pane with itself changes nothing.
+    pub fn swap(&mut self, a: PaneId, b: PaneId) -> Result<(), LayoutError> {
+        let mut pa = Vec::new();
+        if !path_to(&self.root, a, &mut pa) {
+            return Err(LayoutError::NoSuchPane(a));
+        }
+        let mut pb = Vec::new();
+        if !path_to(&self.root, b, &mut pb) {
+            return Err(LayoutError::NoSuchPane(b));
+        }
+        if a == b {
+            return Ok(());
+        }
+        if let Some(Node::Leaf(p)) = node_at_mut(&mut self.root, &pa) {
+            *p = b;
+        }
+        if let Some(Node::Leaf(p)) = node_at_mut(&mut self.root, &pb) {
+            *p = a;
+        }
         self.zoomed = None;
-        self.set_focus(target);
-        Some(target)
+        Ok(())
     }
 
     /// Focuses `pane`. Moving focus to another pane ends a zoom.
@@ -1260,6 +1294,83 @@ mod tests {
         assert_eq!(t.focus_direction(Direction::Right, &l), Some(c));
         assert_eq!(t.focus_direction(Direction::Right, &l), Some(d));
         assert_eq!(t.focus_direction(Direction::Down, &l), None);
+        t.check().unwrap();
+    }
+
+    /// If `neighbour` did not follow the rules of directional focus, or
+    /// moved the focus, a swap would pick another pane than the arrow key
+    /// reaches, or the person's focus would jump.
+    #[test]
+    fn neighbour_finds_what_focus_direction_finds_without_moving_focus() {
+        let (a, b, c, d) = ids();
+        let t = grid();
+        let l = t.layout_all([0, 0, 900, 601], &PARAMS);
+        assert_eq!(t.focused(), c);
+        // b and c overlap a equally; c was focused more recently.
+        assert_eq!(t.neighbour(a, Direction::Right, &l), Some(c));
+        assert_eq!(t.neighbour(c, Direction::Up, &l), Some(b));
+        assert_eq!(t.neighbour(b, Direction::Right, &l), Some(d));
+        assert_eq!(t.neighbour(d, Direction::Right, &l), None, "no wrap");
+        assert_eq!(t.neighbour(PaneId(99), Direction::Left, &l), None);
+        assert_eq!(t.focused(), c, "nothing moved");
+        for dir in [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ] {
+            let mut moved = t.clone();
+            assert_eq!(
+                moved.focus_direction(dir, &l),
+                t.neighbour(t.focused(), dir, &l)
+            );
+        }
+    }
+
+    /// If a swap changed the shape, a ratio, the focus or the history,
+    /// panes other than the two would change size, or the person's focus
+    /// would stay in the old place instead of moving with the pane.
+    #[test]
+    fn swap_exchanges_two_slots_and_keeps_ratios_focus_and_history() {
+        let (a, b, c, d) = ids();
+        let bounds = [0, 0, 900, 601];
+        let mut t = grid();
+        t.focus(b).unwrap();
+        t.resize(Direction::Right, 4, bounds, &PARAMS).unwrap();
+        let before = t.layout_all(bounds, &PARAMS);
+        let history = t.history().to_vec();
+        t.swap(b, d).unwrap();
+        t.check().unwrap();
+        let after = t.layout_all(bounds, &PARAMS);
+        assert_eq!(after.rect_of(b), before.rect_of(d));
+        assert_eq!(after.rect_of(d), before.rect_of(b));
+        assert_eq!(after.rect_of(a), before.rect_of(a));
+        assert_eq!(after.rect_of(c), before.rect_of(c));
+        assert_eq!(after.dividers, before.dividers);
+        assert_eq!(t.focused(), b, "the focus moves with the pane");
+        assert_eq!(t.history(), &history[..]);
+        // Nested: a and c (different depths) swap back and forth.
+        t.swap(a, c).unwrap();
+        t.swap(c, a).unwrap();
+        t.swap(b, d).unwrap();
+        assert_eq!(t.layout_all(bounds, &PARAMS), before);
+        // A zoom ends.
+        t.toggle_zoom();
+        assert_eq!(t.zoomed(), Some(b));
+        t.swap(a, b).unwrap();
+        assert_eq!(t.zoomed(), None);
+        // Unknown panes change nothing; a pane with itself is a no-op.
+        let same = t.clone();
+        assert_eq!(
+            t.swap(a, PaneId(99)),
+            Err(LayoutError::NoSuchPane(PaneId(99)))
+        );
+        assert_eq!(
+            t.swap(PaneId(98), a),
+            Err(LayoutError::NoSuchPane(PaneId(98)))
+        );
+        t.swap(a, a).unwrap();
+        assert_eq!(t, same);
         t.check().unwrap();
     }
 

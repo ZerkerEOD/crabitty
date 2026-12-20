@@ -355,6 +355,19 @@ fn unsupported_intents_are_refused_with_a_reason_and_send_nothing() {
         Intent::RenameSession { name: "x".into() },
         Intent::RenameTab { tab, name: None },
         Intent::RespawnPane { pane: p },
+        // Pane moves are not mapped to tmux commands: refused with a
+        // sentence that says where to do them, and nothing sent.
+        Intent::PaneToTab { pane: p },
+        Intent::JoinPane {
+            pane: p,
+            tab,
+            beside: None,
+            axis: None,
+        },
+        Intent::SwapPane {
+            pane: p,
+            dir: crabitty_session_proto::intent::Dir::Left,
+        },
     ];
     for (n, i) in refused.iter().enumerate() {
         let reason = engine::unsupported(i).expect("unsupported");

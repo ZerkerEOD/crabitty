@@ -1,12 +1,20 @@
 //! The commands that move tabs and panes between the sessions of one
 //! daemon: `join` (every tab of a session), `move-tab` (one tab),
 //! `move-pane` (one pane, alias `join-pane`) and `detach-pane` (a pane
-//! becomes a session of its own). Nothing ends on the way: the panes keep
-//! their programs, their ids and their scrollback.
+//! becomes a session of its own); and those that move a pane inside its
+//! session: `move-pane --new-tab` (alias `break-pane`: a tab of its own),
+//! `move-pane` with a target in the pane's own session (into that tab)
+//! and `swap-pane` (it changes places with a neighbour). Nothing ends on
+//! the way: the panes keep their programs, their ids and their
+//! scrollback.
 //!
-//! They go to the session daemon on a management connection as `MoveIn`
-//! with `MoveInto::Session` (and `BreakPane` for `detach-pane`), feature
-//! `MOVE_IN`, each answered `MovedIn` with the same call number. A daemon
+//! The moves between sessions go to the session daemon on a management
+//! connection as `MoveIn` with `MoveInto::Session` (and `BreakPane` for
+//! `detach-pane`), feature `MOVE_IN`, each answered `MovedIn` with the
+//! same call number; a pane that arrives as a tab of its own
+//! (`MoveWhat::PaneAsTab`) needs `PANE_MOVES` as well. The moves inside a
+//! session go as `ManageLayout` (`PaneToTab`, `JoinPane`, `SwapPane`),
+//! features `AUTOMATION` and `PANE_MOVES`, answered `ManageDone`. A daemon
 //! without the feature fails them with exit 5 and one sentence before
 //! anything is sent. Who may move what is the daemon's to decide; its
 //! refusal keeps its exit status (forbidden 7, no such session 3, an
@@ -23,18 +31,20 @@
 //! move is sent again, confirmed; without a terminal it is refused unless
 //! `-y` was given, which confirms from the start.
 //!
-//! `--json`: `move-schema.json` (`join`, `move-tab`, `move-pane`) and
-//! `detach-pane-schema.json`; a failure is the object of
-//! `error-schema.json` with the same exit status.
+//! `--json`: `move-schema.json` (`join`, `move-tab`, `move-pane`, inside a
+//! session too), `detach-pane-schema.json` and `swap-pane-schema.json`; a
+//! failure is the object of `error-schema.json` with the same exit status.
 
 use std::time::{Duration, Instant};
 
 use crabitty_core::launch::control::{TabSel, Target, needs_own_session};
 use crabitty_core::launch::{
-    DetachPaneArgs, JoinArgs, MovePaneArgs, MoveTabArgs, SessionCommand, exit_code,
+    DetachPaneArgs, JoinArgs, MovePaneArgs, MoveTabArgs, SessionCommand, SwapPaneArgs, exit_code,
 };
+use crabitty_session_proto::automation::{ManageOp, SplitAxis};
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
+use crabitty_session_proto::intent::Axis;
 use crabitty_session_proto::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{ControlMsg, ErrorCode};
 use crabitty_session_proto::overview::TreeSession;
@@ -55,6 +65,9 @@ pub(crate) const MOVE_SCHEMA: &str = include_str!("move-schema.json");
 /// The JSON Schema of the `--json` answer of `detach-pane`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const DETACH_PANE_SCHEMA: &str = include_str!("detach-pane-schema.json");
+/// The JSON Schema of the `--json` answer of `swap-pane`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const SWAP_PANE_SCHEMA: &str = include_str!("swap-pane-schema.json");
 
 /// How long an answer is waited for.
 const ANSWER_WAIT: Duration = Duration::from_secs(60);
@@ -76,6 +89,7 @@ pub(super) fn run_here(
         SessionCommand::Join(a) => a.json,
         SessionCommand::MoveTab(a) => a.json,
         SessionCommand::MovePane(a) => a.json,
+        SessionCommand::SwapPane(a) => a.json,
         SessionCommand::DetachPane(a) => a.json,
         _ => false,
     };
@@ -83,6 +97,7 @@ pub(super) fn run_here(
         SessionCommand::Join(a) => join(c, con, a),
         SessionCommand::MoveTab(a) => move_tab(c, con, a),
         SessionCommand::MovePane(a) => move_pane(c, con, a),
+        SessionCommand::SwapPane(a) => swap_pane(c, con, a, here_pane),
         SessionCommand::DetachPane(a) => detach_pane(c, con, a, here_pane),
         _ => Err(Fail::Ctl(CtlError::Usage(
             "not a command that moves tabs or panes".into(),
@@ -99,23 +114,57 @@ pub(crate) fn older(host: Option<&str>) -> String {
     )
 }
 
+/// The sentence for a daemon without pane moves (exit 5): it cannot make
+/// a pane a tab, move it into another tab or swap it, inside a session or
+/// into another one.
+pub(crate) fn older_for_pane_moves(host: Option<&str>) -> String {
+    let bin = crabitty_brand::BINARY_NAME;
+    match host {
+        None => format!(
+            "The session daemon on this computer is older and cannot move panes into tabs or swap \
+             them; run {bin} sessiond --upgrade to update it."
+        ),
+        Some(h) => format!(
+            "The session daemon on {} is older and cannot move panes into tabs or swap them; run \
+             {bin} sessiond --upgrade on that computer to update it.",
+            sanitize(h, 255)
+        ),
+    }
+}
+
+/// Fails with exit 5 and [`older_for_pane_moves`]'s sentence when the
+/// daemon behind `port` did not negotiate the pane moves (and, for the
+/// requests of programs that drive sessions, `AUTOMATION`).
+fn need_pane_moves(port: &dyn Port, host: Option<&str>, also: u64) -> Result<(), Fail> {
+    let need = features::PANE_MOVES | also;
+    if port.features() & need == need {
+        return Ok(());
+    }
+    Err(Fail::Ctl(CtlError::Daemon {
+        code: ErrorCode::Unsupported,
+        message: older_for_pane_moves(host),
+    }))
+}
+
 // ------------------------------------------------------------ connecting
 
 /// A management connection to the daemon a move is for: this pane's own
 /// daemon when the move leaves a part to the session this runs in
 /// (`own`), else the user's or the host's. Fails with exit 5 and
 /// [`older`]'s sentence before anything is sent when the daemon cannot
-/// move.
+/// move between sessions and `between` asks for that (a move whose kind
+/// is known only after the targets are resolved checks later).
 fn connect(
     c: &dyn Connector,
     con: &Console<'_>,
     host: Option<&str>,
     own: bool,
+    between: bool,
 ) -> Result<Place, Fail> {
     let inside = con.inside.as_ref().filter(|_| host.is_none() && own);
     let endpoint = inside.map(|i| i.socket.clone());
     let port = c.connect(host, endpoint.as_deref(), false)?;
-    if port.features() & features::MOVE_IN == 0 {
+    if between && port.features() & features::MOVE_IN == 0 {
         return Err(Fail::Ctl(CtlError::Daemon {
             code: ErrorCode::Unsupported,
             message: older(host),
@@ -296,7 +345,7 @@ fn same(cmd: &str, what: &str, s: &TreeSession) -> Fail {
 // ------------------------------------------------------------ the commands
 
 fn join(c: &dyn Connector, con: &mut Console<'_>, a: &JoinArgs) -> Result<u8, Fail> {
-    let mut place = connect(c, con, a.host.as_deref(), a.target.is_none())?;
+    let mut place = connect(c, con, a.host.as_deref(), a.target.is_none(), true)?;
     let sessions = tree(place.port.as_mut())?;
     let src = pick_session(&sessions, Some(a.source.as_str()), None)?;
     let dst = match &a.target {
@@ -318,7 +367,13 @@ fn join(c: &dyn Connector, con: &mut Console<'_>, a: &JoinArgs) -> Result<u8, Fa
 }
 
 fn move_tab(c: &dyn Connector, con: &mut Console<'_>, a: &MoveTabArgs) -> Result<u8, Fail> {
-    let mut place = connect(c, con, a.host.as_deref(), needs_own_session(&a.source))?;
+    let mut place = connect(
+        c,
+        con,
+        a.host.as_deref(),
+        needs_own_session(&a.source),
+        true,
+    )?;
     let sessions = tree(place.port.as_mut())?;
     let (src, named) = resolve(
         &sessions,
@@ -356,8 +411,22 @@ fn move_tab(c: &dyn Connector, con: &mut Console<'_>, a: &MoveTabArgs) -> Result
 }
 
 fn move_pane(c: &dyn Connector, con: &mut Console<'_>, a: &MovePaneArgs) -> Result<u8, Fail> {
-    let own = needs_own_session(&a.source) || needs_own_session(&a.target);
-    let mut place = connect(c, con, a.host.as_deref(), own)?;
+    let host = a.host.as_deref();
+    let own = needs_own_session(&a.source) || a.target.as_ref().is_some_and(needs_own_session);
+    // Inside a session or between two: known once the targets are
+    // resolved, so the features are checked then; a daemon that can do
+    // neither, and one that cannot make a tab of a pane, are told before
+    // anything is sent.
+    let mut place = connect(c, con, host, own, false)?;
+    let f = place.port.features();
+    if a.new_tab {
+        need_pane_moves(place.port.as_ref(), host, 0)?;
+    } else if f & (features::MOVE_IN | features::PANE_MOVES) == 0 {
+        return Err(Fail::Ctl(CtlError::Daemon {
+            code: ErrorCode::Unsupported,
+            message: older(host),
+        }));
+    }
     let sessions = tree(place.port.as_mut())?;
     let (src, named) = resolve(
         &sessions,
@@ -371,16 +440,93 @@ fn move_pane(c: &dyn Connector, con: &mut Console<'_>, a: &MovePaneArgs) -> Resu
             "move-pane -s names a pane: %ID, SESSION:%ID or SESSION:TAB.PANE".into(),
         )));
     };
-    let (dst, beside) = resolve(&sessions, &a.target, place.inside, "move-pane", "-t DST")?;
+    if a.new_tab {
+        // The pane's own session, or the session -t names.
+        let dst = match &a.target {
+            None => src,
+            Some(t) => resolve(&sessions, t, place.inside, "move-pane", "-t SESSION")?.0,
+        };
+        if dst.info.id == src.info.id {
+            need_pane_moves(place.port.as_ref(), host, features::AUTOMATION)?;
+            let m = manage_move(place.port.as_mut(), src, pane, ManageOp::PaneToTab { pane })?;
+            print_moved(con, a.json, "pane", &m);
+            return Ok(exit_code::SUCCESS);
+        }
+        need_pane_moves(place.port.as_ref(), host, features::MOVE_IN)?;
+        let m = move_in(
+            place.port.as_mut(),
+            con,
+            MoveInto::Session(dst.info.id),
+            MoveWhat::PaneAsTab {
+                session: src.info.id,
+                pane,
+            },
+            a.yes,
+        )?;
+        print_moved(con, a.json, "pane", &m);
+        return Ok(exit_code::SUCCESS);
+    }
+    let Some(target) = &a.target else {
+        return Err(Fail::Ctl(CtlError::Usage(
+            "move-pane needs -t DST (the session it goes to), or --new-tab".into(),
+        )));
+    };
+    let (dst, beside) = resolve(&sessions, target, place.inside, "move-pane", "-t DST")?;
+    if src.info.id == dst.info.id {
+        // Into another tab of its own session: a pane or a tab must be
+        // named, the session alone says nothing about where.
+        let (tab, beside) = match beside {
+            Named::Session => {
+                return Err(Fail::Ctl(CtlError::Usage(format!(
+                    "move-pane: -t names only session {}, which the pane is in already: name a \
+                     pane of it (%ID or SESSION:TAB.PANE) or a tab of it (@ID or SESSION:N) to \
+                     move the pane into that tab, or use --new-tab to make it a tab of its own",
+                    shown(&dst.info.name)
+                ))));
+            }
+            Named::Tab(t) => (t, None),
+            Named::Pane(p) => {
+                let tab = dst
+                    .tabs
+                    .iter()
+                    .find(|t| t.panes.iter().any(|x| x.pane == p))
+                    .map(|t| t.tab)
+                    .ok_or_else(|| {
+                        Fail::Ctl(CtlError::Usage(format!(
+                            "move-pane: pane %{} is parked; name a pane that is shown in a tab, \
+                             or the tab",
+                            p.0
+                        )))
+                    })?;
+                (tab, Some(p))
+            }
+        };
+        need_pane_moves(place.port.as_ref(), host, features::AUTOMATION)?;
+        let op = ManageOp::JoinPane {
+            pane,
+            tab,
+            beside,
+            axis: a.axis.map(|x| match x {
+                Axis::Horizontal => SplitAxis::Beside,
+                Axis::Vertical => SplitAxis::Below,
+            }),
+        };
+        let m = manage_move(place.port.as_mut(), src, pane, op)?;
+        print_moved(con, a.json, "pane", &m);
+        return Ok(exit_code::SUCCESS);
+    }
+    if place.port.features() & features::MOVE_IN == 0 {
+        return Err(Fail::Ctl(CtlError::Daemon {
+            code: ErrorCode::Unsupported,
+            message: older(host),
+        }));
+    }
     let beside = match beside {
         // A session alone: beside its focused pane, as the daemon picks it.
         Named::Session => None,
         Named::Tab(t) => Some(focused_of(dst, Some(TabSel::Id(t.0)))?),
         Named::Pane(p) => Some(p),
     };
-    if src.info.id == dst.info.id {
-        return Err(same("move-pane", "the pane", dst));
-    }
     let m = move_in(
         place.port.as_mut(),
         con,
@@ -397,6 +543,104 @@ fn move_pane(c: &dyn Connector, con: &mut Console<'_>, a: &MovePaneArgs) -> Resu
     Ok(exit_code::SUCCESS)
 }
 
+/// A pane move inside session `s` (`ManageLayout`), answered `ManageDone`
+/// with the tab the pane is in afterwards; as a done move of `pane`.
+fn manage_move(
+    port: &mut dyn Port,
+    s: &TreeSession,
+    pane: PaneId,
+    op: ManageOp,
+) -> Result<Moved, Fail> {
+    let reply = port.control(ControlMsg::ManageLayout {
+        session: s.info.id,
+        op,
+    })?;
+    let ControlMsg::ManageDone {
+        session,
+        tab,
+        session_ended,
+        ..
+    } = reply
+    else {
+        return Err(unexpected());
+    };
+    Ok(Moved {
+        session,
+        name: s.info.name.clone(),
+        tabs: tab.into_iter().collect(),
+        panes: vec![pane],
+        source_ended: session_ended,
+    })
+}
+
+fn swap_pane(
+    c: &dyn Connector,
+    con: &mut Console<'_>,
+    a: &SwapPaneArgs,
+    here_pane: Option<u64>,
+) -> Result<u8, Fail> {
+    let host = a.host.as_deref();
+    let own = a.pane.as_ref().is_none_or(needs_own_session);
+    let mut place = connect(c, con, host, own, false)?;
+    need_pane_moves(place.port.as_ref(), host, features::AUTOMATION)?;
+    let sessions = tree(place.port.as_mut())?;
+    let (s, pane) = match &a.pane {
+        Some(t) => match resolve(&sessions, t, place.inside, "swap-pane", "-s SESSION:%ID")? {
+            (s, Named::Pane(p)) => (s, p),
+            _ => {
+                return Err(Fail::Ctl(CtlError::Usage(
+                    "swap-pane -s names a pane: %ID, SESSION:%ID or SESSION:TAB.PANE".into(),
+                )));
+            }
+        },
+        // The pane this runs in, when it is shown in this pane's session.
+        None => {
+            let s = here(&sessions, place.inside, "swap-pane", "-s %ID")?;
+            let p = here_pane
+                .map(PaneId)
+                .filter(|p| {
+                    s.tabs
+                        .iter()
+                        .flat_map(|t| t.panes.iter())
+                        .any(|x| x.pane == *p)
+                })
+                .ok_or_else(|| {
+                    not_found(format!(
+                        "the pane this command runs in is not shown in session {}; name it with \
+                         -s %ID",
+                        shown(&s.info.name)
+                    ))
+                })?;
+            (s, p)
+        }
+    };
+    let reply = place.port.control(ControlMsg::ManageLayout {
+        session: s.info.id,
+        op: ManageOp::SwapPane { pane, dir: a.dir },
+    })?;
+    let ControlMsg::ManageDone {
+        session,
+        tab: Some(tab),
+        ..
+    } = reply
+    else {
+        return Err(unexpected());
+    };
+    if a.json {
+        control::print_json(con.out, &swapped_json(session, tab, pane));
+    }
+    Ok(exit_code::SUCCESS)
+}
+
+fn swapped_json(session: SessionId, tab: TabId, pane: PaneId) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "session": session.0,
+        "tab": tab.0,
+        "pane": pane.0,
+    })
+}
+
 fn detach_pane(
     c: &dyn Connector,
     con: &mut Console<'_>,
@@ -404,7 +648,7 @@ fn detach_pane(
     here_pane: Option<u64>,
 ) -> Result<u8, Fail> {
     let own = a.pane.as_ref().is_none_or(needs_own_session);
-    let mut place = connect(c, con, a.host.as_deref(), own)?;
+    let mut place = connect(c, con, a.host.as_deref(), own, true)?;
     let sessions = tree(place.port.as_mut())?;
     let pane = match &a.pane {
         Some(t) => match resolve(&sessions, t, place.inside, "detach-pane", "-t SESSION:%ID")? {

@@ -118,6 +118,9 @@ enum Take {
         beside: Option<CorePane>,
         axis: Option<Axis>,
     },
+    /// A pane that becomes a tab of its own in the target (`PaneAsTab`):
+    /// every rule of `Pane`, but the target puts it in as a tab.
+    PaneAsTab(CorePane),
 }
 
 impl Actor {
@@ -211,13 +214,7 @@ impl Actor {
                     axis,
                 },
             ),
-            // r9c: L fills this
-            MoveWhat::PaneAsTab { .. } => {
-                return Err(refused(
-                    ErrorCode::Unsupported,
-                    "moving a pane in as a tab is not available in this build",
-                ));
-            }
+            MoveWhat::PaneAsTab { session, pane } => (session, Take::PaneAsTab(CorePane(pane.0))),
         };
         self.move_live(target)?;
         self.move_live(source)?;
@@ -252,6 +249,11 @@ impl Actor {
                     return Err(refused(ErrorCode::NotFound, NO_BESIDE));
                 }
             }
+            Take::PaneAsTab(pane) => {
+                if !src.layout.contains_pane(pane) {
+                    return Err(refused(ErrorCode::NotFound, NO_PANE));
+                }
+            }
         }
         // 3. The target's limits, before anything changes (the layout
         // checks its own again).
@@ -259,6 +261,7 @@ impl Actor {
             Take::Session => (src.layout.pane_ids().len(), src.layout.tabs().len()),
             Take::Tab(t) => (src.layout.tab(t).map_or(0, |t| t.tree().panes().len()), 1),
             Take::Pane { .. } => (1, 0),
+            Take::PaneAsTab(_) => (1, 1),
         };
         let limits = self.cfg.limits;
         // The moved panes are counted in the daemon's total already.
@@ -339,6 +342,15 @@ impl Actor {
                         .map_err(layout_refusal)?;
                     (sfx, fx, Vec::new(), vec![pane])
                 }
+                Take::PaneAsTab(pane) => {
+                    let (m, sfx) = sl.take_pane(pane, scx).map_err(layout_refusal)?;
+                    let fx = tl.put_pane_as_tab(m, select, tcx).map_err(layout_refusal)?;
+                    let tabs = tl
+                        .tab_of(pane)
+                        .map(|t| vec![TabId(t.0)])
+                        .unwrap_or_default();
+                    (sfx, fx, tabs, vec![pane])
+                }
             };
         let source_ended = sl.is_empty();
         if let Some(s) = self.sessions.get_mut(&source) {
@@ -379,6 +391,7 @@ impl Actor {
             Take::Session => format!("session {src_name}"),
             Take::Tab(t) => format!("tab @{} from {src_name}", t.0),
             Take::Pane { pane, .. } => format!("pane %{} from {src_name}", pane.0),
+            Take::PaneAsTab(pane) => format!("pane %{} from {src_name} as a tab", pane.0),
         };
         self.access(Some(conn), AccessAction::Moved, Some(target), Some(detail));
         // 8. The source: its clients see what left, or it goes.

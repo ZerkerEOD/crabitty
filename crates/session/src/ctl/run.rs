@@ -495,10 +495,12 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         | SessionCommand::KillAll { .. }
         | SessionCommand::NewTab(_)
         | SessionCommand::Split(_) => Ok(super::manage::run(cmd, c, con)),
-        // Moves between sessions of one daemon (`move_in.rs`).
+        // Moves between sessions of one daemon, and of panes inside one
+        // session (`move_in.rs`).
         SessionCommand::Join(_)
         | SessionCommand::MoveTab(_)
         | SessionCommand::MovePane(_)
+        | SessionCommand::SwapPane(_)
         | SessionCommand::DetachPane(_) => Ok(super::move_in::run(cmd, c, con)),
         SessionCommand::Stream(a) => Ok(super::stream::run(a, c, con)),
         // Answered from the table, without connecting.

@@ -569,6 +569,13 @@ const INTENTS: &[&str] = &[
     "Job",
     "RespawnPane",
     "SetMonitor",
+    // Added on 2026-12-20: moving a pane inside the shared session (to a
+    // tab of its own, into another tab, swapped with a neighbour), as
+    // moving a tab and parking a pane are. Bringing a pane in from another
+    // session stays refused (`MoveIn` is on the other list).
+    "PaneToTab",
+    "JoinPane",
+    "SwapPane",
 ];
 
 /// The intents that manage the session itself: never from a guest.

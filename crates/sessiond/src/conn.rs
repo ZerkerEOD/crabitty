@@ -725,8 +725,11 @@ pub fn client_may_send(m: &Message) -> bool {
 /// of the commands of programs that drive sessions the reading and typing
 /// ones (the kind lists below leave out every request that manages), who
 /// shows the sessions it may list (every view without its process, window
-/// or raise), and the figures of the machine (no disk, no command). Never
-/// bring here (`MOVE_IN`): a guest moves nothing between sessions. A
+/// or raise), the figures of the machine (no disk, no command), and pane
+/// moves inside the session it shares (`PANE_MOVES`: a pane to a tab of
+/// its own, into another tab, swapped with a neighbour; a pane brought in
+/// as a tab from another session stays out of reach, as bring here does).
+/// Never bring here (`MOVE_IN`): a guest moves nothing between sessions. A
 /// feature added later is not here until somebody decides that it is for
 /// guests.
 pub const GUEST_FEATURES: u64 = features::ZSTD
@@ -742,7 +745,8 @@ pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::PASTE
     | features::ROSTER
     | features::SHOWN
-    | features::HOST_STATS;
+    | features::HOST_STATS
+    | features::PANE_MOVES;
 
 /// The answer to a request that a client may make and a peer from another
 /// account may not.
@@ -5445,6 +5449,10 @@ mod tests {
         assert_eq!(got & features::SHOWN, features::SHOWN);
         assert_eq!(got & features::HOST_STATS, features::HOST_STATS);
         assert_eq!(GUEST_FEATURES & features::MOVE_IN, 0);
+        // Pane moves inside the shared session are for guests (the
+        // intents are on its list); moving one in from another session is
+        // not, as bring here is not.
+        assert_eq!(got & features::PANE_MOVES, features::PANE_MOVES);
         // Whether the owner's config file could be read is the owner's.
         assert_eq!(GUEST_FEATURES & features::CONFIG_STATE, 0);
         // The overview of the sessions it was given too.

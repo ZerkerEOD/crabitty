@@ -898,8 +898,15 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
   21 `RespawnPane { pane }`,
   22 `RenameSession { name: String ≤ 64 }`,
   23 `SetSizePolicy { policy: SizePolicy }`,
-  24 `SetMonitor { pane, activity: bool, silence_s: u32 }`
-  (`tab` is a `TabId`, `pane` a `PaneId`).
+  24 `SetMonitor { pane, activity: bool, silence_s: u32 }`,
+  25 `PaneToTab { pane }`,
+  26 `JoinPane { pane, tab, beside: Option<PaneId>, axis: Option<Axis> }`,
+  27 `SwapPane { pane, dir: Dir }`
+  (`tab` is a `TabId`, `pane` a `PaneId`; 25 to 27 are sent only to a daemon that granted
+  `PANE_MOVES`: a pane becomes a tab of its own where new tabs go, joins another tab of the
+  same session beside `beside` or that tab's focused pane, or changes places with its
+  neighbour in `dir`; none ends a program or changes an id, and a move that does not fit is
+  refused with `Failed` and changes nothing).
 
 **Structs:**
 - `Area`: `cols: u16`, `rows: u16`
@@ -942,7 +949,7 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 
 **Bring here** (feature `MOVE_IN`):
 - `MoveInto`: 0 `Attached` (the session of the asking attachment), 1 `Session(SessionId)` (for a connection that is not attached)
-- `MoveWhat`: 0 `Session(SessionId)` (every tab and parked pane of it), 1 `Tab { session: SessionId, tab: TabId }`, 2 `Pane { session: SessionId, pane: PaneId, beside: Option<PaneId>, axis: Option<Axis> }` (`beside`: the target's pane to split, `None` for its focused pane; `axis`: `None` for along the longer side)
+- `MoveWhat`: 0 `Session(SessionId)` (every tab and parked pane of it), 1 `Tab { session: SessionId, tab: TabId }`, 2 `Pane { session: SessionId, pane: PaneId, beside: Option<PaneId>, axis: Option<Axis> }` (`beside`: the target's pane to split, `None` for its focused pane; `axis`: `None` for along the longer side), 3 `PaneAsTab { session: SessionId, pane: PaneId }` (the pane becomes a tab of its own in the target, where new tabs go; sent only to a daemon that granted `PANE_MOVES`; `Done.tabs` names that tab)
 - `MoveOutcome`: 0 `Done { session: SessionId, name: String ≤ 64, tabs: Vec<TabId> (≤ 512), panes: Vec<PaneId> (≤ 1040), source_ended: bool }`, 1 `NeedsConfirm(String ≤ 4096)`, 2 `Refused { code: ErrorCode, text: String ≤ 4096 }`
 
 **Who shows a session** (feature `SHOWN`). Text another party chose is in
@@ -1091,7 +1098,7 @@ answered.
 **Programs that drive sessions** (feature `AUTOMATION`). Every string is
 another party's text; a client removes control and bidirectional
 formatting characters before it shows one:
-- `ManageOp`: 0 `ClosePane { pane: PaneId, grace_ms: u32 }`, 1 `CloseTab { tab: TabId, grace_ms: u32 }`, 2 `CloseSession { grace_ms: u32 }`, 3 `NewTab { launch: Launch, title: Option<String ≤ 1024>, select: bool }`, 4 `Split { pane: PaneId, axis: SplitAxis, launch: Launch, select: bool }`
+- `ManageOp`: 0 `ClosePane { pane: PaneId, grace_ms: u32 }`, 1 `CloseTab { tab: TabId, grace_ms: u32 }`, 2 `CloseSession { grace_ms: u32 }`, 3 `NewTab { launch: Launch, title: Option<String ≤ 1024>, select: bool }`, 4 `Split { pane: PaneId, axis: SplitAxis, launch: Launch, select: bool }`, 5 `PaneToTab { pane: PaneId }`, 6 `JoinPane { pane: PaneId, tab: TabId, beside: Option<PaneId>, axis: Option<SplitAxis> }`, 7 `SwapPane { pane: PaneId, dir: Dir }` (5 to 7 apply the intents of the same names and are sent only to a daemon that granted `PANE_MOVES`; `ManageDone` names the pane and the tab it is in afterwards)
 - `SplitAxis`: 0 `Beside`, 1 `Below`
 - `PaneOnExit`: 0 `Close`, 1 `Hold`, 2 `HoldOnError`
 - `TreeSession2`: `info: SessionInfo`, `tabs: Vec<TreeTab2>`, `parked: Vec<TreePane2>` (caps as `TreeSession`)
@@ -1302,6 +1309,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
 | 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
 | 22 | `PRELUDE` (a restored window as a session with what each pane shows first: allows `NewSessionLayout2`; never granted to a peer from another account) |
+| 23 | `PANE_MOVES` (pane moves: the intents `PaneToTab`, `JoinPane` and `SwapPane`, the `ManageOp` variants of the same names and `MoveWhat::PaneAsTab`; no kind of its own, the bit tells a client that it may send them; granted to peers from other accounts too, for the intents inside the session they were given) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`, with bit 27 `SharingStatus2`, and with bits 27 and 28 `SharingStatus3`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 | 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |
@@ -1314,7 +1322,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 33 | `REMOTE_MARKS` (panes connected with ssh: allows `IntentSsh` and `LayoutRemotes`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 22 and bits 27 to 33 on every platform, bit 15 and bit 24 on Linux,
+bits 16 to 23 and bits 27 to 33 on every platform, bit 15 and bit 24 on Linux,
 macOS and Windows, where the hand-over endpoint and the shared socket (on
 Windows the shared pipe) exist, and bits 25 and 26 on Linux and macOS,
 where a process's ancestry is read and the roster is built

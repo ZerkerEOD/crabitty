@@ -132,6 +132,15 @@ mod tests {
             axis: Some(Axis::Vertical),
         };
         assert_eq!(postcard::to_stdvec(&pane).unwrap(), [2, 1, 2, 0, 1, 1]);
+        let as_tab = MoveWhat::PaneAsTab {
+            session: SessionId(1),
+            pane: PaneId(2),
+        };
+        assert_eq!(postcard::to_stdvec(&as_tab).unwrap(), [3, 1, 2]);
+        assert_eq!(
+            postcard::from_bytes::<MoveWhat>(&[3, 1, 2]).unwrap(),
+            as_tab
+        );
         assert_eq!(
             postcard::to_stdvec(&MoveOutcome::NeedsConfirm("x".into())).unwrap(),
             [1, 1, b'x']

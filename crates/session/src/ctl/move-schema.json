@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "join, move-tab and move-pane --json, version 1",
-  "description": "What a move brought into another session of the same daemon: every tab of a session (join), one tab (move-tab) or one pane (move-pane). The programs kept running and the tabs and panes kept their ids. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "description": "What a move brought into another session of the same daemon: every tab of a session (join), one tab (move-tab) or one pane (move-pane); or where one pane went inside its own session (move-pane --new-tab, or move-pane into another tab of it). The programs kept running and the tabs and panes kept their ids. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
   "type": "object",
   "required": ["v", "moved", "session", "tabs", "panes", "source_ended"],
   "properties": {
@@ -18,7 +18,7 @@
     },
     "tabs": {
       "type": "array",
-      "description": "The ids of the tabs that moved, in their new order (the @ID of a target); for a pane, the tab it went into.",
+      "description": "The ids of the tabs that moved, in their new order (the @ID of a target); for a pane that became a tab of its own, that tab; for a pane moved into another tab of its own session, that tab; for a pane split beside a pane of another session, none.",
       "items": { "type": "integer", "minimum": 0 }
     },
     "panes": {

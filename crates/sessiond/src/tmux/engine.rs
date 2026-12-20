@@ -317,9 +317,8 @@ pub fn unsupported(i: &Intent) -> Option<&'static str> {
             "activity and silence monitors are not available in tmux sessions"
         }
         Intent::RenameTab { name: None, .. } => "tmux windows always have a name",
-        // r9c: L fills this
         Intent::PaneToTab { .. } | Intent::JoinPane { .. } | Intent::SwapPane { .. } => {
-            "moving panes is not mapped for tmux sessions"
+            "panes of a tmux session cannot be moved from here; move them with tmux's own commands in that session"
         }
         _ => return None,
     })

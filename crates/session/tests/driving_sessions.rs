@@ -311,6 +311,10 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         "capture.history",
         "send.keys",
         "stream",
+        // tmux's break-pane, join-pane within a session and swap-pane.
+        "move_pane.new_tab",
+        "move_pane.in_session",
+        "swap_pane",
     ] {
         assert!(have.contains(&need), "{need} is missing from {have:?}");
     }

@@ -78,10 +78,14 @@ pub fn guest_intent_allowed(i: &Intent) -> bool {
         | Intent::ToggleTraySeen
         | Intent::Job { .. }
         | Intent::RespawnPane { .. }
-        | Intent::SetMonitor { .. } => true,
+        | Intent::SetMonitor { .. }
+        // Moving a pane inside the shared session (to a tab of its own,
+        // into another tab, or swapped with a neighbour) changes its
+        // layout as moving a tab or parking a pane does; no program ends.
+        | Intent::PaneToTab { .. }
+        | Intent::JoinPane { .. }
+        | Intent::SwapPane { .. } => true,
         Intent::RenameSession { .. } | Intent::SetSizePolicy { .. } => false,
-        // r9c: L places these (with a test for whichever side it takes)
-        Intent::PaneToTab { .. } | Intent::JoinPane { .. } | Intent::SwapPane { .. } => false,
     }
 }
 
@@ -108,6 +112,8 @@ pub fn new_panes_upper_bound(i: &Intent, panes_in_tab: &dyn Fn(u64) -> usize) ->
             how: RestoreHow::Replace | RestoreHow::Split | RestoreHow::Tab,
             ..
         } => 0,
+        // A pane moved inside its session keeps its id: nothing is added.
+        Intent::PaneToTab { .. } | Intent::JoinPane { .. } | Intent::SwapPane { .. } => 0,
         _ => 0,
     }
 }
@@ -327,7 +333,38 @@ impl Actor {
         if let Some(s) = self.sessions.get_mut(&sid) {
             s.layout = layout;
         }
+        if r.is_ok()
+            && let Intent::PaneToTab { pane } | Intent::JoinPane { pane, .. } = intent
+        {
+            self.pane_changed_tab(sid, *pane);
+        }
         r
+    }
+
+    /// A pane of `sid` is in another tab now (it became a tab of its own,
+    /// or joined another tab): an independent view that shows it names
+    /// its new tab, so the view and the session agree on where it is.
+    fn pane_changed_tab(&mut self, sid: SessionId, pane: PaneId) {
+        let Some(tab) = self
+            .sessions
+            .get(&sid)
+            .and_then(|s| s.layout.tab_of(crate::actor::core_pane(pane)))
+        else {
+            return;
+        };
+        let ids: Vec<_> = self
+            .sessions
+            .get(&sid)
+            .map(|s| s.clients.iter().copied().collect())
+            .unwrap_or_default();
+        for id in ids {
+            if let Some(slot) = self.clients.get_mut(&id)
+                && let Some((t, p)) = &mut slot.independent
+                && *p == pane
+            {
+                *t = crabitty_session_proto::ids::TabId(tab.0);
+            }
+        }
     }
 
     /// Carries out effects in order; returns the panes started.
@@ -477,6 +514,30 @@ mod tests {
             0
         );
         assert_eq!(new_panes_upper_bound(&Intent::ToggleTraySeen, &three), 0);
+    }
+
+    #[test]
+    fn pane_moves_add_no_pane() {
+        // Broken, this shows a pane move counted against the daemon-wide
+        // pane limit, so a full daemon would refuse to move a pane.
+        let three = |_: u64| 3;
+        for i in [
+            Intent::PaneToTab { pane: WP(1) },
+            Intent::JoinPane {
+                pane: WP(1),
+                tab: WT(2),
+                beside: Some(WP(3)),
+                axis: Some(Axis::Horizontal),
+            },
+            Intent::SwapPane {
+                pane: WP(1),
+                dir: crabitty_session_proto::intent::Dir::Left,
+            },
+        ] {
+            assert_eq!(new_panes_upper_bound(&i, &three), 0, "{i:?}");
+            assert!(!is_navigation(&i), "{i:?} changes the session for all");
+            assert!(!needs_admin(&i), "{i:?}");
+        }
     }
 
     #[test]
