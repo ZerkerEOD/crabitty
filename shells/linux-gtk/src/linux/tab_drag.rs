@@ -217,7 +217,9 @@ pub(crate) fn escape(shell: &Rc<Shell>) -> bool {
 pub(crate) fn accept_drops(shell: &Rc<Shell>) {
     let target = gtk4::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
     let weak = Rc::downgrade(shell);
-    target.connect_enter(move |_, x, y| over(&weak, x, y));
+    // The point `enter` carries is not the pointer's (on X11 it is the
+    // window's origin; the place comes with the first motion).
+    target.connect_enter(move |_, _, _| entered(&weak));
     let weak = Rc::downgrade(shell);
     target.connect_motion(move |_, x, y| over(&weak, x, y));
     let weak = Rc::downgrade(shell);
@@ -235,6 +237,33 @@ pub(crate) fn accept_drops(shell: &Rc<Shell>) {
     // for a drop. The area fills the overlay, so the points are the
     // area's.
     shell.overlay.add_controller(target);
+}
+
+/// The drag came over `shell`, its place not known yet: nothing is marked
+/// until the first motion says where it is, and the drag is answered as
+/// one a window of this process may take (a window that cannot says so at
+/// that motion, and a drop on it is told why).
+pub(crate) fn entered(shell: &Weak<Shell>) -> gdk::DragAction {
+    let none = gdk::DragAction::empty();
+    let Some(s) = shell.upgrade() else {
+        return none;
+    };
+    let (Some(app), Some(id)) = (s.app(), s.window_id()) else {
+        return none;
+    };
+    if app.tab_drag.source().is_none() {
+        return none;
+    }
+    let mut slot = app.tab_drag.active.borrow_mut();
+    let Some(a) = slot.as_mut() else {
+        return none;
+    };
+    a.over = Some((id, true));
+    if a.escaped {
+        none
+    } else {
+        gdk::DragAction::MOVE
+    }
 }
 
 /// The drag is over `shell` at (`x`, `y`), logical pixels: the window
@@ -276,6 +305,10 @@ pub(crate) fn left(shell: &Rc<Shell>) {
         a.over = None;
     }
     take_mark(shell);
+    // The toolkit draws the window again once the drag has left it; a
+    // frame of the area after that one shows it without the mark.
+    let s = shell.clone();
+    glib::idle_add_local_once(move || s.area.queue_render());
 }
 
 /// `tab_drag_left` on `shell`, now or from the idle queue when it is busy.
