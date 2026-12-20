@@ -11,6 +11,16 @@
 //! no window's state is borrowed while the app runs, and the app borrows
 //! one window at a time through `Window::with`.
 //!
+//! Two things need another window's answer at once and so cannot wait
+//! for the process's turn: a tab handed to another window
+//! (`Host::move_tab_to_window`, whose `Result` the core needs before it
+//! goes on) and a tab drag (each move asks the window under the pointer).
+//! For those the link keeps the terminal windows by id
+//! ([`AppLink::window`]), without keeping them alive; a window reaches
+//! another one through it and borrows that one's state for the call (a
+//! window busy in a modal loop, or the asking window itself, is refused,
+//! never borrowed twice).
+//!
 //! Single-instance requests (spec 10.3, 10.4; ADR 0126), in this order:
 //! mark `ipc_request_received`; check the request with the core
 //! (`Instance::check_open`: profile and working directory, the target
@@ -55,7 +65,7 @@ use crabitty_ipc::{InstanceRequest, Listener, Replier, Response, Server, Windows
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
-use super::sys::{self, Window, WindowClass, WindowProc};
+use super::sys::{self, WeakWindow, Window, WindowClass, WindowProc};
 use super::window::{self, Gpu, Shell, WM_APP_WAKE, WinWaker};
 use super::{
     about, help, layouts, offer, place, plugin_panel, plugin_windows, project, restore, settings,
@@ -157,6 +167,10 @@ pub(crate) enum AppEvent {
     /// `Host::hide_offer`, from the window (raw handle): the question
     /// whose bar goes.
     HideOffer(isize, crabitty_core::PromptId),
+    /// A tab drag ends outside every window, at this screen point: the
+    /// window its tab becomes (the `Detached` queued right after) opens
+    /// there.
+    DropPoint(i32, i32),
 }
 
 /// The windows' handle on the process.
@@ -164,6 +178,12 @@ pub(crate) enum AppEvent {
 pub(crate) struct AppLink {
     hwnd: Cell<isize>,
     queue: RefCell<VecDeque<AppEvent>>,
+    /// The terminal windows by id, as the process holds them, without
+    /// keeping their state alive: a window that needs another window's
+    /// answer at once (a tab handed over, a tab drag) reaches it here
+    /// while the process itself is not running. Kept by the process as it
+    /// takes windows in and lets them go.
+    windows: RefCell<Vec<(WindowId, WeakWindow<Shell>)>>,
 }
 
 impl AppLink {
@@ -175,6 +195,40 @@ impl AppLink {
 
     fn take(&self) -> Option<AppEvent> {
         self.queue.borrow_mut().pop_front()
+    }
+
+    /// Window `id` is one of the process's terminal windows from now on.
+    fn register(&self, id: WindowId, win: &Window<Shell>) {
+        let mut list = self.windows.borrow_mut();
+        list.retain(|(w, _)| *w != id);
+        list.push((id, win.downgrade()));
+    }
+
+    /// Window `id` is gone.
+    fn forget(&self, id: WindowId) {
+        self.windows.borrow_mut().retain(|(w, _)| *w != id);
+    }
+
+    /// The terminal window with id `id`, while it is open.
+    pub(crate) fn window(&self, id: WindowId) -> Option<Window<Shell>> {
+        let weak = self
+            .windows
+            .borrow()
+            .iter()
+            .find(|(w, _)| *w == id)
+            .map(|(_, w)| w.clone())?;
+        weak.upgrade().filter(|w| sys::is_window(w.hwnd))
+    }
+
+    /// The terminal window whose handle is `hwnd`, with its id.
+    pub(crate) fn window_by_handle(&self, hwnd: HWND) -> Option<(WindowId, Window<Shell>)> {
+        let (id, weak) = self
+            .windows
+            .borrow()
+            .iter()
+            .find(|(_, w)| w.hwnd == hwnd)
+            .map(|(id, w)| (*id, w.clone()))?;
+        Some((id, weak.upgrade()?))
     }
 }
 
@@ -225,6 +279,9 @@ pub(crate) struct App {
     bar_class: Option<WindowClass<offer::BarWin>>,
     /// The id of the last bar.
     bar_id: u64,
+    /// Where a tab drag ended outside every window, for the window the
+    /// tab becomes; dropped after the turn that brought it.
+    drop_point: Option<(i32, i32)>,
 }
 
 impl App {
@@ -270,6 +327,7 @@ impl App {
             offers: Vec::new(),
             bar_class: None,
             bar_id: 0,
+            drop_point: None,
         }
     }
 
@@ -287,6 +345,7 @@ impl App {
 
     /// Takes a created window into the registry.
     pub(crate) fn adopt(&mut self, id: WindowId, win: Window<Shell>) {
+        self.link.register(id, &win);
         self.windows.push((id, win));
     }
 
@@ -472,6 +531,9 @@ impl App {
         while let Some(e) = self.link.take() {
             self.event(e);
         }
+        // A drop point is for the `Detached` queued with it, in the same
+        // turn; a tab that stayed (a window's only tab) leaves none behind.
+        self.drop_point = None;
         if !self.retry.is_empty() {
             sys::set_timer(self.hwnd, RETRY_TIMER, 20);
         }
@@ -517,6 +579,7 @@ impl App {
                 window::question_offer(self, from, id, &lines, buttons);
             }
             AppEvent::HideOffer(from, id) => window::question_hide(self, from, id),
+            AppEvent::DropPoint(x, y) => self.drop_point = Some((x, y)),
             AppEvent::Detached(tab) => {
                 let _ = self.new_window(None, Some(tab));
             }
@@ -722,6 +785,7 @@ impl App {
         project::window_closed(self, id);
         offer::window_closed(self, id);
         self.windows.retain(|(w, _)| *w != id);
+        self.link.forget(id);
         self.mapping.retain(|w| *w != id);
         let last = self.instance.remove_window(id);
         if last || self.windows.is_empty() {
@@ -842,6 +906,7 @@ impl App {
         placeholder: bool,
     ) -> Option<WindowId> {
         let next = self.next_size.take();
+        let moved = detached.is_some();
         // The configuration in force with the profile applied and the
         // cached primary face; a moved tab keeps its window's
         // configuration (its panes keep their profiles).
@@ -941,8 +1006,15 @@ impl App {
         if let Some(r) = &session {
             win.with(|s, d| s.open_session(hwnd, d, r));
         }
+        // A tab dropped outside every window opens where it was dropped.
+        if moved && let Some((x, y)) = self.drop_point.take() {
+            let scale = geometry::scale_for_dpi(dpi).0;
+            let (ox, oy) = crate::tab_drag::new_window_origin(x, y, scale);
+            sys::place::move_to(hwnd, ox, oy);
+        }
         sys::show(hwnd);
         sys::shell::foreground(hwnd);
+        self.link.register(id, &win);
         self.windows.push((id, win));
         Some(id)
     }

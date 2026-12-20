@@ -1056,6 +1056,9 @@ impl Waker for NoWake {
 #[derive(Default)]
 struct TestHost {
     menus: Vec<Vec<MenuItem>>,
+    /// The reasons beside each menu of `menus` (`show_menu_tipped`; none
+    /// for `show_menu`).
+    tips: Vec<Vec<Option<String>>>,
     close_all: Option<(PromptId, CloseAllPrompt)>,
     close_all_windows: usize,
     closed: bool,
@@ -1078,9 +1081,11 @@ impl Host for TestHost {
     }
     fn show_menu(&mut self, items: &[MenuItem], _x: f64, _y: f64) {
         self.menus.push(items.to_vec());
+        self.tips.push(vec![None; items.len()]);
     }
-    fn show_menu_tipped(&mut self, items: &[MenuItem], _tips: &[Option<String>], _x: f64, _y: f64) {
+    fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], _x: f64, _y: f64) {
         self.menus.push(items.to_vec());
+        self.tips.push(tips.to_vec());
     }
     // As the Windows shell: a task dialog cannot change while open.
     fn updates_open_dialogs(&self) -> bool {
@@ -1395,6 +1400,90 @@ fn the_menus_hold_overview_help_and_end_all() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+/// The item labelled `label` (its text before the accelerator) of the
+/// menu Windows built from `menu`: id, text, greyed.
+fn built_item(menu: &PopupMenu, label: &str) -> Option<(u32, String, bool)> {
+    dialogs::built_menu(menu)
+        .into_iter()
+        .find(|(_, t, _, sep)| !sep && t.split('\t').next() == Some(label))
+        .map(|(id, t, grey, _)| (id, t, grey))
+}
+
+/// Checks the moving items `want` (label, action) in a menu the core
+/// asked for with `tips`: each is in the menu Windows builds, runs its
+/// action, and when greyed its reason is a sentence shown beside it.
+fn check_moves(what: &str, items: &[MenuItem], tips: &[Option<String>], want: &[(&str, &str)]) {
+    say(&format!("{what}: menu"), labels(items).join(" | "));
+    let menu = PopupMenu::build_tipped(items, tips);
+    for (label, action) in want {
+        let (id, text, grey) = built_item(&menu, label)
+            .unwrap_or_else(|| panic!("{what}: {label} is not in the built menu"));
+        let runs = menu.action_for(id).map(|a| a.as_str().to_owned());
+        let tip = menu.tip_for(id).map(str::to_owned);
+        say(
+            &format!("{what}: {label}"),
+            format!("id {id}, text {text:?}, greyed {grey}, runs {runs:?}, reason {tip:?}"),
+        );
+        assert_eq!(runs.as_deref(), Some(*action), "{what}: {label}");
+        if grey {
+            let tip = tip.unwrap_or_else(|| panic!("{what}: {label} is greyed without a reason"));
+            assert!(
+                tip.ends_with('.') && tip.chars().next().is_some_and(char::is_uppercase),
+                "{what}: the reason of {label} is a sentence: {tip:?}"
+            );
+        }
+    }
+}
+
+/// The tab's menu holds "Move Tab to Window…" and the pane's menu holds
+/// "Move Pane to New Tab", "Move Pane to Tab…" and "Move Pane to Window…",
+/// read back from the menus Windows builds and mapped back to their
+/// actions; a greyed one (no other window, one pane) carries its reason,
+/// which the window shows beside the highlighted item.
+#[test]
+fn the_menus_hold_the_moves_and_say_why_one_is_greyed() {
+    // Broken, a move would be missing from the tab's or the pane's menu on
+    // Windows, run another action, or be greyed with no word why.
+    let Some(mut live) = Live::spawn(crabitty_config::Config::default(), "moving menus") else {
+        return;
+    };
+    let tab = live.find(false, |h| matches!(h, ChromeHit::Tab(_)));
+    say("moving menus: a tab at", format!("{tab:?}"));
+    let (tx, ty) = tab.expect("the strip shows the window's tab");
+    let before = live.host.menus.len();
+    live.click(MouseButton::Right, tx, ty, true);
+    assert_eq!(live.host.menus.len(), before + 1, "a tab opens its menu");
+    let items = live.host.menus.last().cloned().unwrap_or_default();
+    let tips = live.host.tips.last().cloned().unwrap_or_default();
+    // With one other window open the item names it instead; none is
+    // open in this test.
+    check_moves(
+        "moving menus: the tab's menu",
+        &items,
+        &tips,
+        &[("Move Tab to Window\u{2026}", "move_tab_to_window")],
+    );
+
+    let g = live.window.geometry();
+    let (x, y) = (
+        f64::from(g.origin.0) + f64::from(g.cell_width) * 3.0,
+        f64::from(g.origin.1) + f64::from(g.cell_height) * 2.0,
+    );
+    live.click(MouseButton::Right, x, y, true);
+    let items = live.host.menus.last().cloned().unwrap_or_default();
+    let tips = live.host.tips.last().cloned().unwrap_or_default();
+    check_moves(
+        "moving menus: the pane's menu",
+        &items,
+        &tips,
+        &[
+            ("Move Pane to New Tab", "pane_to_tab"),
+            ("Move Pane to Tab\u{2026}", "move_pane_to_tab"),
+            ("Move Pane to Window\u{2026}", "move_pane_to_window"),
+        ],
+    );
 }
 
 // ------------------------------------- 7. settings: rows, notes, the file

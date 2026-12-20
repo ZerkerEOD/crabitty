@@ -9,9 +9,9 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
     CreateCompatibleDC, CreateDIBSection, CreateEllipticRgn, CreateFontIndirectW, CreateSolidBrush,
-    DIB_RGB_COLORS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ, PAINTSTRUCT,
-    SelectClipRgn, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ,
+    PAINTSTRUCT, SelectClipRgn, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
@@ -362,6 +362,29 @@ pub(crate) fn line_height(hwnd: HWND, font: &Font) -> i32 {
         windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), dc);
         (tm.tmHeight + tm.tmExternalLeading).max(1)
     }
+}
+
+/// The width of `s` on one line in `font` on `hwnd`'s DC
+/// (`DrawTextW` with `DT_CALCRECT`).
+pub(crate) fn text_width(hwnd: HWND, font: &Font, s: &str) -> i32 {
+    let mut w: Vec<u16> = s.encode_utf16().collect();
+    let mut r = RECT::default();
+    // SAFETY: a DC of our window, released below; the old font restored;
+    // the text slice and the rect are alive for the call, and
+    // DT_CALCRECT only writes the rect.
+    unsafe {
+        let dc = windows::Win32::Graphics::Gdi::GetDC(Some(hwnd));
+        let old = SelectObject(dc, HGDIOBJ(font.0.0));
+        DrawTextW(
+            dc,
+            &mut w,
+            &mut r,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(dc, old);
+        windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), dc);
+    }
+    (r.right - r.left).max(0)
 }
 
 /// Average character width for `font` (to wrap help text).

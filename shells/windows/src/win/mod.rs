@@ -4,7 +4,8 @@
 //! |---|---|
 //! | `mod.rs` | `run_with_instance`: GPU worker thread, start-up order of renderer spec 12, the first window, message loop |
 //! | `app.rs` | the process: windows, `Instance`, IPC server, toasts, settings and About windows (message-only window) |
-//! | `window.rs` | a terminal window: `WndProc` dispatch, `Host` impl, drawn caption, rendering, input, IME, clipboard, close |
+//! | `window.rs` | a terminal window: `WndProc` dispatch, `Host` impl, drawn caption, rendering, input, IME, clipboard, close, tabs handed between windows |
+//! | `drag.rs` | a tab dragged between windows: the drag's state and the picture that follows the pointer |
 //! | `settings.rs` | the settings window (daily-driver spec 12) |
 //! | `about.rs` | the About dialog (spec 17) |
 //! | `help.rs` | the help window: the key sheet and the short pages |
@@ -44,6 +45,7 @@ pub(crate) mod app;
 #[allow(dead_code)]
 #[path = "../../../../crates/gui/src/connector.rs"]
 mod connector;
+mod drag;
 /// The GUI's local event bus (remote-sessions spec 12.3), the same source
 /// as `crates/gui`'s (see `connector`). Some of its public items are used
 /// only by the GUI crate's tests.
