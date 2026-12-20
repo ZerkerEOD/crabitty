@@ -937,6 +937,15 @@ impl SessionConnector for Daemon {
     fn list(&self, _: Option<&str>) -> Result<Vec<SessionInfo>, String> {
         Err("not in these tests".into())
     }
+    fn attach(
+        &self,
+        _: crate::session::AttachTarget,
+        _: Role,
+        _: ViewMode,
+        _: Arc<dyn Waker>,
+    ) -> Result<Box<dyn crate::session::SessionLink>, String> {
+        Err("not in these tests".into())
+    }
     fn overview(
         &self,
         target: OverviewTarget,
