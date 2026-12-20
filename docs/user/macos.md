@@ -189,6 +189,16 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   Record This Pane and the record list are in the command palette.
 - Pair a Device…, Pair with a Host…, Devices…, Services… and Settings
   Sync… are in the Shell menu and open a window each.
+- Move Pane to New Tab, Move Pane to Tab…, Move Pane to Window… and Move
+  Tab to Window… are in the Shell menu as well as in the right-click menus;
+  an item that cannot run now is greyed, and holding the pointer over it
+  says why. A tab dragged off its row follows the pointer as a small
+  picture with its title, and goes into the window you drop it on or
+  becomes a window of its own (see
+  [Moving panes and tabs](sessions-gui.md#moving-panes-and-tabs)). The
+  drag itself has not been tried on a person's Mac: the build machine
+  cannot move the real pointer, so its tests begin with the mouse events
+  and then call what the system's drag would call.
 - Import Theme… opens the system's open panel as a sheet of the window it
   was chosen in; Install from File… in the Plugins window does the same
   there.

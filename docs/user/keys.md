@@ -99,7 +99,9 @@ again when you save it, and every window follows at once.
 Your configuration file ends with a `[keybinds]` table that lists every default key binding of
 your system, commented out (on macOS the menu bar's Command keys too), and then the actions that
 have no key, for you to bind as you wish. Remove the `#` of a line to keep its binding or to
-give its key another action. The actions without a key include `detach_pane`, `detach_tab`,
+give its key another action. The actions without a key include `pane_to_tab`,
+`move_pane_to_tab`, `move_pane_to_window`, `move_tab_to_window` and the four `swap_pane`
+actions (see [Moving panes and tabs](sessions-gui.md#moving-panes-and-tabs)), `detach_pane`, `detach_tab`,
 `session_end_all` ("End All Sessions…"), `send_right_click`, `close_tab`, `rename_window` and
 `session_kill`, and `quit` except on macOS, where it is Command+Q. The actions that end things
 have no key on purpose: a key that ends every session is yours to choose. `crab config

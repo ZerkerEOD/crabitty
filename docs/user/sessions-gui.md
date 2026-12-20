@@ -152,7 +152,7 @@ Keys:
 | Space, while the filter is empty | Brings the row into this window, as Shift+Enter does |
 | Delete (on a Mac, Command+Backspace) | Ends the session, or closes the pane, tab or window, after the usual question |
 | F2 | Renames the session or the tab (a pane's row renames its tab) |
-| Right-click | A menu of what can be done with the row: Go There, Bring Here, Rename…, Detach, End…; what cannot be done is greyed out |
+| Right-click | A menu of what can be done with the row: Go There, Bring Here, Bring Here as a Tab (a pane's row), Rename…, Detach, End…; what cannot be done is greyed out |
 | `?` | Shows or hides the list of every key ("Keys of the overview") |
 | Typing | Filters the tree; the windows, sessions and tabs around a match stay visible |
 | Backspace | Removes the filter's last character |
@@ -219,7 +219,8 @@ into the session this window shows, without stopping any program in it:
 - a session: all of its tabs become tabs of this window's session, and the session it came from
   goes away once it is empty;
 - a tab: that tab, with all its panes;
-- a pane: that pane, shown or parked, split beside the focused pane.
+- a pane: that pane, shown or parked, split beside the focused pane. "Bring Here as a Tab" in
+  the row's menu brings it as a tab of its own instead.
 
 The overview then says "Brought 'NAME' here. To put it back, right-click it in the overview."
 For a tab, the row's menu offers "Put It Back", which returns the tab to the session it came
@@ -571,6 +572,71 @@ When the menu opened but you meant the click for the program, "Send Right-Click 
 at the top of the menu, sends it the click the window kept. A right-click in a pane that does not
 have the focus focuses it and opens the menu. On macOS, Control+click counts as a right-click.
 
+## Moving panes and tabs
+
+A pane or a tab can change its place without stopping what runs in it. The program carries on,
+its screen and its history go with it, and only its place changes.
+
+### Inside one window
+
+Right-click a pane for the first three; all of them are in the command palette, and none has a
+key until you give it one (see [keys](keys.md)).
+
+| Action | What it does |
+|---|---|
+| Move Pane to New Tab (`pane_to_tab`) | The pane leaves its split and becomes a tab of its own, where new tabs open. |
+| Move Pane to Tab… (`move_pane_to_tab`) | A list of the window's other tabs; the pane joins the one you pick, beside that tab's focused pane, along its longer side. With one other tab the menu names it and the pane goes at once. |
+| Swap Pane Left, Right, Up, Down (`swap_pane:left` and so on) | The pane changes places with its neighbour on that side. Each takes the other's size; the focus stays with the pane you moved. |
+
+A pane that is alone in its tab is a tab already, so "Move Pane to New Tab" is greyed, and the
+pointer held over it says so. When the tab you pick has no room for another pane, nothing moves
+and the window says why. To make a pane a tab straight from the overview, right-click its row
+and choose "Bring Here as a Tab" ("Bring Here" makes it a split).
+
+### To another window
+
+| Action | What it does |
+|---|---|
+| Move Tab to Window… (`move_tab_to_window`, in the tab's right-click menu) | A list of your other windows; the tab goes to the one you pick. |
+| Move Pane to Window… (`move_pane_to_window`, in the pane's right-click menu) | The same list; the pane arrives there as a tab of its own. |
+
+With one other window the menu names it ("Move Tab to 'work'") and moves at once; with none the
+item is greyed. The window that takes it comes to the front with the tab selected, and the
+window it left says "Moved to 'NAME'." A window's only tab takes the whole window along, parked
+panes too, and the emptied window closes.
+
+**Dragging a tab.** Drag a tab along its row to reorder it, as before. Drag it off the row and
+it follows the pointer:
+
+- dropped on another window's tab row, it goes to the place the thin bar marks;
+- dropped on another window's panes, it becomes that window's last tab;
+- released outside every window, it becomes a window of its own (as "Move Tab to New Window");
+- Escape, or a drop back on its own window, leaves it where it was.
+
+What can and cannot move:
+
+- Two session windows of the same session daemon, and two ordinary windows, move tabs and
+  panes freely.
+- An ordinary window beside a session window: the ordinary one becomes a session first ("Making
+  this window a session first…"), then the move goes on. It cannot when the session is on
+  another computer or belongs to another account.
+- Windows of two session daemons (a window on another computer, say) do not exchange anything.
+- The session daemon asks before a move when the window you move into is shared with other
+  accounts and yours is not, when a second window shows the session you take from, and when a
+  window's only tab takes parked panes along.
+- A plugin's page stays in its window. A tmux session's panes move with tmux's own commands. A
+  read-only window moves nothing.
+- With `instance.mode = "multiple"` (each window its own process) the list also holds the
+  session windows of the other processes, and those windows are asked to come forward after a
+  move; a tab cannot be dragged between two processes, and ordinary windows of other processes
+  cannot take anything.
+- A session daemon of an older version does not know the pane moves: the items are greyed and
+  say so, until you run `crabitty sessiond --upgrade`.
+
+On Linux under Wayland, pressing Escape while the dragged tab is outside every window may end
+the drag as a release there, which opens a new window; drag the tab back, or press Escape while
+the pointer is over a window.
+
 ## Parking a pane
 
 Parking moves a pane out of the way without stopping it. Use it when a long command (a build, a
@@ -698,8 +764,8 @@ session:
   its own, with its programs still running, and opens a window on it. The new session is named
   as a new window's is (`session-2`, the first free number). A session's last tab cannot be
   moved out while panes of the session are parked: move the whole session instead. To move a
-  tab or a pane into another session window, use the overview's "Bring here" in that window
-  (see [Bringing a session, tab or pane here](#bringing-a-session-tab-or-pane-here)).
+  tab or a pane into another window that is open, see
+  [Moving panes and tabs](#moving-panes-and-tabs).
 
 **After an upgrade.** Windows that were open before you upgraded stay ordinary windows until you
 close them; `crabitty promote --all` makes every one of them a session now. New windows are

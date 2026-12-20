@@ -30,11 +30,10 @@ use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 use super::TerminalWindow;
 use super::model::wp;
 use super::moves::{
-    CHAIN_WAITING, MAKING_ME, MAKING_THEM, MoveKind, NO_OTHER_TAB, NO_OTHER_WINDOW,
-    NO_WINDOW_OPEN, NONE_TAKES,
-    ONLY_PANE, PICK_TAB, PICK_WINDOW_TAB, PLAIN_TO_REMOTE, READ_ONLY, SESSION_TO_PLAIN_REMOTE,
-    SHELL_CANNOT, SWAP_ALONE, TEST_PROMOTE, THEM_LATE, WINDOW_GONE, me_failed, move_question,
-    moved_to,
+    CHAIN_WAITING, MAKING_ME, MAKING_THEM, MoveKind, NO_OTHER_TAB, NO_OTHER_WINDOW, NO_WINDOW_OPEN,
+    NONE_TAKES, ONLY_PANE, PICK_TAB, PICK_WINDOW_TAB, PLAIN_TO_REMOTE, READ_ONLY,
+    SESSION_TO_PLAIN_REMOTE, SHELL_CANNOT, SWAP_ALONE, TEST_PROMOTE, THEM_LATE, WINDOW_GONE,
+    me_failed, move_question, moved_to,
 };
 use super::overview::TEST_CONNECTOR;
 use super::reach::HandoverReport;

@@ -789,11 +789,7 @@ impl TerminalWindow {
         asked: bool,
     ) {
         if choices.is_empty() {
-            let why = if asked {
-                NONE_TAKES
-            } else {
-                self.none_open()
-            };
+            let why = if asked { NONE_TAKES } else { self.none_open() };
             self.move_says(host, why.into());
         } else if choices.len() == 1 {
             let one = choices.remove(0);

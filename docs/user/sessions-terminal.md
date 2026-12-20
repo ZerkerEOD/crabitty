@@ -591,6 +591,7 @@ default. Press the prefix, then a key:
 | `z` | zoom the pane |
 | `x` / `&` | close the pane / the tab |
 | `,` / `$` | rename the tab / the session |
+| `!` | move the pane to a tab of its own |
 | `b` | park the pane (into the tray) |
 | `j` / `J` | show the tray / restore a parked pane beside the focused pane |
 | `M` / `S` | monitor the pane for activity / silence |
@@ -632,6 +633,15 @@ another one, the client leaves and says where it went and how to reach it.
 Closing a pane (`x`) or a tab (`&`) in which a program runs asks, after the daemon's sentence on
 what runs there, "Detach or close? (d/c, Esc cancels)". `d` makes it a session of its own that
 keeps running, `c` closes it and ends what runs in it.
+
+The prefix and then `!` makes the focused pane a tab of its own. From the palette (the prefix,
+then `:`), `swap_pane:left` (and `right`, `up`, `down`) changes its place with the neighbour on
+that side, `move_pane_to_tab` asks for the number of another tab of this session and puts the
+pane into it, and `move_tab_to_window` and `move_pane_to_window` ask "Move tab to session (its
+name):" or "Move pane to session (its name):" and move it into that session, where a pane
+arrives as a tab of its own: a terminal has no windows, so the session stands for one. The
+status line says "Moved to 'NAME'." A session daemon of an older version does not know these
+moves, and the client says so.
 
 Two actions have no key and run from the palette (the prefix, then `:`):
 

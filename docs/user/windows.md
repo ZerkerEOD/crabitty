@@ -132,6 +132,12 @@ machine with one virtual screen, windows came back at their places, the strip's 
 and the rules of the project bar and of plugin windows' places ran; none of it has been seen on
 a real desktop.
 
+Tabs and panes move between windows as on Linux
+([Moving panes and tabs](sessions-gui.md#moving-panes-and-tabs)). A tab dragged off its row is
+followed by a small label with its title, and the pointer shows the move shape; it goes into the
+window you drop it on, or opens as a new window where you let go outside every window. Escape
+ends the drag and leaves the tab where it was.
+
 ## What Windows does differently, and why
 
 - **No virtual desktops, no snapping.** Windows does not let an application put a window on a
