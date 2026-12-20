@@ -57,6 +57,10 @@ struct Detached {
     /// included (a move to another open window); `None`: the tab alone,
     /// as [`DetachedLayout`] has it.
     moved: Option<crate::session_layout::MovedSession>,
+    /// Where the window that takes it puts it among its tabs (0-based,
+    /// clamped to the end): a tab dropped on a place in that window's tab
+    /// row. `None`: after its last tab.
+    place: Option<usize>,
 }
 
 /// What the model knew of a detached tab.
@@ -123,7 +127,22 @@ impl DetachedTab {
             title,
             config,
             moved: Some(moved),
+            place: None,
         })))
+    }
+
+    /// The same tab, to be put at `place` among the tabs of the window
+    /// that takes it (`None`: after its last tab).
+    #[must_use]
+    pub(super) fn at(mut self, place: Option<usize>) -> Self {
+        self.0.place = place;
+        self
+    }
+
+    /// Where the window that takes it puts it among its tabs; `None`:
+    /// after its last tab.
+    pub(super) fn place(&self) -> Option<usize> {
+        self.0.place
     }
 
     /// What a window that takes it puts into its layout: the tabs and
@@ -767,6 +786,7 @@ impl TerminalWindow {
             title,
             config: self.file_config.clone(),
             moved: None,
+            place: None,
         }));
         self.mouse.selecting = None;
         self.link = super::LinkState::default();

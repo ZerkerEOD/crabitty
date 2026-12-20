@@ -523,7 +523,7 @@ impl Board {
 
     /// Asks window `id` to become a session on its next wake. `false`
     /// when it is gone.
-    fn ask(&self, id: WindowId) -> bool {
+    pub(super) fn ask(&self, id: WindowId) -> bool {
         let Some((asked, waker)) = self
             .seats
             .iter()
@@ -675,7 +675,7 @@ impl TerminalWindow {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    fn reach_report(
+    pub(super) fn reach_report(
         &mut self,
         name_before: Option<super::promote::KeptName>,
     ) -> Receiver<HandoverReport> {
@@ -684,7 +684,7 @@ impl TerminalWindow {
 
     /// No hand-over starts on this system, so nothing reports.
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    fn reach_report(
+    pub(super) fn reach_report(
         &mut self,
         _name_before: Option<super::promote::KeptName>,
     ) -> Receiver<HandoverReport> {
@@ -752,8 +752,11 @@ impl TerminalWindow {
         // What the overview waits for beyond its own life: a bring after a
         // hand-over, calls on threads.
         let brought = self.bring_wake(host);
+        // A move to another window: the windows of other processes, and a
+        // move that waits for a window to become a session.
+        let moved = self.moves_wake(host, Instant::now());
         self.reach_sync();
-        asked || claimed || focused || overview || brought
+        asked || claimed || focused || overview || brought || moved
     }
 
     /// A request to show a session in a window named this plain window

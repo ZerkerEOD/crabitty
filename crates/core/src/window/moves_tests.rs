@@ -1,41 +1,51 @@
 //! Moving panes and tabs (`moves`): inside the window through the layout
 //! intents, between two ordinary windows through the shell, between two
-//! session windows through the session daemon; the menus, their greyed
-//! items with the reasons, the lists, and what nothing may ever be sent.
+//! session windows through the session daemon, a tab dropped at a place in
+//! another window, windows of other processes from what the session daemon
+//! says, an ordinary window beside a session window (one of them becomes a
+//! session first); the menus, their greyed items with the reasons, the
+//! lists, and what nothing may ever be sent.
 //!
 //! The intents `PaneToTab`, `JoinPane` and `SwapPane` are applied by the
 //! shared layout (`session_layout`), which another part of the program
 //! fills; the tests that need them applied say so in their first comment
 //! (they pass on the tree where both parts are merged).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crabitty_config::{ActionRef, Config};
 use crabitty_pty::ExitStatus;
 use crabitty_render::{Renderer, SurfaceSize};
-use crabitty_session_proto::features::{MOVE_IN, PANE_MOVES};
-use crabitty_session_proto::ids::{PaneId as WirePane, SessionId, TabId as WireTab};
-use crabitty_session_proto::intent::{Dir, Intent};
+use crabitty_session_proto::features::{MOVE_IN, PANE_MOVES, SHOWN};
+use crabitty_session_proto::ids::{ClientId, PaneId as WirePane, SessionId, TabId as WireTab};
+use crabitty_session_proto::intent::{Dir, Intent, SizePolicy};
 use crabitty_session_proto::move_in::{MoveOutcome, MoveWhat};
-use crabitty_session_proto::msg::ErrorCode;
+use crabitty_session_proto::msg::{ClientKind, ErrorCode, Role as WireRole, SessionInfo};
+use crabitty_session_proto::overview::TreeSession;
+use crabitty_session_proto::sharing::RosterWho;
+use crabitty_session_proto::shown::{ShownSession, ShownView};
 use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 
 use super::TerminalWindow;
 use super::model::wp;
 use super::moves::{
-    MoveKind, NO_OTHER_TAB, NO_OTHER_WINDOW, ONLY_PANE, PICK_TAB, PICK_WINDOW_TAB,
-    PLAIN_TO_SESSION, READ_ONLY, SESSION_TO_PLAIN, SHELL_CANNOT, SWAP_ALONE, move_question,
+    CHAIN_WAITING, MAKING_ME, MAKING_THEM, MoveKind, NO_OTHER_TAB, NO_OTHER_WINDOW, NONE_TAKES,
+    ONLY_PANE, PICK_TAB, PICK_WINDOW_TAB, PLAIN_TO_REMOTE, READ_ONLY, SESSION_TO_PLAIN_REMOTE,
+    SHELL_CANNOT, SWAP_ALONE, TEST_PROMOTE, THEM_LATE, WINDOW_GONE, me_failed, move_question,
     moved_to,
 };
+use super::overview::TEST_CONNECTOR;
+use super::reach::HandoverReport;
 use super::services::DetachedTab;
 use super::session_tests::{
     FAKE_MOVE_CALLS, FAKE_WIRE, FakeLink, TestHost, attached, info, split_layout, window_with,
 };
 use crate::layout::{PaneId, WindowId};
 use crate::session::{
-    ConnectionState, LayoutView, Role, SessionInfoView, SessionUpdate, ViewMode, move_in_older,
-    pane_moves_older,
+    CallRefused, ConnectionState, LayoutView, OverviewAnswer, OverviewLink, OverviewTarget,
+    OverviewTree, Role, SessionConnector, SessionInfoView, SessionUpdate, ViewMode, move_in_older,
+    pane_moves_older, process_tag,
 };
 use crate::session_layout::SessionLayout;
 use crate::{
@@ -741,28 +751,6 @@ fn a_session_windows_only_tab_is_sent_as_a_tab() {
 }
 
 #[test]
-fn an_ordinary_window_and_a_session_window_say_what_to_do() {
-    // Broken, this shows a move between an ordinary window and a session
-    // window attempted (half done) or refused without saying what to do.
-    let (mut m, mut mhost, link, _a, _b) = attached();
-    link.with(|s| s.features = MOVE_IN | PANE_MOVES);
-    let mut p = plain();
-    beside(&mut m, &mut p);
-    m.on_wake(&mut mhost, Instant::now());
-    run(&mut m, &mut mhost, "move_tab_to_window");
-    assert_eq!(m.banner(), Some(SESSION_TO_PLAIN));
-    assert!(link.with(|s| s.moves_to.is_empty()));
-    let mut shell = Shell::default();
-    run(&mut p, &mut shell, "new_tab");
-    p.reach_sync();
-    m.reach_sync();
-    run(&mut p, &mut shell, "move_tab_to_window");
-    assert_eq!(p.banner(), Some(PLAIN_TO_SESSION));
-    assert!(shell.given.is_empty());
-    assert_eq!(p.tabs().len(), 2);
-}
-
-#[test]
 fn the_kinds_of_the_moving_actions() {
     // Broken, this shows a moving action not recognised (its key would go
     // to the program) or another action taken for one.
@@ -777,4 +765,625 @@ fn the_kinds_of_the_moving_actions() {
     }
     assert_eq!(MoveKind::of("move_tab_to_new_window"), None);
     assert_eq!(MoveKind::of("detach_pane"), None);
+}
+
+// --------------------------------------------- a tab dropped at a place
+
+#[test]
+fn a_tab_dropped_on_another_ordinary_window_stands_at_the_place() {
+    // Broken, this shows the dropped tab landing after the last tab
+    // whatever the place, unselected, its panes left behind or ended, or
+    // the first window keeping it.
+    let (mut a, mut shell) = two_plain();
+    let moving = a.active_tab();
+    let panes = a.tab_panes(moving);
+    let target = shell.target.as_ref().unwrap().0.id();
+    let theirs = shell.target.as_ref().unwrap().0.tabs();
+    a.drop_tab_on_window(&mut shell, target, Some(0));
+    let (b, _) = shell.target.as_ref().unwrap();
+    assert_eq!(shell.given, [target]);
+    assert_eq!(b.tabs(), [moving, theirs[0]], "{:?}", a.banner());
+    assert_eq!(b.active_tab(), moving);
+    for p in &panes {
+        assert!(b.pane_by_id(*p).is_some(), "{p:?} arrived");
+        assert!(a.pane_by_id(*p).is_none(), "{p:?} left");
+    }
+    assert!(!a.tabs().contains(&moving));
+    // No place: after the last tab, as the menu moves it.
+    let next = a.active_tab();
+    a.drop_tab_on_window(&mut shell, target, None);
+    let (b, _) = shell.target.as_ref().unwrap();
+    assert_eq!(b.tabs().last(), Some(&next));
+    assert!(shell.inner.closed, "the window's only tab took the window");
+}
+
+#[test]
+fn a_tab_dropped_on_a_window_that_cannot_take_it_stays() {
+    // Broken, this shows a drop onto a window that closed, or that the
+    // shell cannot give the tab to, losing the tab or saying nothing; or a
+    // drop on the window it came from treated as a move to another one.
+    let (mut a, mut shell) = two_plain();
+    let tabs = a.tabs();
+    let panes = a.pane_ids();
+    a.drop_tab_on_window(&mut shell, WindowId(u64::MAX), Some(0));
+    assert_eq!(a.banner(), Some(WINDOW_GONE));
+    assert_eq!(a.tabs(), tabs);
+    assert!(shell.given.is_empty());
+    shell.refuse = true;
+    let target = shell.target.as_ref().unwrap().0.id();
+    a.drop_tab_on_window(&mut shell, target, Some(0));
+    assert_eq!(a.banner(), Some(SHELL_CANNOT));
+    assert_eq!(a.tabs(), tabs);
+    assert_eq!(a.pane_ids(), panes);
+    let me = a.id();
+    shell.given.clear();
+    a.drop_tab_on_window(&mut shell, me, Some(0));
+    assert!(shell.given.is_empty());
+    assert_eq!(a.tabs(), tabs);
+}
+
+#[test]
+fn a_tab_dropped_on_another_session_window_is_sent_with_its_place() {
+    // Broken, this shows the drop sent as a plain tab move (it would land
+    // after the last tab), with this window's ids instead of the daemon's,
+    // into the wrong session, or a place sent to a daemon that does not
+    // know it (it would refuse the request).
+    let (mut w, mut host, link, m, _mhost, _b) = two_sessions();
+    let tab = WireTab(w.active_tab().0 + FAKE_WIRE);
+    w.drop_tab_on_window(&mut host, m.id(), Some(1));
+    assert_eq!(
+        link.with(|s| s.moves_to.clone()),
+        [(
+            SessionId(9),
+            MoveWhat::TabAt {
+                session: SessionId(3),
+                tab,
+                index: 1
+            },
+            true,
+            false
+        )],
+        "{:?}",
+        w.banner()
+    );
+    // No place: the tab as the menu sends it.
+    w.drop_tab_on_window(&mut host, m.id(), None);
+    assert_eq!(
+        link.with(|s| s.moves_to.last().map(|x| x.1)),
+        Some(MoveWhat::Tab {
+            session: SessionId(3),
+            tab
+        })
+    );
+    // A daemon that moves tabs but not to a place: after the last tab.
+    link.with(|s| s.features = MOVE_IN);
+    w.drop_tab_on_window(&mut host, m.id(), Some(0));
+    assert_eq!(
+        link.with(|s| s.moves_to.last().map(|x| x.1)),
+        Some(MoveWhat::Tab {
+            session: SessionId(3),
+            tab
+        })
+    );
+    assert_eq!(link.with(|s| s.moves_to.len()), 3);
+}
+
+// ------------------------------------- windows of other processes
+
+/// What the test session daemon says about its sessions, and the raises
+/// asked of it.
+#[derive(Default)]
+struct Told {
+    sessions: Vec<TreeSession>,
+    shown: Vec<ShownSession>,
+    asked: usize,
+    raises: Vec<(SessionId, ClientId)>,
+    links: usize,
+    /// It answers nothing.
+    silent: bool,
+}
+
+#[derive(Clone, Default)]
+struct Daemon(Arc<Mutex<Told>>);
+
+impl Daemon {
+    fn with<R>(&self, f: impl FnOnce(&mut Told) -> R) -> R {
+        f(&mut self.0.lock().unwrap())
+    }
+    fn install(&self) {
+        let c: Arc<dyn SessionConnector> = Arc::new(self.clone());
+        TEST_CONNECTOR.with(|t| *t.borrow_mut() = Some(c));
+    }
+}
+
+struct Asked {
+    d: Daemon,
+    answers: Vec<OverviewAnswer>,
+}
+
+impl OverviewLink for Asked {
+    fn ask_tree(&mut self, _: bool) {
+        let (sessions, shown, silent) = self.d.with(|t| {
+            t.asked += 1;
+            (t.sessions.clone(), t.shown.clone(), t.silent)
+        });
+        if silent {
+            return;
+        }
+        self.answers
+            .push(OverviewAnswer::Tree(Ok(OverviewTree::Tree {
+                sessions,
+                truncated: false,
+            })));
+        self.answers.push(OverviewAnswer::Shown(shown));
+    }
+    fn ask_peek(&mut self, _: SessionId, _: WirePane) {}
+    fn take_answers(&mut self) -> Vec<OverviewAnswer> {
+        std::mem::take(&mut self.answers)
+    }
+    fn raise_view(
+        &mut self,
+        session: SessionId,
+        client: ClientId,
+        _: Option<String>,
+        _: Option<(WireTab, WirePane)>,
+    ) -> Result<u32, CallRefused> {
+        self.d.with(|t| t.raises.push((session, client)));
+        Ok(1)
+    }
+}
+
+impl SessionConnector for Daemon {
+    fn list(&self, _: Option<&str>) -> Result<Vec<SessionInfo>, String> {
+        Err("not in these tests".into())
+    }
+    fn overview(
+        &self,
+        target: OverviewTarget,
+        _: Arc<dyn Waker>,
+    ) -> Result<Box<dyn OverviewLink>, String> {
+        assert_eq!(target, OverviewTarget::Local, "the window's own daemon");
+        self.with(|t| t.links += 1);
+        Ok(Box::new(Asked {
+            d: self.clone(),
+            answers: Vec::new(),
+        }))
+    }
+}
+
+fn session_info(id: u64, name: &str, tabs: u32) -> SessionInfo {
+    SessionInfo {
+        id: SessionId(id),
+        name: name.into(),
+        tabs,
+        panes: tabs,
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::default(),
+        clients: 1,
+        created_ms: 0,
+        last_attached_ms: None,
+        dormant: false,
+        tmux: false,
+        last_active_ms: None,
+        running: false,
+    }
+}
+
+fn tree_session(id: u64, name: &str, tabs: u32) -> TreeSession {
+    TreeSession {
+        info: session_info(id, name, tabs),
+        tabs: Vec::new(),
+        parked: Vec::new(),
+    }
+}
+
+/// A view of a session: `client`, its kind and the process it is in.
+fn view(client: u64, kind: ClientKind, process: [u8; 16], raise: bool) -> ShownView {
+    ShownView {
+        client: ClientId(client),
+        kind,
+        who: RosterWho::Owner,
+        role: WireRole::ReadWrite,
+        connected: true,
+        process: Some(process),
+        window: Some(client),
+        raise,
+    }
+}
+
+/// Another process's tag.
+fn other_process() -> [u8; 16] {
+    let mut t = process_tag();
+    t[0] ^= 0xff;
+    t
+}
+
+/// The split session window "work" (session 3) of [`attached`], alone in
+/// its process, whose session daemon says who shows its sessions.
+fn alone_with_shown() -> (TerminalWindow, TestHost, FakeLink) {
+    let (mut w, mut host, link, _a, _b) = attached();
+    link.with(|s| {
+        s.features = MOVE_IN | PANE_MOVES | SHOWN;
+        s.daemon_session = Some(SessionId(3));
+    });
+    w.on_wake(&mut host, Instant::now());
+    w.reach_sync();
+    (w, host, link)
+}
+
+#[test]
+fn a_session_shown_by_another_process_is_listed_and_the_move_raises_its_window() {
+    // Broken, this shows a window of another process (each window its own
+    // process) missing from the list, so the person is told no window is
+    // open; this window's own session, a session shown only in the
+    // terminal client or only in this process listed; the move sent
+    // elsewhere than into that session; or that window not asked to come
+    // forward once the tab arrived.
+    let d = Daemon::default();
+    let other = other_process();
+    d.with(|t| {
+        t.sessions = vec![
+            tree_session(3, "work", 1),
+            tree_session(9, "build", 2),
+            tree_session(11, "logs", 1),
+            tree_session(12, "mine", 1),
+        ];
+        t.shown = vec![
+            ShownSession {
+                session: SessionId(3),
+                views: vec![view(1, ClientKind::Gui, process_tag(), true)],
+            },
+            ShownSession {
+                session: SessionId(9),
+                views: vec![
+                    view(41, ClientKind::Gui, other, false),
+                    view(42, ClientKind::Gui, other, true),
+                ],
+            },
+            ShownSession {
+                session: SessionId(11),
+                views: vec![view(43, ClientKind::Tui, other, false)],
+            },
+            ShownSession {
+                session: SessionId(12),
+                views: vec![view(44, ClientKind::Gui, process_tag(), true)],
+            },
+        ];
+    });
+    d.install();
+    let (mut w, mut host, link) = alone_with_shown();
+    // The menu is not greyed: the session daemon is asked when it runs.
+    let tab = rows(&w.tab_menu());
+    assert!(
+        tab.contains(&("Move Tab to Window\u{2026}".to_owned(), true)),
+        "{tab:?}"
+    );
+    run(&mut w, &mut host, "move_tab_to_window");
+    assert_eq!(d.with(|t| t.asked), 1, "asked once when it runs");
+    assert!(
+        link.with(|s| s.moves_to.is_empty()),
+        "nothing before the answer"
+    );
+    w.on_wake(&mut host, Instant::now());
+    // One window can take it: it goes there at once.
+    let tab = WireTab(w.active_tab().0 + FAKE_WIRE);
+    assert_eq!(
+        link.with(|s| s.moves_to.clone()),
+        [(
+            SessionId(9),
+            MoveWhat::Tab {
+                session: SessionId(3),
+                tab
+            },
+            true,
+            false
+        )],
+        "{:?}",
+        w.banner()
+    );
+    assert!(d.with(|t| t.raises.is_empty()), "not before it is done");
+    link.push(SessionUpdate::MovedIn {
+        call: FAKE_MOVE_CALLS + 1,
+        outcome: MoveOutcome::Done {
+            session: SessionId(9),
+            name: "build".into(),
+            tabs: vec![tab],
+            panes: Vec::new(),
+            source_ended: false,
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.toast(), Some(moved_to("build").as_str()));
+    // The view that said it can come forward.
+    assert_eq!(d.with(|t| t.raises.clone()), [(SessionId(9), ClientId(42))]);
+}
+
+#[test]
+fn with_two_sessions_shown_elsewhere_the_list_names_both() {
+    // Broken, this shows sessions of other processes left out of the list
+    // when there are several, or one listed twice for its two views.
+    let d = Daemon::default();
+    let other = other_process();
+    d.with(|t| {
+        t.sessions = vec![tree_session(9, "build", 2), tree_session(10, "docs", 1)];
+        t.shown = vec![
+            ShownSession {
+                session: SessionId(9),
+                views: vec![
+                    view(41, ClientKind::Gui, other, true),
+                    view(45, ClientKind::Gui, other, true),
+                ],
+            },
+            ShownSession {
+                session: SessionId(10),
+                views: vec![view(42, ClientKind::Gui, other, true)],
+            },
+        ];
+    });
+    d.install();
+    let (mut w, mut host, link) = alone_with_shown();
+    run(&mut w, &mut host, "move_tab_to_window");
+    w.on_wake(&mut host, Instant::now());
+    let p = w.palette().expect("the list");
+    assert_eq!(p.header.as_deref(), Some(PICK_WINDOW_TAB));
+    let listed: Vec<String> = p.rows().iter().map(|e| e.title.to_string()).collect();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed[0].starts_with("build") && listed[0].contains("2 tabs"));
+    assert!(listed[1].starts_with("docs"));
+    w.close_palette(&mut host, false);
+    w.move_picked(&mut host, "1");
+    assert_eq!(
+        link.with(|s| s.moves_to.first().map(|x| x.0)),
+        Some(SessionId(10))
+    );
+}
+
+#[test]
+fn the_sentence_with_no_window_to_take_it_never_says_none_is_open() {
+    // Broken, this shows the window saying that no other window is open
+    // while windows of other processes are (each window its own process),
+    // or a session window not saying that it asked.
+    assert!(!NO_OTHER_WINDOW.contains("is open"), "{NO_OTHER_WINDOW}");
+    let mut p = plain();
+    let mut host = TestHost::default();
+    run(&mut p, &mut host, "move_tab_to_window");
+    assert_eq!(p.banner(), Some(NO_OTHER_WINDOW));
+    // A session window whose daemon says only the terminal client shows
+    // another session: no window of another process can take it.
+    let d = Daemon::default();
+    d.with(|t| {
+        t.sessions = vec![tree_session(9, "build", 1)];
+        t.shown = vec![ShownSession {
+            session: SessionId(9),
+            views: vec![view(43, ClientKind::Tui, other_process(), false)],
+        }];
+    });
+    d.install();
+    let (mut w, mut host, link) = alone_with_shown();
+    run(&mut w, &mut host, "move_tab_to_window");
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), Some(NONE_TAKES));
+    assert!(link.with(|s| s.moves_to.is_empty()));
+    // No answer in time: this process's windows alone, and the sentence
+    // that claims nothing about other processes.
+    d.with(|t| t.silent = true);
+    run(&mut w, &mut host, "move_tab_to_window");
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), Some(NONE_TAKES), "still waiting");
+    w.moves_expire_for_test();
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), Some(NO_OTHER_WINDOW));
+    assert_eq!(d.with(|t| t.links), 2, "one question per move");
+    assert!(link.with(|s| s.moves_to.is_empty()));
+}
+
+// --------------------------- an ordinary window beside a session window
+
+/// An ordinary window of two tabs beside the session window "main"
+/// (session 9) of this computer's session daemon, in one process.
+fn plain_beside_session() -> (TerminalWindow, Shell, TerminalWindow, TestHost, FakeLink) {
+    let mlink = FakeLink::default();
+    mlink.with(|s| {
+        s.features = MOVE_IN | PANE_MOVES;
+        s.daemon_session = Some(SessionId(9));
+        s.info = Some(SessionInfoView {
+            name: "main".into(),
+            ..info(
+                Role::ReadWrite,
+                ViewMode::Follow,
+                ConnectionState::Connected { screen_mode: false },
+            )
+        });
+    });
+    let mut config = Config::default();
+    config.window.padding = 0;
+    let (mut m, mut mhost) = window_with(config, &mlink);
+    let (l, _, _) = split_layout();
+    mlink.push(named_layout(l, 1, "main"));
+    m.on_wake(&mut mhost, Instant::now());
+    let mut p = plain();
+    let mut shell = Shell::default();
+    run(&mut p, &mut shell, "new_tab");
+    p.share_process_state(m.process.clone());
+    p.reach_sync();
+    m.reach_sync();
+    (p, shell, m, mhost, mlink)
+}
+
+#[test]
+fn an_ordinary_window_becomes_a_session_first_then_its_tab_moves() {
+    // Broken, this shows the move refused with a sentence that tells the
+    // person to do it by hand, no hand-over asked, the move sent before
+    // the window is a session (with ids that the hand-over changes), or
+    // not sent once it is one.
+    let (mut p, mut shell, _m, _mhost, mlink) = plain_beside_session();
+    let (tx, rx) = std::sync::mpsc::channel();
+    TEST_PROMOTE.with(|t| *t.borrow_mut() = Some(Ok(rx)));
+    let tab = rows(&p.tab_menu());
+    assert!(
+        tab.contains(&("Move Tab to 'main'".to_owned(), true)),
+        "{tab:?}"
+    );
+    run(&mut p, &mut shell, "move_tab_to_window");
+    assert!(
+        TEST_PROMOTE.with(|t| t.borrow().is_none()),
+        "the hand-over was asked"
+    );
+    assert_eq!(p.banner(), Some(MAKING_ME));
+    assert!(shell.given.is_empty());
+    // Another move meanwhile waits its turn.
+    run(&mut p, &mut shell, "move_pane_to_window");
+    assert_eq!(p.banner(), Some(CHAIN_WAITING));
+    // The window is a session now: its link, its layout under new ids.
+    let plink = FakeLink::default();
+    plink.with(|s| {
+        s.features = MOVE_IN | PANE_MOVES;
+        s.daemon_session = Some(SessionId(3));
+    });
+    tx.send(HandoverReport::Session("work".into())).unwrap();
+    let mut phost = TestHost::default();
+    p.attach_session(&mut phost, Box::new(plink.clone()));
+    let (l, _, _) = split_layout();
+    plink.push(super::session_tests::layout_update(l, 1));
+    p.on_wake(&mut phost, Instant::now());
+    p.on_wake(&mut phost, Instant::now());
+    let tab = WireTab(p.active_tab().0 + FAKE_WIRE);
+    assert_eq!(
+        plink.with(|s| s.moves_to.clone()),
+        [(
+            SessionId(9),
+            MoveWhat::Tab {
+                session: SessionId(3),
+                tab
+            },
+            true,
+            false
+        )],
+        "{:?}",
+        p.banner()
+    );
+    assert!(mlink.with(|s| s.moves_to.is_empty()));
+}
+
+#[test]
+fn an_ordinary_window_that_does_not_become_a_session_moves_nothing() {
+    // Broken, this shows a move made (or half made) although the window
+    // could not become a session, or nothing said.
+    let (mut p, mut shell, _m, _mhost, mlink) = plain_beside_session();
+    let tabs = p.tabs();
+    let panes = p.pane_ids();
+    TEST_PROMOTE.with(|t| *t.borrow_mut() = Some(Err("sessions are not set up".into())));
+    run(&mut p, &mut shell, "move_tab_to_window");
+    assert_eq!(
+        p.banner(),
+        Some(me_failed("sessions are not set up").as_str())
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    TEST_PROMOTE.with(|t| *t.borrow_mut() = Some(Ok(rx)));
+    run(&mut p, &mut shell, "move_tab_to_window");
+    tx.send(HandoverReport::Failed("the session daemon said no".into()))
+        .unwrap();
+    p.on_wake(&mut shell, Instant::now());
+    assert_eq!(
+        p.banner(),
+        Some(me_failed("the session daemon said no").as_str())
+    );
+    assert_eq!(p.tabs(), tabs);
+    assert_eq!(p.pane_ids(), panes);
+    assert!(shell.given.is_empty());
+    assert!(mlink.with(|s| s.moves_to.is_empty()));
+    assert!(!p.is_session());
+}
+
+#[test]
+fn an_ordinary_target_is_asked_to_become_a_session_then_the_tab_moves() {
+    // Broken, this shows the move refused with a sentence that tells the
+    // person to do it by hand, the other window not asked, the move sent
+    // before it is a session (the daemon has no session to put it in), or
+    // not sent once it is one.
+    let (mut p, mut shell, mut m, mut mhost, mlink) = plain_beside_session();
+    run(&mut m, &mut mhost, "move_tab_to_window");
+    assert_eq!(m.banner(), Some(MAKING_THEM));
+    assert!(mlink.with(|s| s.moves_to.is_empty()));
+    // The other window becomes the session "other" (session 4).
+    let plink = FakeLink::default();
+    plink.with(|s| {
+        s.features = MOVE_IN | PANE_MOVES;
+        s.daemon_session = Some(SessionId(4));
+        s.info = Some(SessionInfoView {
+            name: "other".into(),
+            ..info(
+                Role::ReadWrite,
+                ViewMode::Follow,
+                ConnectionState::Connected { screen_mode: false },
+            )
+        });
+    });
+    p.attach_session(&mut shell, Box::new(plink.clone()));
+    let (l, _, _) = split_layout();
+    plink.push(named_layout(l, 1, "other"));
+    p.on_wake(&mut shell, Instant::now());
+    p.reach_sync();
+    m.on_wake(&mut mhost, Instant::now());
+    let tab = WireTab(m.active_tab().0 + FAKE_WIRE);
+    assert_eq!(
+        mlink.with(|s| s.moves_to.clone()),
+        [(
+            SessionId(4),
+            MoveWhat::Tab {
+                session: SessionId(9),
+                tab
+            },
+            true,
+            false
+        )],
+        "{:?}",
+        m.banner()
+    );
+}
+
+#[test]
+fn an_ordinary_target_that_does_not_become_a_session_in_time_takes_nothing() {
+    // Broken, this shows a move that waits for ever, is sent to a window
+    // that is still ordinary, or ends without a word.
+    let (_p, _shell, mut m, mut mhost, mlink) = plain_beside_session();
+    run(&mut m, &mut mhost, "move_tab_to_window");
+    assert_eq!(m.banner(), Some(MAKING_THEM));
+    m.moves_expire_for_test();
+    m.on_wake(&mut mhost, Instant::now());
+    assert_eq!(m.banner(), Some(THEM_LATE));
+    assert!(mlink.with(|s| s.moves_to.is_empty()));
+    // Nothing waits any more: the next move is not refused for it.
+    run(&mut m, &mut mhost, "move_tab_to_window");
+    assert_ne!(m.banner(), Some(CHAIN_WAITING));
+}
+
+#[test]
+fn a_session_of_another_computer_and_an_ordinary_window_say_why_not() {
+    // Broken, this shows an ordinary window made a session of this
+    // computer for a session of another computer (the move would then be
+    // refused between two daemons), in either direction.
+    let (mut p, mut shell, mut m, mut mhost, mlink) = plain_beside_session();
+    mlink.with(|s| {
+        s.info = Some(SessionInfoView {
+            name: "main".into(),
+            alias: Some("box".into()),
+            ..info(
+                Role::ReadWrite,
+                ViewMode::Follow,
+                ConnectionState::Connected { screen_mode: false },
+            )
+        });
+    });
+    m.on_wake(&mut mhost, Instant::now());
+    m.reach_sync();
+    run(&mut m, &mut mhost, "move_tab_to_window");
+    assert_eq!(m.banner(), Some(SESSION_TO_PLAIN_REMOTE));
+    TEST_PROMOTE.with(|t| *t.borrow_mut() = Some(Err("unused".into())));
+    run(&mut p, &mut shell, "move_tab_to_window");
+    assert_eq!(p.banner(), Some(PLAIN_TO_REMOTE));
+    assert!(TEST_PROMOTE.with(|t| t.borrow().is_some()), "no hand-over");
+    assert!(mlink.with(|s| s.moves_to.is_empty()));
+    assert_eq!(p.tabs().len(), 2);
 }
