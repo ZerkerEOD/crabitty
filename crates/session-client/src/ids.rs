@@ -80,7 +80,18 @@ impl IdMap {
             | Intent::UndoPark { pane }
             | Intent::Job { pane, .. }
             | Intent::RespawnPane { pane }
-            | Intent::SetMonitor { pane, .. } => p(pane)?,
+            | Intent::SetMonitor { pane, .. }
+            | Intent::PaneToTab { pane }
+            | Intent::SwapPane { pane, .. } => p(pane)?,
+            Intent::JoinPane {
+                pane, tab, beside, ..
+            } => {
+                p(pane)?;
+                t(tab)?;
+                if let Some(b) = beside {
+                    p(b)?;
+                }
+            }
             Intent::RestoreParked { selector, .. } => {
                 if let TaskSelector::Pane(pane) = selector {
                     p(pane)?;

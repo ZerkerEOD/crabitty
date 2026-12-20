@@ -80,6 +80,8 @@ pub fn guest_intent_allowed(i: &Intent) -> bool {
         | Intent::RespawnPane { .. }
         | Intent::SetMonitor { .. } => true,
         Intent::RenameSession { .. } | Intent::SetSizePolicy { .. } => false,
+        // r9c: L places these (with a test for whichever side it takes)
+        Intent::PaneToTab { .. } | Intent::JoinPane { .. } | Intent::SwapPane { .. } => false,
     }
 }
 

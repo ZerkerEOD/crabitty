@@ -58,6 +58,14 @@ pub enum MoveWhat {
         /// The split's axis; `None`: along the longer side of `beside`.
         axis: Option<Axis>,
     },
+    /// One pane, shown or parked, which becomes a tab of its own in the
+    /// target (a daemon with feature `PANE_MOVES`).
+    PaneAsTab {
+        /// The session the pane belongs to now.
+        session: SessionId,
+        /// The pane.
+        pane: PaneId,
+    },
 }
 
 /// What a move or a break came to (`MovedIn.outcome`).

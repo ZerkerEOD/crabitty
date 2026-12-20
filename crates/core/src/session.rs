@@ -949,6 +949,34 @@ pub trait SessionLink: Send {
         Err(CallRefused::Unsupported)
     }
 
+    /// As [`SessionLink::move_in`], but into another session of the same
+    /// daemon, named by the daemon's id (`MoveIn` into that session): how
+    /// a window gives a tab or a pane of its own session to another
+    /// window. In `what`, the session, tab and pane are the daemon's ids;
+    /// a pane's `beside` is the daemon's id of a pane of the target, or
+    /// `None`. The answer arrives as [`SessionUpdate::MovedIn`] with the
+    /// returned number.
+    // r9c: W fills this (the connector and the client's link)
+    fn move_to(
+        &self,
+        into: crabitty_session_proto::ids::SessionId,
+        what: MoveWhat,
+        select: bool,
+        confirmed: bool,
+    ) -> Result<u32, CallRefused> {
+        let _ = (into, what, select, confirmed);
+        Err(CallRefused::Unsupported)
+    }
+
+    /// Whether the daemon applies pane moves (feature `PANE_MOVES`: a pane
+    /// to a tab, into another tab, swapped with a neighbour, or into
+    /// another session as a tab). `false`: the window greys those actions
+    /// and says why.
+    // r9c: W fills this (the connector and the client's link)
+    fn pane_moves(&self) -> bool {
+        false
+    }
+
     /// Asks the daemon to make `pane` (this process's id) a session of its
     /// own with one tab (`BreakPane`): it keeps running with its id. The
     /// new session is named `name` when it is a valid session name (`None`

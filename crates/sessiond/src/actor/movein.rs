@@ -211,6 +211,13 @@ impl Actor {
                     axis,
                 },
             ),
+            // r9c: L fills this
+            MoveWhat::PaneAsTab { .. } => {
+                return Err(refused(
+                    ErrorCode::Unsupported,
+                    "moving a pane in as a tab is not available in this build",
+                ));
+            }
         };
         self.move_live(target)?;
         self.move_live(source)?;

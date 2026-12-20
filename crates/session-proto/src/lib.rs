@@ -354,6 +354,14 @@ pub mod features {
     /// without it, opens such a pane with plain ssh. Never offered to a
     /// peer from another account.
     pub const REMOTE_MARKS: u64 = 1 << 33;
+    /// Pane moves (`pane_moves`): the intents `PaneToTab`, `JoinPane` and
+    /// `SwapPane` (a pane becomes a tab, joins another tab, or changes
+    /// places with a neighbour, all inside one session), and
+    /// `MoveWhat::PaneAsTab` (a pane that arrives in another session as a
+    /// tab of its own). A client sends none of them to a daemon without
+    /// the bit.
+    // r9c: L adds it to `OFFERED` once the daemon applies them.
+    pub const PANE_MOVES: u64 = 1 << 23;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the

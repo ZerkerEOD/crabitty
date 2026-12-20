@@ -291,6 +291,34 @@ pub enum Intent {
         /// Raise `silence` after this many quiet seconds.
         silence_s: u32,
     },
+    /// `pane_to_tab` (feature `PANE_MOVES`): the pane leaves its split and
+    /// becomes a tab of its own, where new tabs go. Refused when it is the
+    /// only pane of its tab. The program keeps running; the id stays.
+    PaneToTab {
+        /// Pane.
+        pane: PaneId,
+    },
+    /// `move_pane_to_tab` (feature `PANE_MOVES`): the pane leaves its tab
+    /// and becomes a split in another tab of the same session.
+    JoinPane {
+        /// Pane.
+        pane: PaneId,
+        /// The tab it joins.
+        tab: TabId,
+        /// The pane of `tab` it is put beside; `None`: that tab's focused
+        /// pane.
+        beside: Option<PaneId>,
+        /// The split's axis; `None`: along the longer side of `beside`.
+        axis: Option<Axis>,
+    },
+    /// `swap_pane:<dir>` (feature `PANE_MOVES`): the pane changes places
+    /// with its neighbour in that direction; sizes stay.
+    SwapPane {
+        /// Pane.
+        pane: PaneId,
+        /// Direction of the neighbour.
+        dir: Dir,
+    },
 }
 
 /// The daemon's answer to an intent (spec 5.6).

@@ -1407,6 +1407,10 @@ impl SessionLayout {
                 r.monitor_silence_s = *silence_s;
                 Ok(())
             }
+            // r9c: L fills this
+            Intent::PaneToTab { .. } | Intent::JoinPane { .. } | Intent::SwapPane { .. } => {
+                Err(refused("moving panes is not available in this build"))
+            }
         }
     }
 
