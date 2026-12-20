@@ -36,11 +36,16 @@ struct Log {
     closed: Mutex<Vec<(SessionId, PaneId)>>,
     ended: Mutex<Vec<SessionId>>,
     saved: Mutex<Vec<SessionId>>,
+    /// The last document and launch facts saved per session.
+    docs: Mutex<Vec<(SessionId, LayoutDoc, Vec<LaunchFacts>)>>,
 }
 
 impl Persist for Log {
-    fn layout_changed(&self, s: SessionId, _doc: &LayoutDoc, _launch: &[LaunchFacts]) {
+    fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]) {
         self.saved.lock().unwrap().push(s);
+        let mut d = self.docs.lock().unwrap();
+        d.retain(|(x, ..)| *x != s);
+        d.push((s, doc.clone(), launch.to_vec()));
     }
     fn access(&self, r: AccessRecord) {
         self.access.lock().unwrap().push(r);
@@ -964,5 +969,345 @@ fn the_tree_shows_the_moved_panes_under_their_new_session() {
     };
     assert!(panes_of(dst).contains(&p));
     assert!(!panes_of(src).contains(&p));
+    let _ = td.stop();
+}
+
+// ------------------------------------------------------- a pane as a tab
+
+/// Broken, this shows a pane brought in as a tab that landed in a split,
+/// ended or restarted its program, changed its id, was not named in the
+/// answer with its new tab, stayed in its source, or left an emptied
+/// source behind.
+#[test]
+fn a_pane_arrives_as_a_tab_of_its_own_with_its_program_running() {
+    let (td, log) = daemon();
+    let (src, p1) = detached(&td, "src");
+    let c = td.connect();
+    attach(&c, src);
+    assert!(matches!(
+        intent(
+            &c,
+            1,
+            Intent::Split {
+                pane: p1,
+                axis: Axis::Horizontal,
+                launch: Launch::default()
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let p2 = *td.scripts().started().last().unwrap();
+    c.send(ControlMsg::Detach);
+    let _ = c.closed_within(Duration::from_secs(5));
+    let instance = td.handle().panes().get(p2).unwrap().instance();
+    let (dst, dp) = detached(&td, "dst");
+    let w = td.connect();
+    attach(&w, dst);
+    let _ = w.drain(Duration::from_millis(150));
+    let o = move_in(
+        &w,
+        1,
+        MoveInto::Attached,
+        MoveWhat::PaneAsTab {
+            session: src,
+            pane: p2,
+        },
+        false,
+    );
+    let MoveOutcome::Done {
+        session,
+        tabs,
+        panes,
+        source_ended,
+        ..
+    } = o
+    else {
+        panic!("{o:?}")
+    };
+    assert_eq!(session, dst);
+    assert_eq!(panes, vec![p2], "the pane keeps its id");
+    assert_eq!(tabs.len(), 1, "the answer names the new tab");
+    assert!(!source_ended);
+    // The window sees a second tab holding only the pane, selected.
+    let mut seen = false;
+    for e in w.drain(Duration::from_millis(300)) {
+        if let TestEvent::Msg(Message::Control(ControlMsg::LayoutUpdate { doc })) = e
+            && doc.tabs.len() == 2
+        {
+            let t = doc.tabs.iter().find(|t| t.id == tabs[0]).expect("the tab");
+            assert_eq!(t.root.panes(), vec![p2]);
+            assert_eq!(doc.active_tab, tabs[0]);
+            assert_eq!(doc.tabs[0].root.panes(), vec![dp], "no split here");
+            seen = true;
+        }
+    }
+    assert!(seen);
+    assert!(!td.scripts().terminated(p2));
+    assert_eq!(td.handle().panes().get(p2).unwrap().instance(), instance);
+    let l = listed(&td);
+    assert!(l.contains(&(src, 1)) && l.contains(&(dst, 2)), "{l:?}");
+    let moved: Vec<String> = log
+        .access
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.action == AccessAction::Moved)
+        .filter_map(|r| r.detail.clone())
+        .collect();
+    assert_eq!(moved, vec![format!("pane %{} from src as a tab", p2.0)]);
+    // The source's last pane: the source goes, the program runs on.
+    let o = move_in(
+        &w,
+        2,
+        MoveInto::Attached,
+        MoveWhat::PaneAsTab {
+            session: src,
+            pane: p1,
+        },
+        true,
+    );
+    assert!(
+        matches!(o, MoveOutcome::Done { source_ended: true, ref tabs, .. } if tabs.len() == 1),
+        "{o:?}"
+    );
+    assert_eq!(listed(&td), vec![(dst, 3)]);
+    assert!(!td.scripts().terminated(p1));
+    let _ = td.stop();
+}
+
+/// Broken, this shows a pane brought in as a tab past the rules of every
+/// other move: into its own session, by a read-only attachment, a pane
+/// that is not there, or past the target's tab limit; or a refusal that
+/// moved something.
+#[test]
+fn a_pane_as_a_tab_follows_the_rules_of_every_move() {
+    let (td, _log) = daemon();
+    let (src, p1) = detached(&td, "src");
+    let (dst, _) = detached(&td, "dst");
+    let m = td.connect();
+    let what = |session, pane| MoveWhat::PaneAsTab { session, pane };
+    let before = listed(&td);
+    let o = move_in(&m, 1, MoveInto::Session(src), what(src, p1), true);
+    assert_eq!(refusal(&o), (ErrorCode::Invalid, SAME.into()));
+    let o = move_in(
+        &m,
+        2,
+        MoveInto::Session(dst),
+        what(src, PaneId(u64::MAX - 7)),
+        true,
+    );
+    assert_eq!(refusal(&o), (ErrorCode::NotFound, NO_PANE.into()));
+    let ro = td.connect();
+    attach_as(&ro, dst, Role::ReadOnly);
+    let o = move_in(&ro, 3, MoveInto::Attached, what(src, p1), true);
+    assert_eq!(refusal(&o), (ErrorCode::Forbidden, READ_ONLY.into()));
+    // The source open in a window: asked first.
+    let open = td.connect();
+    attach(&open, src);
+    let o = move_in(&m, 4, MoveInto::Session(dst), what(src, p1), false);
+    let MoveOutcome::NeedsConfirm(q) = &o else {
+        panic!("{o:?}")
+    };
+    assert!(q.contains("open in a window or client"), "{q}");
+    assert_eq!(listed(&td), before, "nothing moved");
+    let _ = td.stop();
+}
+
+/// Broken, this shows a pane brought as a tab from a session nobody else
+/// sees into one shared with another account without the question that
+/// says it becomes visible to them.
+#[test]
+fn a_pane_as_a_tab_into_a_shared_session_is_asked_for() {
+    let (td, _log) = daemon();
+    let (src, p1) = detached(&td, "src");
+    let (dst, _) = detached(&td, "dst");
+    let m = td.connect();
+    // Another account is given "dst" (and only it).
+    let _guest = td.connect_guest(ClientKind::Gui, Role::ReadOnly, &["dst"]);
+    // The list is applied before the move is looked at.
+    m.send(ControlMsg::Ping { nonce: 77 });
+    m.expect(
+        "Pong",
+        |x| matches!(x, ControlMsg::Pong { nonce } if *nonce == 77),
+    );
+    let what = MoveWhat::PaneAsTab {
+        session: src,
+        pane: p1,
+    };
+    let o = move_in(&m, 1, MoveInto::Session(dst), what, false);
+    let MoveOutcome::NeedsConfirm(q) = &o else {
+        panic!("{o:?}")
+    };
+    assert!(q.contains("'dst' is shared with other accounts"), "{q}");
+    assert!(listed(&td).contains(&(src, 1)), "nothing moved");
+    let o = move_in(&m, 2, MoveInto::Session(dst), what, true);
+    assert!(matches!(o, MoveOutcome::Done { .. }), "{o:?}");
+    assert!(!td.scripts().terminated(p1));
+    let _ = td.stop();
+}
+
+// ------------------------------------------------ pane moves in a session
+
+/// The next document `c` is sent that `f` accepts.
+fn doc_where(c: &TestConn, f: impl Fn(&LayoutDoc) -> bool) -> LayoutDoc {
+    match c.expect(
+        "a document",
+        |m| matches!(m, ControlMsg::LayoutUpdate { doc } if f(doc)),
+    ) {
+        ControlMsg::LayoutUpdate { doc } => doc,
+        _ => unreachable!(),
+    }
+}
+
+/// What was saved last for `sid`, written to a file's bytes and read back
+/// as a daemon reads it at start, as a layout.
+fn saved_and_loaded(log: &Log, sid: SessionId) -> crabitty_core::session_layout::SessionLayout {
+    let (_, doc, launch) = log
+        .docs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(s, ..)| *s == sid)
+        .cloned()
+        .expect("a saved document");
+    let saved = crate::persist::SavedSession::new(1, 1, doc, &launch);
+    crate::persist::SavedSession::decode(&saved.encode(), Some(sid))
+        .and_then(|s| s.validate())
+        .expect("the saved layout loads")
+}
+
+fn live(doc: &LayoutDoc) -> crabitty_core::session_layout::SessionLayout {
+    crabitty_core::session_layout::SessionLayout::from_doc(
+        doc,
+        &mut crabitty_core::session_layout::IdentityIds,
+    )
+    .unwrap()
+}
+
+/// Broken, this shows a pane move inside a session that ended or
+/// restarted a program, changed an id, reached one client and not the
+/// other, was refused for a guest given the session, was let through for
+/// a read-only client, or was saved as another layout than the one
+/// clients see (so a restart would bring back the old arrangement).
+#[test]
+fn pane_moves_inside_a_session_reach_every_client_and_are_saved() {
+    let (td, log) = daemon();
+    let (sid, p1) = detached(&td, "s");
+    let a = td.connect();
+    attach(&a, sid);
+    let b = td.connect();
+    attach(&b, sid);
+    assert!(matches!(
+        intent(
+            &a,
+            1,
+            Intent::Split {
+                pane: p1,
+                axis: Axis::Horizontal,
+                launch: Launch::default()
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let p2 = *td.scripts().started().last().unwrap();
+    let instance = td.handle().panes().get(p2).unwrap().instance();
+    // A pane to a tab of its own.
+    assert!(matches!(
+        intent(&a, 2, Intent::PaneToTab { pane: p2 }),
+        IntentOutcome::Applied { .. }
+    ));
+    let two_tabs = |d: &LayoutDoc| d.tabs.len() == 2;
+    let da = doc_where(&a, two_tabs);
+    let db = doc_where(&b, two_tabs);
+    assert_eq!(da.tabs, db.tabs, "both clients see the same tabs");
+    assert_eq!(da.tabs[1].root.panes(), vec![p2]);
+    assert_eq!(da.active_tab, da.tabs[1].id);
+    assert_eq!(saved_and_loaded(&log, sid), live(&db));
+    // Back into the first tab, below p1.
+    let first = da.tabs[0].id;
+    assert!(matches!(
+        intent(
+            &a,
+            3,
+            Intent::JoinPane {
+                pane: p2,
+                tab: first,
+                beside: Some(p1),
+                axis: Some(Axis::Vertical),
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let one_tab = |d: &LayoutDoc| d.tabs.len() == 1;
+    let db = doc_where(&b, one_tab);
+    assert_eq!(db.tabs[0].root.panes(), vec![p1, p2]);
+    assert_eq!(db.tabs[0].focused, p2);
+    assert_eq!(saved_and_loaded(&log, sid), live(&db));
+    // Swapped with the pane above it.
+    assert!(matches!(
+        intent(
+            &a,
+            4,
+            Intent::SwapPane {
+                pane: p2,
+                dir: crabitty_session_proto::intent::Dir::Up,
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let swapped = |d: &LayoutDoc| d.tabs.len() == 1 && d.tabs[0].root.panes() == vec![p2, p1];
+    let db = doc_where(&b, swapped);
+    assert_eq!(db.tabs[0].focused, p2);
+    assert_eq!(saved_and_loaded(&log, sid), live(&db));
+    // Nothing up there now: refused with a sentence.
+    match intent(
+        &a,
+        5,
+        Intent::SwapPane {
+            pane: p2,
+            dir: crabitty_session_proto::intent::Dir::Up,
+        },
+    ) {
+        IntentOutcome::Failed(t) => assert!(t.contains("above"), "{t}"),
+        other => panic!("{other:?}"),
+    }
+    // A read-only client may not; a guest given the session may.
+    let ro = td.connect();
+    attach_as(&ro, sid, Role::ReadOnly);
+    assert_eq!(
+        intent(
+            &ro,
+            6,
+            Intent::SwapPane {
+                pane: p2,
+                dir: crabitty_session_proto::intent::Dir::Down,
+            }
+        ),
+        IntentOutcome::Forbidden
+    );
+    let g = td.connect_guest(ClientKind::Gui, Role::ReadWrite, &["s"]);
+    attach(&g, sid);
+    assert!(matches!(
+        intent(
+            &g,
+            7,
+            Intent::SwapPane {
+                pane: p2,
+                dir: crabitty_session_proto::intent::Dir::Down,
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    assert!(matches!(
+        intent(&g, 8, Intent::PaneToTab { pane: p1 }),
+        IntentOutcome::Applied { .. }
+    ));
+    // No program ended or restarted, no id changed.
+    for p in [p1, p2] {
+        assert!(!td.scripts().terminated(p), "{p:?}");
+    }
+    assert_eq!(td.handle().panes().get(p2).unwrap().instance(), instance);
+    let l = listed(&td);
+    assert_eq!(l, vec![(sid, 2)]);
     let _ = td.stop();
 }

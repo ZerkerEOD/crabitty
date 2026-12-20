@@ -440,7 +440,38 @@ mod tests {
                 activity: true,
                 silence_s: 30,
             },
+            Intent::PaneToTab { pane: PaneId(3) },
+            Intent::JoinPane {
+                pane: PaneId(3),
+                tab: TabId(2),
+                beside: None,
+                axis: None,
+            },
+            Intent::JoinPane {
+                pane: PaneId(3),
+                tab: TabId(2),
+                beside: Some(PaneId(4)),
+                axis: Some(Axis::Horizontal),
+            },
+            Intent::SwapPane {
+                pane: PaneId(3),
+                dir: Dir::Up,
+            },
         ];
+        // Broken, this shows a pane move read back as another request:
+        // the three are the last variants, in the wire's order.
+        assert_eq!(
+            postcard::to_stdvec(&Intent::PaneToTab { pane: PaneId(3) }).unwrap(),
+            [25, 3]
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Intent::SwapPane {
+                pane: PaneId(3),
+                dir: Dir::Up,
+            })
+            .unwrap(),
+            [27, 3, 2]
+        );
         for i in all {
             let b = postcard::to_stdvec(&i).unwrap();
             assert_eq!(postcard::from_bytes::<Intent>(&b).unwrap(), i);

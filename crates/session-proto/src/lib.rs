@@ -360,7 +360,6 @@ pub mod features {
     /// `MoveWhat::PaneAsTab` (a pane that arrives in another session as a
     /// tab of its own). A client sends none of them to a daemon without
     /// the bit.
-    // r9c: L adds it to `OFFERED` once the daemon applies them.
     pub const PANE_MOVES: u64 = 1 << 23;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
@@ -368,7 +367,8 @@ pub mod features {
     /// window's session requests, accounts by the system's own identifier,
     /// the list the daemon applied in the sharing status, bring here, who
     /// shows a session, the figures of the session's machine, whether the
-    /// daemon could read its config file, panes connected with ssh, on
+    /// daemon could read its config file, panes connected with ssh, pane
+    /// moves inside a session and a pane brought in as a tab, on
     /// Linux and
     /// macOS the which-pane question and the roster, and on
     /// Linux, macOS and Windows window hand-over and sharing.
@@ -397,7 +397,8 @@ pub mod features {
         | SHOWN
         | HOST_STATS
         | CONFIG_STATE
-        | REMOTE_MARKS;
+        | REMOTE_MARKS
+        | PANE_MOVES;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

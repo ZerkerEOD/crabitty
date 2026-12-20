@@ -484,6 +484,8 @@ pub fn session_usage() -> String {
          \x20      {0} join SRC [-t DST] [-H HOST] [-y] [--json]\n\
          \x20      {0} move-tab -s SRC[:TAB] -t DST [-H HOST] [-y] [--json]\n\
          \x20      {0} move-pane -s PANE -t DST[:PANE] [-h | -v] [-H HOST] [-y] [--json]  [join-pane]\n\
+         \x20      {0} move-pane -s PANE --new-tab [-t SESSION] [-H HOST] [-y] [--json]  [break-pane]\n\
+         \x20      {0} swap-pane [-s PANE] --left|--right|--up|--down [-H HOST] [--json]\n\
          \x20      {0} detach-pane [-t PANE] [-n NAME] [-H HOST] [--json]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
@@ -640,7 +642,7 @@ fn command_usage(cmd: &str) -> String {
 
 /// The commands that move a session's tabs, one tab or one pane into
 /// another session, or a pane out into a session of its own.
-const MOVE_WORDS: &[&str] = &["join", "move-tab", "move-pane", "detach-pane"];
+const MOVE_WORDS: &[&str] = &["join", "move-tab", "move-pane", "detach-pane", "swap-pane"];
 
 /// What a command does, in plain words with one example, after its usage
 /// lines (`<command> --help`); `None` for the commands whose usage says it
@@ -666,7 +668,18 @@ fn command_about(cmd: &str) -> Option<String> {
              pane there, or beside the pane -t names: -h side by side, -v one above the other,\n\
              neither along the longer side. The program keeps running. join-pane is the same\n\
              command under the name tmux users know.\n\
-             example: {0} move-pane -s %12 -t work\n"
+             When -t names a pane or a tab (@ID) of the pane's own session, the pane moves into\n\
+             that tab beside it; a tab of its own session must be named, not the session alone.\n\
+             --new-tab makes the pane a tab of its own where new tabs go: in its own session, or\n\
+             in the session -t names. break-pane is move-pane --new-tab.\n\
+             example: {0} move-pane -s %12 -t work\n\
+             example: {0} move-pane -s %12 --new-tab\n"
+        }
+        "swap-pane" => {
+            "The pane changes places with its neighbour on that side, in the same tab; both keep\n\
+             their programs and the sizes of the places stay. Without -s, the pane this command\n\
+             runs in.\n\
+             example: {0} swap-pane -s %12 --left\n"
         }
         "detach-pane" => {
             "The pane leaves its session and becomes a session of its own, with one tab; the\n\
@@ -1083,14 +1096,20 @@ pub struct MoveTabArgs {
 
 /// `move-pane -s PANE -t DST[:PANE] [-h | -v] [-H HOST] [-y] [--json]`
 /// (alias `join-pane`): one pane moves into another session, split beside
-/// a pane there.
+/// a pane there, or into another tab of its own session.
+/// `move-pane -s PANE --new-tab [-t SESSION] …` (alias `break-pane`): the
+/// pane becomes a tab of its own, in its session or in the one `-t` names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MovePaneArgs {
     /// `-s`: the pane ([`control::MoveSource::Pane`]).
     pub source: control::Target,
     /// `-t`: the session, and the pane of it to split beside (a session
-    /// alone: its focused pane; a tab: that tab's focused pane).
-    pub target: control::Target,
+    /// alone: its focused pane; a tab: that tab's focused pane). With
+    /// `--new-tab`, a session alone; `None` (only with `--new-tab`): the
+    /// pane's own session.
+    pub target: Option<control::Target>,
+    /// `--new-tab` (and `break-pane`): the pane becomes a tab of its own.
+    pub new_tab: bool,
     /// `-h` (side by side, [`Axis::Horizontal`]) or `-v` (one above the
     /// other, [`Axis::Vertical`]); `None`: along the longer side.
     ///
@@ -1101,6 +1120,21 @@ pub struct MovePaneArgs {
     pub host: Option<String>,
     /// `-y`.
     pub yes: bool,
+    /// `--json`.
+    pub json: bool,
+}
+
+/// `swap-pane [-s PANE] --left|--right|--up|--down [-H HOST] [--json]`:
+/// the pane changes places with its neighbour in that direction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwapPaneArgs {
+    /// `-s`: the pane ([`control::MoveSource::Pane`]); `None`: the pane
+    /// this command runs in.
+    pub pane: Option<control::Target>,
+    /// Where its neighbour is.
+    pub dir: crabitty_session_proto::intent::Dir,
+    /// `-H HOST`.
+    pub host: Option<String>,
     /// `--json`.
     pub json: bool,
 }
@@ -1352,8 +1386,11 @@ pub enum SessionCommand {
     Join(JoinArgs),
     /// `move-tab`.
     MoveTab(MoveTabArgs),
-    /// `move-pane` (alias `join-pane`).
+    /// `move-pane` (aliases `join-pane`, and `break-pane` for
+    /// `move-pane --new-tab`).
     MovePane(MovePaneArgs),
+    /// `swap-pane`.
+    SwapPane(SwapPaneArgs),
     /// `detach-pane`.
     DetachPane(DetachPaneArgs),
     /// `kill-server [-H HOST] [-y]`.
@@ -1509,8 +1546,10 @@ const COMMANDS: &[(&str, &[&str])] = &[
     // Moving tabs and panes between sessions of one daemon.
     ("join", &[]),
     ("move-tab", &[]),
-    ("move-pane", &["join-pane"]),
+    ("move-pane", &["join-pane", "break-pane"]),
     ("detach-pane", &[]),
+    // Moving panes inside one session.
+    ("swap-pane", &[]),
     // Layout files (window-restore spec 7.1). The launcher runs this word
     // itself, before `parse_session_command` sees it.
     ("layout", &[]),
@@ -1649,13 +1688,21 @@ impl Words<'_> {
 /// for [`parse_args`]).
 #[must_use]
 pub fn parse_session_command(args: &[OsString]) -> Option<Result<SessionCommand, ArgsError>> {
-    let cmd = session_command_word(args.first()?.to_str()?)?;
+    let first = args.first()?.to_str()?;
+    let cmd = session_command_word(first)?;
     let mut w = Words {
         cmd,
         it: args[1..].iter(),
     };
+    // `break-pane` is `move-pane --new-tab`.
+    if first == BREAK_PANE {
+        return Some(parse_move_pane(&mut w, true));
+    }
     Some(parse_words(cmd, &mut w))
 }
+
+/// The alias that is `move-pane --new-tab`.
+const BREAK_PANE: &str = "break-pane";
 
 fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
     match cmd {
@@ -1711,8 +1758,9 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
         "stream" => parse_stream(w),
         "join" => parse_join(w),
         "move-tab" => parse_move_tab(w),
-        "move-pane" => parse_move_pane(w),
+        "move-pane" => parse_move_pane(w, false),
         "detach-pane" => parse_detach_pane(w),
+        "swap-pane" => parse_swap_pane(w),
         "features" => {
             let mut json = false;
             while let Some(a) = w.next() {
@@ -2340,7 +2388,7 @@ fn parse_move_tab(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
     }))
 }
 
-fn parse_move_pane(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+fn parse_move_pane(w: &mut Words<'_>, mut new_tab: bool) -> Result<SessionCommand, ArgsError> {
     use crabitty_session_proto::intent::Axis;
     let (mut source, mut target, mut axis) = (None, None, None);
     let (mut host, mut yes, mut json) = (None, false, false);
@@ -2379,6 +2427,7 @@ fn parse_move_pane(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
                     ));
                 }
             }
+            "--new-tab" => new_tab = true,
             "-H" => host = w.host()?,
             "-y" => yes = true,
             "--json" => json = true,
@@ -2386,24 +2435,109 @@ fn parse_move_pane(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             o => return Err(w.unknown(o)),
         }
     }
-    let (Some(source), Some(target)) = (source, target) else {
-        return Err(ArgsError(
+    let Some(source) = source else {
+        return Err(ArgsError(if new_tab {
+            "move-pane --new-tab needs -s PANE (the pane that becomes a tab: %ID, SESSION:%ID or \
+             SESSION:TAB.PANE)"
+                .into()
+        } else {
             "move-pane needs -s PANE (the pane that moves: %ID, SESSION:%ID or SESSION:TAB.PANE) \
              and -t DST (the session it goes to)"
+                .into()
+        }));
+    };
+    if new_tab {
+        if axis.is_some() {
+            return Err(ArgsError(
+                "move-pane --new-tab takes no -h or -v: the pane fills a tab of its own".into(),
+            ));
+        }
+        if target
+            .as_ref()
+            .is_some_and(|t| t.tab.is_some() || t.pane.is_some())
+        {
+            return Err(ArgsError(
+                "move-pane --new-tab -t names a session (NAME, =NAME or $ID), where the new tab \
+                 goes"
+                    .into(),
+            ));
+        }
+    } else if target.is_none() {
+        return Err(ArgsError(
+            "move-pane needs -s PANE (the pane that moves: %ID, SESSION:%ID or SESSION:TAB.PANE) \
+             and -t DST (the session it goes to), or --new-tab"
                 .into(),
         ));
-    };
+    }
     if host.is_some()
-        && (control::needs_own_session(&source) || control::needs_own_session(&target))
+        && (control::needs_own_session(&source)
+            || target.as_ref().is_some_and(control::needs_own_session))
     {
         return Err(host_needs("move-pane", "a session or an id in -s and -t"));
     }
     Ok(SessionCommand::MovePane(MovePaneArgs {
         source,
         target,
+        new_tab,
         axis,
         host,
         yes,
+        json,
+    }))
+}
+
+fn parse_swap_pane(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    use crabitty_session_proto::intent::Dir;
+    let (mut pane, mut dir, mut host, mut json) = (None, None, None, false);
+    while let Some(word) = w.next() {
+        match word?.as_str() {
+            "-s" => {
+                let s = w.value("-s")?;
+                let control::MoveSource::Pane(t) =
+                    control::parse_move_source("swap-pane -s", &s).map_err(ArgsError)?
+                else {
+                    return Err(ArgsError(format!(
+                        "swap-pane -s {s:?} does not name a pane: -s names a pane as %ID, \
+                         SESSION:%ID or SESSION:TAB.PANE"
+                    )));
+                };
+                if pane.replace(t).is_some() {
+                    return Err(ArgsError("swap-pane: -s is given once".into()));
+                }
+            }
+            o @ ("--left" | "--right" | "--up" | "--down") => {
+                let d = match o {
+                    "--left" => Dir::Left,
+                    "--right" => Dir::Right,
+                    "--up" => Dir::Up,
+                    _ => Dir::Down,
+                };
+                if dir.replace(d).is_some_and(|e| e != d) {
+                    return Err(ArgsError(
+                        "swap-pane: give one of --left, --right, --up and --down".into(),
+                    ));
+                }
+            }
+            "-H" => host = w.host()?,
+            "--json" => json = true,
+            "--of" => return Err(moves_not_shared("swap-pane")),
+            o => return Err(w.unknown(o)),
+        }
+    }
+    let Some(dir) = dir else {
+        return Err(ArgsError(
+            "swap-pane needs a side: --left, --right, --up or --down (where the pane it changes \
+             places with is)"
+                .into(),
+        ));
+    };
+    if host.is_some() && pane.as_ref().is_none_or(control::needs_own_session) {
+        return Err(host_needs("swap-pane", "-s %ID or -s SESSION:TAB.PANE"));
+    }
+    Ok(SessionCommand::SwapPane(SwapPaneArgs {
+        pane,
+        dir,
+        host,
         json,
     }))
 }
@@ -2735,6 +2869,7 @@ impl SessionCommand {
             Self::Join(_) => "join",
             Self::MoveTab(_) => "move-tab",
             Self::MovePane(_) => "move-pane",
+            Self::SwapPane(_) => "swap-pane",
             Self::DetachPane(_) => "detach-pane",
             Self::Forget { .. } => "forget",
             Self::NewTab(_) => "new-tab",
@@ -2771,6 +2906,7 @@ impl SessionCommand {
             | Self::Join(JoinArgs { host, .. })
             | Self::MoveTab(MoveTabArgs { host, .. })
             | Self::MovePane(MovePaneArgs { host, .. })
+            | Self::SwapPane(SwapPaneArgs { host, .. })
             | Self::DetachPane(DetachPaneArgs { host, .. })
             | Self::KillServer { host, .. }
             | Self::ResizePolicy { host, .. }
@@ -2863,6 +2999,11 @@ pub fn session_argv(cmd: &SessionCommand, args: &[OsString]) -> Option<Vec<OsStr
     let mut v: Vec<OsString> = vec![exec.word().into()];
     if exec != SessionExec::Stdio {
         v.push(cmd.name().into());
+        // `break-pane` is `move-pane --new-tab`: the canonical word needs
+        // the option the alias stood for.
+        if args.first().and_then(|a| a.to_str()) == Some(BREAK_PANE) {
+            v.push("--new-tab".into());
+        }
         v.extend(args.iter().skip(1).cloned());
     }
     Some(v)
@@ -3422,14 +3563,16 @@ mod session_tests {
             "move-tab",
             "move-pane",
             "detach-pane",
+            "swap-pane",
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
         assert_eq!(session_command_word("new-window"), Some("new-tab"));
         assert_eq!(session_command_word("split-window"), Some("split"));
         assert_eq!(session_command_word("join-pane"), Some("move-pane"));
-        // 35 commands and 11 aliases.
-        assert_eq!(session_command_words().count(), 35 + 11);
+        assert_eq!(session_command_word("break-pane"), Some("move-pane"));
+        // 36 commands and 12 aliases.
+        assert_eq!(session_command_words().count(), 36 + 12);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
@@ -4920,9 +5063,9 @@ mod session_tests {
             panic!()
         };
         assert_eq!(a.source, control::parse_target("%12").unwrap());
-        assert_eq!(a.target, control::parse_target("work:%7").unwrap());
+        assert_eq!(a.target, Some(control::parse_target("work:%7").unwrap()));
         assert_eq!(a.axis, Some(Axis::Horizontal));
-        assert!(a.yes && a.json);
+        assert!(a.yes && a.json && !a.new_tab);
         let SessionCommand::MovePane(a) = ok(&["move-pane", "-s", "build:1.2", "-t", "work", "-v"])
         else {
             panic!()
@@ -4933,6 +5076,77 @@ mod session_tests {
             panic!()
         };
         assert_eq!(a.axis, None);
+        // A tab of the pane's own session as the target (`@ID`).
+        let SessionCommand::MovePane(a) = ok(&["move-pane", "-s", "%1", "-t", "@4"]) else {
+            panic!()
+        };
+        assert_eq!(a.target, Some(control::parse_target("@4").unwrap()));
+        // --new-tab, and break-pane for tmux users: a tab of its own, in its
+        // session or in the session -t names.
+        for args in [
+            &["move-pane", "-s", "%3", "--new-tab"][..],
+            &["break-pane", "-s", "%3"],
+            &["break-pane", "-s", "%3", "--new-tab"],
+        ] {
+            assert_eq!(
+                ok(args),
+                SessionCommand::MovePane(MovePaneArgs {
+                    source: control::parse_target("%3").unwrap(),
+                    new_tab: true,
+                    ..MovePaneArgs::default()
+                }),
+                "{args:?}"
+            );
+        }
+        let SessionCommand::MovePane(a) = ok(&[
+            "break-pane",
+            "-s",
+            "build:1.2",
+            "-t",
+            "work",
+            "-y",
+            "--json",
+        ]) else {
+            panic!()
+        };
+        assert!(a.new_tab && a.yes && a.json);
+        assert_eq!(a.target, Some(control::parse_target("work").unwrap()));
+        // swap-pane: the pane this runs in, or -s; one side.
+        use crabitty_session_proto::intent::Dir;
+        for (side, dir) in [
+            ("--left", Dir::Left),
+            ("--right", Dir::Right),
+            ("--up", Dir::Up),
+            ("--down", Dir::Down),
+        ] {
+            assert_eq!(
+                ok(&["swap-pane", side]),
+                SessionCommand::SwapPane(SwapPaneArgs {
+                    pane: None,
+                    dir,
+                    host: None,
+                    json: false,
+                })
+            );
+        }
+        assert_eq!(
+            ok(&[
+                "swap-pane",
+                "-s",
+                "%7",
+                "--up",
+                "--up",
+                "--json",
+                "-H",
+                "box"
+            ]),
+            SessionCommand::SwapPane(SwapPaneArgs {
+                pane: Some(control::parse_target("%7").unwrap()),
+                dir: Dir::Up,
+                host: Some("box".into()),
+                json: true,
+            })
+        );
         // detach-pane: the pane this runs in, or -t; -n names the session.
         assert_eq!(
             ok(&["detach-pane"]),
@@ -4977,6 +5191,8 @@ mod session_tests {
             (ok(&["join", "a"]), "join"),
             (ok(&["move-tab", "-s", "a", "-t", "b"]), "move-tab"),
             (ok(&["join-pane", "-s", "%1", "-t", "b"]), "move-pane"),
+            (ok(&["break-pane", "-s", "%1"]), "move-pane"),
+            (ok(&["swap-pane", "--left"]), "swap-pane"),
             (ok(&["detach-pane"]), "detach-pane"),
             (ok(&["kill", "--all"]), "kill"),
         ] {
@@ -4994,6 +5210,25 @@ mod session_tests {
                 &words(&["join-pane", "-s", "%1", "-t", "b"])
             ),
             Some(words(&["ctl", "move-pane", "-s", "%1", "-t", "b"]))
+        );
+        // break-pane reaches the session executable as move-pane --new-tab,
+        // which parses to the same command.
+        let argv = session_argv(
+            &ok(&["break-pane", "-s", "%1"]),
+            &words(&["break-pane", "-s", "%1"]),
+        )
+        .unwrap();
+        assert_eq!(argv, words(&["ctl", "move-pane", "--new-tab", "-s", "%1"]));
+        assert_eq!(
+            parse_session_command(&argv[1..]).unwrap().unwrap(),
+            ok(&["break-pane", "-s", "%1"])
+        );
+        assert_eq!(
+            session_argv(
+                &ok(&["swap-pane", "-s", "%1", "--down"]),
+                &words(&["swap-pane", "-s", "%1", "--down"])
+            ),
+            Some(words(&["ctl", "swap-pane", "-s", "%1", "--down"]))
         );
     }
 
@@ -5028,6 +5263,30 @@ mod session_tests {
                 "does not name a pane",
             ),
             (&["move-pane", "-s", "%1"], "move-pane needs -s PANE"),
+            (&["move-pane", "-t", "b", "--new-tab"], "needs -s PANE"),
+            (&["break-pane"], "needs -s PANE"),
+            (&["break-pane", "-s", "%1", "-h"], "takes no -h or -v"),
+            (
+                &["move-pane", "-s", "%1", "--new-tab", "-t", "b:2"],
+                "names a session",
+            ),
+            (&["break-pane", "-s", "%1", "-t", "%4"], "names a session"),
+            (&["break-pane", "-s", "%1", "--of", "ann"], "--of"),
+            (&["break-pane", "-s", ":1.1", "-H", "h"], "-H HOST needs"),
+            (&["swap-pane"], "swap-pane needs a side"),
+            (&["swap-pane", "-s", "%1"], "swap-pane needs a side"),
+            (&["swap-pane", "--left", "--right"], "give one of"),
+            (
+                &["swap-pane", "-s", "work", "--left"],
+                "does not name a pane",
+            ),
+            (&["swap-pane", "-s", "@2", "--left"], "does not name a pane"),
+            (&["swap-pane", "--up", "-H", "box"], "-H HOST needs"),
+            (
+                &["swap-pane", "-s", ":1.2", "--up", "-H", "box"],
+                "-H HOST needs",
+            ),
+            (&["swap-pane", "--up", "-y"], "unknown argument"),
             (
                 &["move-pane", "-s", "%1", "-t", "b", "-h", "-v"],
                 "give one of them",
@@ -5082,6 +5341,11 @@ mod session_tests {
                 format!("example: {b} move-pane -s %12 -t work"),
             ),
             (
+                "break-pane",
+                format!("example: {b} move-pane -s %12 --new-tab"),
+            ),
+            ("swap-pane", format!("example: {b} swap-pane -s %12 --left")),
+            (
                 "detach-pane",
                 format!("example: {b} detach-pane -t %12 -n logs"),
             ),
@@ -5106,7 +5370,10 @@ mod session_tests {
             format!("{b} move-pane -s PANE -t DST[:PANE] [-h | -v]"),
             format!("{b} detach-pane [-t PANE] [-n NAME]"),
             format!("{b} kill --all [-H HOST] [-y] [--json]"),
+            format!("{b} move-pane -s PANE --new-tab [-t SESSION]"),
+            format!("{b} swap-pane [-s PANE] --left|--right|--up|--down"),
             "[join-pane]".to_owned(),
+            "[break-pane]".to_owned(),
         ] {
             assert!(u.contains(&line), "{line}");
         }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use crabitty_core::env::SessionEnv;
 use crabitty_core::launch::{exit_code, parse_session_command};
 use crabitty_session_client::ClientError;
+use crabitty_session_proto::automation::{ManageOp, SplitAxis};
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
 use crabitty_session_proto::intent::{Axis, SizePolicy};
@@ -22,7 +23,7 @@ use super::super::control::ERROR_SCHEMA;
 use super::super::control_tests::valid;
 use super::super::port::{Connector, Port};
 use super::super::run::Console;
-use super::{DETACH_PANE_SCHEMA, MOVE_SCHEMA, older};
+use super::{DETACH_PANE_SCHEMA, MOVE_SCHEMA, SWAP_PANE_SCHEMA, older, older_for_pane_moves};
 
 #[derive(Default)]
 struct Script {
@@ -87,6 +88,14 @@ impl Port for FakePort {
                 sessions: s.tree.clone(),
                 truncated: false,
             }),
+            // A pane move inside a session: the next scripted answer.
+            ControlMsg::ManageLayout { .. } => match s.answers.pop_front() {
+                Some(ControlMsg::Error { code, message, .. }) => {
+                    Err(ClientError::Daemon { code, message })
+                }
+                Some(m) => Ok(m),
+                None => panic!("no answer scripted for {c:?}"),
+            },
             other => panic!("not a request of a move: {other:?}"),
         }
     }
@@ -480,11 +489,18 @@ fn move_pane_sends_the_pane_where_it_goes_and_the_side() {
             "{words:?}"
         );
     }
-    // Into its own session: refused here (2).
+    // Its own session named alone: refused here (2), with a sentence that
+    // says to name a pane or a tab of it.
     let f = two();
     let r = run(&f, &["move-pane", "-s", "%101", "-t", "work", "--json"]);
     assert_eq!(r.code, exit_code::USAGE);
-    assert_eq!(valid(ERROR_SCHEMA, &r.out)["error"]["name"], "usage");
+    let v = valid(ERROR_SCHEMA, &r.out);
+    assert_eq!(v["error"]["name"], "usage");
+    let m = v["error"]["message"].as_str().unwrap();
+    assert!(
+        m.contains("name a pane of it") && m.contains("a tab of it"),
+        "{m}"
+    );
     assert!(f.sent().is_empty());
 }
 
@@ -656,7 +672,9 @@ fn an_older_daemon_is_told_in_one_sentence_before_anything_is_sent() {
         ),
     ] {
         let f = two();
-        f.0.lock().unwrap().features = features::OFFERED & !features::MOVE_IN;
+        // A daemon from before the moves has neither bit.
+        f.0.lock().unwrap().features =
+            features::OFFERED & !features::MOVE_IN & !features::PANE_MOVES;
         let r = run(&f, words);
         assert_eq!(r.code, exit_code::VERSION, "{words:?}");
         let said = if words.contains(&"--json") {
@@ -720,4 +738,305 @@ fn the_daemons_refusals_keep_their_exit_statuses() {
     let r = run(&f, &["move-tab", "-s", "build", "-t", "work", "--json"]);
     assert_eq!(r.code, exit_code::TIMED_OUT);
     assert_eq!(valid(ERROR_SCHEMA, &r.out)["error"]["name"], "timeout");
+}
+
+// ------------------------------------------------- pane moves in a session
+
+fn manage_done(session: u64, tab: u64, pane: u64) -> ControlMsg {
+    ControlMsg::ManageDone {
+        session: SessionId(session),
+        tab: Some(TabId(tab)),
+        pane: Some(PaneId(pane)),
+        session_ended: false,
+    }
+}
+
+/// The session and the change a `ManageLayout` asked for.
+fn op_of(m: &ControlMsg) -> (SessionId, ManageOp) {
+    match m {
+        ControlMsg::ManageLayout { session, op } => (*session, op.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+// Broken, this would show `move-pane --new-tab` or `break-pane` sending
+// another pane, to another session than its own, as a move between
+// sessions instead of a change inside one, or printing something other
+// than its schema's line.
+#[test]
+fn a_pane_becomes_a_tab_of_its_own_session() {
+    for words in [
+        &["move-pane", "-s", "%202", "--new-tab", "--json"][..],
+        &["break-pane", "-s", "build:1.2", "--json"],
+        &["break-pane", "-s", "%202", "-t", "build", "--json"],
+    ] {
+        let f = two();
+        f.answer(manage_done(2, 23, 202));
+        let r = run(&f, words);
+        assert_eq!(r.code, 0, "{words:?}: {}", r.err);
+        assert_eq!(
+            op_of(&f.sent()[0]),
+            (SessionId(2), ManageOp::PaneToTab { pane: PaneId(202) }),
+            "{words:?}"
+        );
+        assert_eq!(
+            valid(MOVE_SCHEMA, &r.out),
+            serde_json::json!({
+                "v": 1,
+                "moved": "pane",
+                "session": {"id": 2, "name": "build"},
+                "tabs": [23],
+                "panes": [202],
+                "source_ended": false,
+            }),
+            "{words:?}"
+        );
+    }
+    // The pane this command runs in is named with -s :TAB.PANE inside it.
+    let f = two();
+    f.answer(manage_done(1, 13, 102));
+    let r = run_with(
+        &f,
+        &["break-pane", "-s", ":1.2"],
+        Some(inside(1, 9)),
+        None,
+        Term::default(),
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, ""), "{}", r.err);
+    assert_eq!(
+        op_of(&f.sent()[0]),
+        (SessionId(1), ManageOp::PaneToTab { pane: PaneId(102) })
+    );
+    // The daemon's refusal (the only pane of its tab) keeps its sentence.
+    let f = two();
+    f.answer(ControlMsg::Error {
+        code: ErrorCode::Failed,
+        message: "this pane is the only pane of its tab, so it is a tab already".into(),
+        about: ErrorAbout::Request,
+    });
+    let r = run(&f, &["break-pane", "-s", "%203"]);
+    assert_ne!(r.code, 0);
+    assert!(r.err.contains("only pane of its tab"), "{}", r.err);
+}
+
+// Broken, this would show a pane sent to another session as a tab split
+// there instead, or moved without the person's word when the daemon asks.
+#[test]
+fn a_pane_arrives_in_another_session_as_a_tab() {
+    let f = two();
+    f.answer(moved(1, done(1, "work", &[14], &[202], false)));
+    let r = run(
+        &f,
+        &[
+            "move-pane",
+            "-s",
+            "%202",
+            "--new-tab",
+            "-t",
+            "work",
+            "--json",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(
+        move_of(&f.sent()[0]),
+        (
+            MoveInto::Session(SessionId(1)),
+            MoveWhat::PaneAsTab {
+                session: SessionId(2),
+                pane: PaneId(202),
+            },
+            true,
+            false
+        )
+    );
+    let v = valid(MOVE_SCHEMA, &r.out);
+    assert_eq!(v["tabs"], serde_json::json!([14]));
+    // The daemon's question is carried as for every move: -y confirms.
+    let f = two();
+    f.answer(moved(1, done(1, "work", &[14], &[202], false)));
+    let r = run(&f, &["break-pane", "-s", "%202", "-t", "$1", "-y"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(move_of(&f.sent()[0]).3);
+}
+
+// Broken, this would show `move-pane` into the pane's own session sent as
+// a move between sessions, into another tab than the one named, beside
+// another pane, or along the wrong side; or a parked pane taken as the
+// place.
+#[test]
+fn move_pane_inside_its_session_joins_the_tab_it_names() {
+    for (words, tab, beside, axis) in [
+        (
+            &["move-pane", "-s", "%203", "-t", "build:%201", "-h"][..],
+            21,
+            Some(201),
+            Some(SplitAxis::Beside),
+        ),
+        (
+            &["join-pane", "-s", "%203", "-t", "@21", "-v"],
+            21,
+            None,
+            Some(SplitAxis::Below),
+        ),
+        (
+            &["move-pane", "-s", "build:1.1", "-t", "build:2"],
+            22,
+            None,
+            None,
+        ),
+        (
+            &["move-pane", "-s", "%201", "-t", "%203"],
+            22,
+            Some(203),
+            None,
+        ),
+    ] {
+        let f = two();
+        f.answer(manage_done(2, tab, 0));
+        let r = run(&f, words);
+        assert_eq!(r.code, 0, "{words:?}: {}", r.err);
+        let (session, op) = op_of(&f.sent()[0]);
+        assert_eq!(session, SessionId(2), "{words:?}");
+        let ManageOp::JoinPane {
+            tab: t,
+            beside: b,
+            axis: x,
+            ..
+        } = op
+        else {
+            panic!("{op:?}")
+        };
+        assert_eq!(
+            (t, b, x),
+            (TabId(tab), beside.map(PaneId), axis),
+            "{words:?}"
+        );
+    }
+    // A parked pane as the place: refused here (2), nothing sent.
+    let f = two();
+    let r = run(&f, &["move-pane", "-s", "%201", "-t", "build:%209"]);
+    assert_eq!(r.code, exit_code::USAGE, "{}", r.err);
+    assert!(r.err.contains("parked"), "{}", r.err);
+    assert!(f.sent().is_empty());
+}
+
+// Broken, this would show `swap-pane` swapping another pane than the one
+// named or the one it runs in, to another side, or printing something
+// other than its schema's line.
+#[test]
+fn swap_pane_sends_the_pane_and_the_side() {
+    use crabitty_session_proto::intent::Dir;
+    let f = two();
+    f.answer(manage_done(2, 21, 201));
+    let r = run(&f, &["swap-pane", "-s", "%201", "--right", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(
+        op_of(&f.sent()[0]),
+        (
+            SessionId(2),
+            ManageOp::SwapPane {
+                pane: PaneId(201),
+                dir: Dir::Right
+            }
+        )
+    );
+    assert_eq!(
+        valid(SWAP_PANE_SCHEMA, &r.out),
+        serde_json::json!({"v": 1, "session": 2, "tab": 21, "pane": 201})
+    );
+    // The pane this runs in.
+    let f = two();
+    f.answer(manage_done(1, 11, 102));
+    let r = run_with(
+        &f,
+        &["swap-pane", "--left"],
+        Some(inside(1, 9)),
+        Some(102),
+        Term::default(),
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, ""), "{}", r.err);
+    assert_eq!(
+        op_of(&f.sent()[0]).1,
+        ManageOp::SwapPane {
+            pane: PaneId(102),
+            dir: Dir::Left
+        }
+    );
+    // Outside a session without -s: name the pane (2). A parked pane as
+    // the pane this runs in: 3. Nothing sent.
+    let f = two();
+    let r = run_with(&f, &["swap-pane", "--up"], None, Some(102), Term::default());
+    assert_eq!(r.code, exit_code::USAGE);
+    assert!(r.err.contains("-s %ID"), "{}", r.err);
+    let r = run_with(
+        &f,
+        &["swap-pane", "--up"],
+        Some(inside(1, 9)),
+        Some(109),
+        Term::default(),
+    );
+    assert_eq!(r.code, exit_code::NO_SESSION, "{}", r.err);
+    assert!(f.sent().is_empty());
+    // No neighbour: the daemon's sentence.
+    let f = two();
+    f.answer(ControlMsg::Error {
+        code: ErrorCode::Failed,
+        message: "there is no pane above this one to swap with".into(),
+        about: ErrorAbout::Request,
+    });
+    let r = run(&f, &["swap-pane", "-s", "%201", "--up", "--json"]);
+    assert_ne!(r.code, 0);
+    let v = valid(ERROR_SCHEMA, &r.out);
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no pane above"),
+        "{v}"
+    );
+}
+
+// Broken, this would show a pane move sent to a daemon that cannot make
+// it (which would refuse it as malformed or apply something else), or a
+// person not told to update the session daemon.
+#[test]
+fn an_older_daemon_is_told_to_update_before_a_pane_moves() {
+    let bin = crabitty_brand::BINARY_NAME;
+    assert_eq!(
+        older_for_pane_moves(None),
+        format!(
+            "The session daemon on this computer is older and cannot move panes into tabs or \
+             swap them; run {bin} sessiond --upgrade to update it."
+        )
+    );
+    assert!(older_for_pane_moves(Some("box")).contains("on that computer"));
+    // A daemon that moves between sessions but not inside them.
+    for (words, sends_tree) in [
+        (&["break-pane", "-s", "%202"][..], false),
+        (
+            &["move-pane", "-s", "%202", "--new-tab", "-t", "work"],
+            false,
+        ),
+        (&["swap-pane", "-s", "%202", "--up"], false),
+        (&["move-pane", "-s", "%203", "-t", "@21"], true),
+    ] {
+        let f = two();
+        f.0.lock().unwrap().features = features::OFFERED & !features::PANE_MOVES;
+        let r = run(&f, words);
+        assert_eq!(r.code, exit_code::VERSION, "{words:?}");
+        assert!(
+            r.err.contains(&older_for_pane_moves(None)),
+            "{words:?}: {}",
+            r.err
+        );
+        assert!(f.sent().is_empty(), "{words:?}");
+        assert_eq!(f.all_sent(), usize::from(sends_tree), "{words:?}");
+    }
+    // Between two sessions a move still goes to such a daemon.
+    let f = two();
+    f.0.lock().unwrap().features = features::OFFERED & !features::PANE_MOVES;
+    f.answer(moved(1, done(1, "work", &[], &[202], false)));
+    let r = run(&f, &["move-pane", "-s", "%202", "-t", "work"]);
+    assert_eq!(r.code, 0, "{}", r.err);
 }

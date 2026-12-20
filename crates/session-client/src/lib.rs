@@ -147,8 +147,9 @@ pub(crate) const fn bye_words(reason: crabitty_session_proto::msg::ByeReason) ->
 /// offers a guest, without images, whatever the caller asked for. The
 /// hello check refuses a service that grants more than was offered. Who
 /// shows a session and the figures of the machine are offered (that
-/// service strips what is the owner's own from them); bring here
-/// (`MOVE_IN`) never is: a session never moves between accounts.
+/// service strips what is the owner's own from them), and pane moves
+/// inside the shared session (`PANE_MOVES`); bring here (`MOVE_IN`) never
+/// is: a session never moves between accounts.
 pub const FOREIGN_OFFER: u64 = features::ZSTD
     | features::SCREEN_MODE
     | features::INPUT_ACKS
@@ -160,7 +161,8 @@ pub const FOREIGN_OFFER: u64 = features::ZSTD
     | features::AUTOMATION
     | features::ROSTER
     | features::SHOWN
-    | features::HOST_STATS;
+    | features::HOST_STATS
+    | features::PANE_MOVES;
 
 /// What a client says in its hello (spec 6.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,6 +241,11 @@ pub const NO_PREVIEW: &str = "the session daemon is older and shows no preview";
 /// Why [`Connection::move_in`] does not ask a daemon without `MOVE_IN`.
 pub const NO_MOVE_IN: &str =
     "the session daemon is older and cannot move tabs or panes between sessions";
+
+/// Why [`Connection::move_in`] does not ask a daemon without
+/// `PANE_MOVES` to take a pane in as a tab of its own.
+pub const NO_PANE_MOVES: &str =
+    "the session daemon is older and cannot take a pane in as a tab of its own";
 
 /// Why [`Connection::raise_view`] does not ask a daemon without `SHOWN`.
 pub const NO_SHOWN: &str =
@@ -704,7 +711,9 @@ impl Connection {
     /// # Errors
     /// [`ClientError::Unsupported`] with [`NO_MOVE_IN`] from a daemon
     /// without the feature (nothing is sent; a peer from another account
-    /// never has it); what [`Connection::control`] returns otherwise.
+    /// never has it), and with [`NO_PANE_MOVES`] for a pane that arrives
+    /// as a tab (`MoveWhat::PaneAsTab`) from a daemon without
+    /// `PANE_MOVES`; what [`Connection::control`] returns otherwise.
     pub fn move_in(
         &mut self,
         into: MoveInto,
@@ -717,6 +726,11 @@ impl Connection {
         }
         if self.server.features & features::MOVE_IN == 0 {
             return Err(ClientError::Unsupported(NO_MOVE_IN));
+        }
+        if matches!(what, MoveWhat::PaneAsTab { .. })
+            && self.server.features & features::PANE_MOVES == 0
+        {
+            return Err(ClientError::Unsupported(NO_PANE_MOVES));
         }
         let call = self.next_call();
         let m = ControlMsg::MoveIn {
@@ -1477,6 +1491,10 @@ mod offer_tests {
         let own = HelloOptions::new(ClientKind::Gui, "0").features;
         let all = features::MOVE_IN | features::SHOWN | features::HOST_STATS;
         assert_eq!(own & all, all);
+        // Pane moves inside the shared session are offered to another
+        // account's daemon, and by an own client.
+        assert_eq!(FOREIGN_OFFER & features::PANE_MOVES, features::PANE_MOVES);
+        assert_eq!(own & features::PANE_MOVES, features::PANE_MOVES);
     }
 
     /// Broken, this shows a daemon's sentence passed to a window with its

@@ -1266,6 +1266,26 @@ pub fn automation_nested() -> Vec<ControlMsg> {
             reason,
         });
     }
+    // Pane moves (feature `PANE_MOVES`), after everything else so the
+    // bytes before them stay as they were.
+    for op in [
+        ManageOp::PaneToTab { pane: PaneId(3) },
+        ManageOp::JoinPane {
+            pane: PaneId(3),
+            tab: TabId(2),
+            beside: Some(PaneId(4)),
+            axis: Some(SplitAxis::Beside),
+        },
+        ManageOp::SwapPane {
+            pane: PaneId(3),
+            dir: Dir::Down,
+        },
+    ] {
+        v.push(C::ManageLayout {
+            session: SessionId(7),
+            op,
+        });
+    }
     v
 }
 
@@ -2192,6 +2212,17 @@ pub fn intents() -> Vec<Intent> {
             pane: PaneId(1),
             activity: true,
             silence_s: 60,
+        },
+        Intent::PaneToTab { pane: PaneId(1) },
+        Intent::JoinPane {
+            pane: PaneId(1),
+            tab: TabId(10),
+            beside: Some(PaneId(2)),
+            axis: Some(Axis::Vertical),
+        },
+        Intent::SwapPane {
+            pane: PaneId(3),
+            dir: Dir::Right,
         },
     ]
 }

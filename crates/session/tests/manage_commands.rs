@@ -23,6 +23,8 @@ const SPLIT: &str = include_str!("../src/ctl/split-schema.json");
 const KILL: &str = include_str!("../src/ctl/kill-schema.json");
 const FORGET: &str = include_str!("../src/ctl/forget-schema.json");
 const ERROR: &str = include_str!("../src/ctl/error-schema.json");
+const MOVE: &str = include_str!("../src/ctl/move-schema.json");
+const SWAP: &str = include_str!("../src/ctl/swap-pane-schema.json");
 
 /// `(tab_id, id)` of every pane `ls --json --panes` lists for `name`.
 fn positions(root: &Root, name: &str) -> Vec<(u64, u64)> {
@@ -243,6 +245,103 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
         .map(|s| id(&s["id"]))
         .collect();
     assert_eq!(ids, [live], "{all:?}");
+}
+
+/// Broken, this would show a pane that `break-pane`, `move-pane` or
+/// `swap-pane` moved ending, changing its id, landing in another tab or
+/// place than the command says, a refusal without its sentence, or a
+/// line that does not match its schema.
+#[test]
+fn panes_move_into_tabs_and_swap_through_the_executable() {
+    needs_tools!();
+    let mut root = Root::new("");
+    root.start_daemon();
+    let made = json(&root, NEW, &["new", "-d", "-s", "moves", "--json"]);
+    let (sid, tab1, p1) = (
+        id(&made["session"]["id"]),
+        id(&made["tab"]),
+        id(&made["pane"]),
+    );
+    let split = json(&root, SPLIT, &["split", "-t", "moves", "-d", "--json"]);
+    let p2 = id(&split["pane"]);
+    assert_eq!(positions(&root, "moves"), [(tab1, p1), (tab1, p2)]);
+
+    // A pane to a tab of its own.
+    let m = json(
+        &root,
+        MOVE,
+        &["break-pane", "-s", &format!("%{p2}"), "--json"],
+    );
+    assert_eq!(m["moved"], "pane");
+    assert_eq!(id(&m["session"]["id"]), sid);
+    assert_eq!(m["panes"], serde_json::json!([p2]));
+    let tab2 = id(&m["tabs"][0]);
+    assert_ne!(tab2, tab1);
+    assert_eq!(positions(&root, "moves"), [(tab1, p1), (tab2, p2)]);
+    // Again: it is the only pane of its tab now.
+    let again = root.ctl(&["move-pane", "-s", &format!("%{p2}"), "--new-tab"]);
+    assert_eq!(again.code, 1, "{again}");
+    assert!(again.stderr.contains("only pane of its tab"), "{again}");
+
+    // Back beside p1, side by side; the emptied tab goes.
+    let m = json(
+        &root,
+        MOVE,
+        &[
+            "move-pane",
+            "-s",
+            &format!("%{p2}"),
+            "-t",
+            &format!("%{p1}"),
+            "-h",
+            "--json",
+        ],
+    );
+    assert_eq!(m["tabs"], serde_json::json!([tab1]));
+    assert_eq!(positions(&root, "moves"), [(tab1, p1), (tab1, p2)]);
+    // The session alone as the place: refused with what to name.
+    let alone = root.ctl(&["move-pane", "-s", &format!("%{p2}"), "-t", "moves"]);
+    assert_eq!(alone.code, 2, "{alone}");
+    assert!(alone.stderr.contains("a tab of it"), "{alone}");
+
+    // Swapped with its neighbour on the left.
+    let sw = json(
+        &root,
+        SWAP,
+        &["swap-pane", "-s", &format!("%{p2}"), "--left", "--json"],
+    );
+    assert_eq!(
+        sw,
+        serde_json::json!({"v": 1, "session": sid, "tab": tab1, "pane": p2})
+    );
+    assert_eq!(positions(&root, "moves"), [(tab1, p2), (tab1, p1)]);
+    let edge = root.ctl(&["swap-pane", "-s", &format!("%{p2}"), "--left"]);
+    assert_eq!(edge.code, 1, "{edge}");
+    assert!(edge.stderr.contains("to the left of"), "{edge}");
+
+    // Into another session as a tab of its own.
+    assert_eq!(root.ctl(&["new", "-d", "-s", "other"]).code, 0);
+    let m = json(
+        &root,
+        MOVE,
+        &[
+            "move-pane",
+            "-s",
+            &format!("%{p1}"),
+            "--new-tab",
+            "-t",
+            "other",
+            "-y",
+            "--json",
+        ],
+    );
+    assert_eq!(m["session"]["name"], "other");
+    assert_eq!(m["source_ended"], false);
+    let tab3 = id(&m["tabs"][0]);
+    let other = positions(&root, "other");
+    assert_eq!(other.len(), 2, "{other:?}");
+    assert_eq!(other[1], (tab3, p1));
+    assert_eq!(positions(&root, "moves"), [(tab1, p2)]);
 }
 
 fn alive(pid: u32) -> bool {

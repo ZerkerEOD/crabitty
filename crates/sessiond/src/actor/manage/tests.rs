@@ -737,3 +737,113 @@ fn a_close_with_a_grace_looks_and_ends_through_the_tokens_it_holds() {
         "not ended through each token"
     );
 }
+
+// ------------------------------------------------------------ pane moves
+
+/// Broken, this shows a pane move from a command that ended or restarted
+/// a program, changed an id, did not reach an attached client, answered
+/// with another tab than the one the pane is in afterwards, or a refusal
+/// that changed the layout or came back without its sentence.
+#[test]
+fn panes_move_to_a_tab_into_a_tab_and_swap_from_a_command() {
+    let td = daemon("");
+    let c = ctl(&td);
+    let (sid, tab, p1) = new2(&c, "moves", None, None);
+    let (_, p2) = split(&c, sid, p1, true);
+    let (v, _) = viewer(&td, sid);
+    // A pane to a tab of its own.
+    let (t2, pane, ended) = manage(&c, sid, ManageOp::PaneToTab { pane: p2 }).unwrap();
+    assert_eq!(pane, Some(p2));
+    assert!(!ended);
+    let t2 = t2.unwrap();
+    assert_ne!(t2, tab);
+    let d = doc_where(&v, "two tabs", |d| d.tabs.len() == 2);
+    assert_eq!(d.tabs[1].id, t2);
+    assert_eq!(d.tabs[1].root.panes(), vec![p2]);
+    assert_eq!(d.active_tab, t2);
+    // Back beside p1, stacked.
+    let (t, _, _) = manage(
+        &c,
+        sid,
+        ManageOp::JoinPane {
+            pane: p2,
+            tab,
+            beside: Some(p1),
+            axis: Some(SplitAxis::Below),
+        },
+    )
+    .unwrap();
+    assert_eq!(t, Some(tab));
+    let d = doc_where(&v, "one tab", |d| d.tabs.len() == 1);
+    assert_eq!(doc_panes(&d), vec![p1, p2]);
+    // Swapped with the pane above it.
+    manage(
+        &c,
+        sid,
+        ManageOp::SwapPane {
+            pane: p2,
+            dir: crabitty_session_proto::intent::Dir::Up,
+        },
+    )
+    .unwrap();
+    let d = doc_where(&v, "swapped", |d| doc_panes(d) == vec![p2, p1]);
+    assert_eq!(d.tabs[0].focused, p2);
+    // Refusals: each with its sentence, nothing changed.
+    let refusals = [
+        (
+            ManageOp::SwapPane {
+                pane: p2,
+                dir: crabitty_session_proto::intent::Dir::Up,
+            },
+            ErrorCode::Failed,
+            "above",
+        ),
+        (
+            ManageOp::JoinPane {
+                pane: p2,
+                tab,
+                beside: None,
+                axis: None,
+            },
+            ErrorCode::Failed,
+            "already in that tab",
+        ),
+        (
+            ManageOp::JoinPane {
+                pane: p2,
+                tab: TabId(u64::MAX),
+                beside: None,
+                axis: None,
+            },
+            ErrorCode::NotFound,
+            "no such tab",
+        ),
+        (
+            ManageOp::PaneToTab {
+                pane: PaneId(u64::MAX),
+            },
+            ErrorCode::NotFound,
+            NO_SUCH_PANE,
+        ),
+    ];
+    for (op, code, words) in refusals {
+        let r = manage(&c, sid, op.clone());
+        let Err((got, m)) = r else {
+            panic!("{op:?}: {r:?}")
+        };
+        assert_eq!(got, code, "{op:?}");
+        assert!(m.contains(words), "{op:?}: {m}");
+    }
+    let t = tree(&c, sid).unwrap();
+    assert_eq!(panes_of(&t), vec![p2, p1]);
+    for p in [p1, p2] {
+        assert!(!td.scripts().terminated(p), "{p:?}");
+    }
+    // The pane alone in its tab cannot become a tab again.
+    manage(&c, sid, ManageOp::PaneToTab { pane: p2 }).unwrap();
+    let r = manage(&c, sid, ManageOp::PaneToTab { pane: p2 });
+    assert!(
+        matches!(&r, Err((ErrorCode::Failed, m)) if m.contains("only pane of its tab")),
+        "{r:?}"
+    );
+}

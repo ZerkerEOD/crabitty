@@ -899,7 +899,10 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             ManageOp::Split { launch: x, .. } => launch(x),
             ManageOp::ClosePane { .. }
             | ManageOp::CloseTab { .. }
-            | ManageOp::CloseSession { .. } => Ok(()),
+            | ManageOp::CloseSession { .. }
+            | ManageOp::PaneToTab { .. }
+            | ManageOp::JoinPane { .. }
+            | ManageOp::SwapPane { .. } => Ok(()),
         },
         C::ManageDone { .. } | C::TreeRequest2 { .. } | C::PaneCapture2 { .. } => Ok(()),
         C::SessionTree2 { sessions, .. } => {

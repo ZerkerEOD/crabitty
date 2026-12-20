@@ -217,6 +217,30 @@ impl Actor {
                 launch,
                 select,
             } => self.manage_split(session, pane, axis, launch, select),
+            ManageOp::PaneToTab { pane } => {
+                self.manage_pane_move(session, pane, Intent::PaneToTab { pane })
+            }
+            ManageOp::JoinPane {
+                pane,
+                tab,
+                beside,
+                axis,
+            } => self.manage_pane_move(
+                session,
+                pane,
+                Intent::JoinPane {
+                    pane,
+                    tab,
+                    beside,
+                    axis: axis.map(|a| match a {
+                        SplitAxis::Beside => Axis::Horizontal,
+                        SplitAxis::Below => Axis::Vertical,
+                    }),
+                },
+            ),
+            ManageOp::SwapPane { pane, dir } => {
+                self.manage_pane_move(session, pane, Intent::SwapPane { pane, dir })
+            }
         };
         match r {
             Ok(Some(answer)) => {
@@ -477,6 +501,48 @@ impl Actor {
             session: sid,
             tab: Some(wire_tab(tab)),
             pane: Some(made),
+            session_ended: !self.sessions.contains_key(&sid),
+        }))
+    }
+
+    /// Moves a pane inside its session (a tab of its own, into another
+    /// tab, swapped with a neighbour) through the intent a person's move
+    /// gives, so attached clients see the same. The answer names the pane
+    /// and the tab it is in afterwards. Its program keeps running; its id
+    /// stays.
+    fn manage_pane_move(
+        &mut self,
+        sid: SessionId,
+        pane: PaneId,
+        intent: Intent,
+    ) -> Result<Option<ControlMsg>, (ErrorCode, String)> {
+        let Some(s) = self.sessions.get(&sid) else {
+            return Err((ErrorCode::NotFound, NO_SUCH_SESSION.into()));
+        };
+        if !s.layout.contains_pane(core_pane(pane)) {
+            return Err((ErrorCode::NotFound, NO_SUCH_PANE.into()));
+        }
+        if let Intent::JoinPane { tab, beside, .. } = &intent {
+            if s.layout.tab(core_tab(*tab)).is_none() {
+                return Err((ErrorCode::NotFound, NO_SUCH_TAB.into()));
+            }
+            if let Some(b) = beside
+                && !s.layout.contains_pane(core_pane(*b))
+            {
+                return Err((ErrorCode::NotFound, NO_SUCH_PANE.into()));
+            }
+        }
+        self.apply_checked(sid, &intent)
+            .map_err(|e| step_error(&e, NO_SUCH_PANE))?;
+        let tab = self
+            .sessions
+            .get(&sid)
+            .and_then(|s| s.layout.tab_of(core_pane(pane)))
+            .map(wire_tab);
+        Ok(Some(ControlMsg::ManageDone {
+            session: sid,
+            tab,
+            pane: Some(pane),
             session_ended: !self.sessions.contains_key(&sid),
         }))
     }

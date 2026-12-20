@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crabitty_core::layout::PaneId as CorePaneId;
 use crabitty_core::session::{CallRefused, SessionLink, SessionUpdate, StatsSpec, process_tag};
-use crabitty_session_client::{ClientError, Connection, NO_MOVE_IN, NO_SHOWN};
+use crabitty_session_client::{ClientError, Connection, NO_MOVE_IN, NO_PANE_MOVES, NO_SHOWN};
 use crabitty_session_proto::Message;
 use crabitty_session_proto::features;
 use crabitty_session_proto::host_stats::{self as hs, DiskStat, HostSample};
@@ -692,6 +692,49 @@ fn a_management_move_and_a_raise_are_asked_only_of_a_daemon_with_the_bit() {
         ControlMsg::RaiseView {
             token: None,
             focus: Some((TabId(1), PaneId(2))),
+            ..
+        }
+    )));
+}
+
+/// Broken, this shows a pane asked in as a tab of its own of a daemon
+/// that moves between sessions but does not know that kind of move (it
+/// would refuse the request as malformed), or not asked of one that does.
+#[test]
+fn a_pane_as_a_tab_is_asked_only_of_a_daemon_with_pane_moves() {
+    let as_tab = MoveWhat::PaneAsTab {
+        session: SessionId(2),
+        pane: PaneId(21),
+    };
+    let (mut c, h) = serving(features::OFFERED & !features::PANE_MOVES, |_| Vec::new());
+    match c.move_in(MoveInto::Session(SessionId(1)), as_tab, true, false) {
+        Err(ClientError::Unsupported(m)) => assert_eq!(m, NO_PANE_MOVES),
+        other => panic!("{other:?}"),
+    }
+    drop(c);
+    assert!(!h.join().unwrap().iter().any(is_new_kind));
+    let (mut c, h) = serving(features::OFFERED, |m| match m {
+        ControlMsg::MoveIn { call, .. } => vec![ControlMsg::MovedIn {
+            call: *call,
+            outcome: MoveOutcome::Done {
+                session: SessionId(1),
+                name: "main".into(),
+                tabs: vec![TabId(30)],
+                panes: vec![PaneId(21)],
+                source_ended: false,
+            },
+        }],
+        _ => Vec::new(),
+    });
+    let o = c
+        .move_in(MoveInto::Session(SessionId(1)), as_tab, true, false)
+        .expect("moved");
+    assert!(matches!(o, MoveOutcome::Done { ref tabs, .. } if *tabs == vec![TabId(30)]));
+    drop(c);
+    assert!(h.join().unwrap().iter().any(|m| matches!(
+        m,
+        ControlMsg::MoveIn {
+            what: MoveWhat::PaneAsTab { .. },
             ..
         }
     )));
