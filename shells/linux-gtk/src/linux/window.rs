@@ -154,6 +154,11 @@ pub(crate) struct Shell {
     /// The pointer press being dispatched (for `begin_move`,
     /// `begin_resize` and the window menu).
     last_press: RefCell<Option<gdk::Event>>,
+    /// Where that press was in the area, logical pixels (the start of a
+    /// tab drag, `tab_drag`).
+    press_at: Cell<(f64, f64)>,
+    /// The area's click gesture (a tab drag takes its press over).
+    click: RefCell<Option<gtk4::GestureClick>>,
     /// The close was decided by the core (`Host::close`): no question.
     closing: Cell<bool>,
     /// The open native menu.
@@ -290,6 +295,8 @@ impl Shell {
             csd,
             caption: Cell::new(CaptionMode::System),
             last_press: RefCell::new(None),
+            press_at: Cell::new((0.0, 0.0)),
+            click: RefCell::new(None),
             closing: Cell::new(false),
             popover: RefCell::new(None),
             menu_tips: RefCell::new(Vec::new()),
@@ -334,6 +341,7 @@ impl Shell {
         shell.connect_keys();
         shell.connect_ime();
         shell.connect_pointer();
+        super::tab_drag::accept_drops(&shell);
         shell.connect_window();
         shell.update_caption();
         shell.apply_appearance();
@@ -940,10 +948,15 @@ impl Shell {
     fn connect_keys(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.key_ctl
-            .connect_key_pressed(move |ctl, _keyval, _code, _state| {
+            .connect_key_pressed(move |ctl, keyval, _code, _state| {
                 let Some(s) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
+                // Escape while a tab is dragged cancels the drag
+                // (`tab_drag`), where the keyboard is still ours then.
+                if keyval == gdk::Key::Escape && super::tab_drag::escape(&s) {
+                    return glib::Propagation::Stop;
+                }
                 let Some(raw) = current_key(ctl) else {
                     return glib::Propagation::Proceed;
                 };
@@ -1046,6 +1059,7 @@ impl Shell {
             let Some(s) = weak.upgrade() else { return };
             s.area.grab_focus();
             *s.last_press.borrow_mut() = g.current_event();
+            s.press_at.set((x, y));
             s.mouse(g, n, x, y, true);
         });
         let weak = Rc::downgrade(self);
@@ -1054,7 +1068,8 @@ impl Shell {
                 s.mouse(g, n, x, y, false);
             }
         });
-        self.area.add_controller(click);
+        self.area.add_controller(click.clone());
+        *self.click.borrow_mut() = Some(click);
 
         let motion = gtk4::EventControllerMotion::new();
         let weak = Rc::downgrade(self);
@@ -1265,6 +1280,25 @@ impl Shell {
             .map_or(1, |b| b.button() as i32);
         let (x, y) = ev.position()?;
         Some((device, button, x, y, ev.time()))
+    }
+
+    /// The device of the press under way and where it was in the area,
+    /// logical pixels: where a tab drag starts (`tab_drag::begin`).
+    pub(crate) fn drag_start(&self) -> Option<(gdk::Device, (f64, f64))> {
+        let ev = self.last_press.borrow().clone()?;
+        Some((ev.device()?, self.press_at.get()))
+    }
+
+    /// The click gesture lets go of the press under way (a drag took it).
+    pub(crate) fn reset_click(&self) {
+        if let Some(c) = self.click.borrow().as_ref() {
+            c.reset();
+        }
+    }
+
+    /// Surface pixels per logical pixel now.
+    pub(crate) fn scale_now(&self) -> f64 {
+        self.scale.get()
     }
 
     /// A menu entry was chosen.
@@ -2257,6 +2291,34 @@ impl Host for HostRef<'_> {
             );
         });
         true
+    }
+
+    /// GTK's drag and drop from the press under way (`tab_drag`).
+    fn begin_tab_drag(&mut self, drag: &crabitty_core::TabDrag) -> bool {
+        super::tab_drag::begin(self.shell, drag)
+    }
+
+    /// The tab goes to the window `window` of this process, now: that
+    /// window's state is a cell of its own, free unless that window is in
+    /// a callback of its own (then the tab comes back and the core puts it
+    /// where it was and says why).
+    fn move_tab_to_window(
+        &mut self,
+        window: WindowId,
+        tab: DetachedTab,
+    ) -> Result<(), DetachedTab> {
+        self.shell.record(|| "move_tab_to_window".into());
+        let Some(target) = self.shell.app().and_then(|a| a.shell_of(window)) else {
+            return Err(tab);
+        };
+        if Rc::ptr_eq(&target, self.shell) {
+            return Err(tab);
+        }
+        let Ok(mut st) = target.state.try_borrow_mut() else {
+            return Err(tab);
+        };
+        let mut host = HostRef { shell: &target };
+        st.term.adopt_tab(&mut host, tab)
     }
 
     fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {

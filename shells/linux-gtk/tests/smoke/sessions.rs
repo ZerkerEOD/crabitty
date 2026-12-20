@@ -712,6 +712,112 @@ fn sessions_live_under_headless_cage() {
     live(true);
 }
 
+/// The programs called `sleep` in an `ls --json --panes` answer: the
+/// session each is in, and its process id.
+fn sleeping(v: &Value) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    for s in sessions(v) {
+        let name = s["name"].as_str().unwrap_or_default().to_owned();
+        for p in positions(&s) {
+            if p["program"] == "sleep"
+                && let Some(pid) = p["pid"].as_u64()
+            {
+                out.push((name.clone(), pid));
+            }
+        }
+    }
+    out
+}
+
+/// The number of tabs `ls` gives the session `name`.
+fn tabs_of(v: &Value, name: &str) -> Option<u64> {
+    session_named(&sessions(v), name).and_then(|s| s["tabs"].as_u64())
+}
+
+/// Tabs between two session windows of one session daemon: by "Move Tab
+/// to Window…" and by a drop on the other window's strip. Each tab's
+/// program keeps running with its process id, in the other window's
+/// session, and each session has the tabs its window shows.
+fn moves(wayland: bool) {
+    let Some(bins) = bins() else { return };
+    let tag = if wayland { "wl" } else { "x11" };
+    let mut root = Root::new(&format!("sessions-moves-{tag}"), bins);
+    let mut c = Checks::default();
+    root.config(ON);
+    assert!(root.start_service(), "the private service answers");
+    c.at("moves");
+    let run = root.run(&format!("sessions-moves-{tag}"), wayland, "moves", &[]);
+    c.common(&run);
+    c.starts(&run, "ready", "session=true prompt=true");
+    let name = |key: &str| {
+        run.line(key)
+            .and_then(|l| field(&l, "name"))
+            .unwrap_or_default()
+    };
+    let (a_name, b_name) = (name("moves_window_a"), name("moves_window_b"));
+    c.check(
+        !a_name.is_empty() && !b_name.is_empty() && a_name != b_name,
+        format!("two session windows: {a_name:?} {b_name:?}"),
+    );
+    let before = sleeping(&json(&run, "moves_ls_before"));
+    c.check(
+        before.len() == 1 && before[0].0 == a_name,
+        format!("one program in the first window's session: {before:?}"),
+    );
+    let pid = before.first().map(|(_, p)| *p);
+    c.starts(&run, "moves_after_action", "true");
+    let after = json(&run, "moves_ls_after_action");
+    c.check(
+        sleeping(&after)
+            == pid
+                .map(|p| (b_name.clone(), p))
+                .into_iter()
+                .collect::<Vec<_>>(),
+        format!("the program moved with its tab, the same process: {after}"),
+    );
+    c.check(
+        tabs_of(&after, &a_name) == Some(1) && tabs_of(&after, &b_name) == Some(2),
+        format!("one tab left, two in the other session: {after}"),
+    );
+    c.starts(&run, "moves_after_drop", "true");
+    c.has(&run, "moves_after_drop", "over=true");
+    c.has(&run, "moves_after_drop", "index=Some(0)");
+    c.has(&run, "moves_after_drop", "dropped=true");
+    let dropped = json(&run, "moves_ls_after_drop");
+    let now = sleeping(&dropped);
+    c.check(
+        now.len() == 2
+            && now.iter().all(|(n, _)| *n == b_name)
+            && pid.is_some_and(|p| now.iter().any(|(_, q)| *q == p)),
+        format!("both programs run in the other session: {dropped}"),
+    );
+    c.check(
+        tabs_of(&dropped, &a_name) == Some(1) && tabs_of(&dropped, &b_name) == Some(3),
+        format!("the dropped tab is in the other session: {dropped}"),
+    );
+    c.finish();
+}
+
+#[test]
+fn sessions_moves_under_xvfb() {
+    // Broken, this shows a tab of a session window that does not reach
+    // another session window by the action or by a drop, or a program
+    // that ends or changes on the way.
+    if skip_unless(&["Xvfb", "xauth"]) {
+        return;
+    }
+    moves(false);
+}
+
+#[test]
+fn sessions_moves_under_headless_cage() {
+    // Broken, this shows the same as under X11, on a Wayland display.
+    if skip_unless(&["cage"]) {
+        return;
+    }
+    moves(true);
+}
+
 /// Windows brought back at a start become sessions with every pane: a
 /// plain window's record, a record of a window whose session lives, the
 /// same record after its session ended, and a window with kept text, which

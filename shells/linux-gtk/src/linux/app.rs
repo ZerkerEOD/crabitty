@@ -104,6 +104,8 @@ pub(crate) struct App {
     pub(crate) project: super::project::State,
     /// Windows opened for plugins whose answer is not given yet.
     pub(crate) plugin_windows: super::plugin_windows::State,
+    /// A tab dragged between windows (`tab_drag`).
+    pub(crate) tab_drag: super::tab_drag::State,
 }
 
 impl std::fmt::Debug for App {
@@ -147,6 +149,7 @@ impl App {
             layouts: super::layouts::State::default(),
             project: super::project::State::default(),
             plugin_windows: super::plugin_windows::State::default(),
+            tab_drag: super::tab_drag::State::default(),
         });
         let weak = Rc::downgrade(&app);
         waker::set_handler(Some(Box::new(move || {
