@@ -43,8 +43,8 @@ use crabitty_session_proto::msg::{
 };
 use crabitty_session_proto::overview::TreeSession;
 use crabitty_tui::app::link::{
-    Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveSource,
-    Outcome, RestoreHow, Update, ViewCard, ViewFacts, ViewJob, ViewLayout, ViewTab,
+    Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveOut,
+    MoveSource, Outcome, RestoreHow, Update, ViewCard, ViewFacts, ViewJob, ViewLayout, ViewTab,
 };
 use crabitty_tui::app::{Exit, RunOptions, term};
 
@@ -723,10 +723,15 @@ impl Reach {
     }
 }
 
-/// A bring-here source as a thread resolved it against the daemon's tree.
+/// A bring-here source as a thread resolved it against the daemon's tree,
+/// or a move to another session whose name a thread resolved.
 struct Resolved {
     what: Result<MoveWhat, String>,
     confirmed: bool,
+    /// The session it goes into (`move_to`); `None`: this one (bring here).
+    into: Option<ids::SessionId>,
+    /// A move to another session: answered as [`Update::MovedTo`].
+    away: bool,
 }
 
 /// What a move call of the attachment asked.
@@ -734,7 +739,11 @@ struct Resolved {
 enum MoveCall {
     Bring,
     Pane,
+    Away,
 }
+
+/// The pane or tab to move went away before the move was sent.
+const MOVE_GONE: &str = "The pane or tab to move has closed.";
 
 /// Why another account's session cannot move tabs and panes.
 const GUEST_MOVES: &str = "Tabs and panes do not move to or from another account's session.";
@@ -2067,17 +2076,37 @@ impl ClientLink for Bridge {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for r in resolved {
+            let answer = |a| {
+                if r.away {
+                    Update::MovedTo(a)
+                } else {
+                    Update::Brought(a)
+                }
+            };
             match r.what {
-                Err(why) => out.push(Update::Brought(MoveAnswer::Refused(why))),
-                Ok(what) => match self.link.move_in(what, true, r.confirmed) {
-                    Ok(call) => {
-                        self.calls
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(call, MoveCall::Bring);
+                Err(why) => out.push(answer(MoveAnswer::Refused(why))),
+                Ok(what) => {
+                    let sent = match r.into {
+                        Some(into) => self.link.move_to(into, what, true, r.confirmed),
+                        None => self.link.move_in(what, true, r.confirmed),
+                    };
+                    match sent {
+                        Ok(call) => {
+                            self.calls
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(
+                                    call,
+                                    if r.away {
+                                        MoveCall::Away
+                                    } else {
+                                        MoveCall::Bring
+                                    },
+                                );
+                        }
+                        Err(e) => out.push(answer(MoveAnswer::Refused(refused(e)))),
                     }
-                    Err(e) => out.push(Update::Brought(MoveAnswer::Refused(refused(e)))),
-                },
+                }
             }
         }
         // The History screen's channels: opened, fed and closed on this
@@ -2097,6 +2126,7 @@ impl ClientLink for Bridge {
                 match asked {
                     Some(MoveCall::Bring) => out.push(Update::Brought(answer)),
                     Some(MoveCall::Pane) => out.push(Update::PaneDetached(answer)),
+                    Some(MoveCall::Away) => out.push(Update::MovedTo(answer)),
                     // Not this client's call.
                     None => {}
                 }
@@ -2256,7 +2286,90 @@ impl ClientLink for Bridge {
                     });
                 out.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Resolved { what, confirmed });
+                    .push(Resolved {
+                        what,
+                        confirmed,
+                        into: None,
+                        away: false,
+                    });
+                waker.wake();
+            })
+            .map(|_| ())
+            .map_err(|e| format!("The request could not be started: {e}."))
+    }
+
+    fn pane_moves(&self) -> bool {
+        self.link.pane_moves()
+    }
+
+    /// The session is found by its name on a management connection of the
+    /// client's own (on a thread); the move itself goes on the attachment,
+    /// with the daemon's ids, and the daemon decides whether it may.
+    fn move_to(&self, session: &str, what: MoveOut, confirmed: bool) -> Result<(), String> {
+        if let Some(why) = self.moves_refused() {
+            return Err(why);
+        }
+        let me = self
+            .link
+            .daemon_session()
+            .ok_or_else(|| NOT_CONNECTED.to_owned())?;
+        let what = match what {
+            MoveOut::Session => MoveWhat::Session(me),
+            MoveOut::Tab(t) => MoveWhat::Tab {
+                session: me,
+                tab: self
+                    .link
+                    .daemon_tab(t)
+                    .ok_or_else(|| MOVE_GONE.to_owned())?,
+            },
+            MoveOut::Pane(p) => {
+                if !self.link.pane_moves() {
+                    return Err(crabitty_core::session::pane_moves_older());
+                }
+                MoveWhat::PaneAsTab {
+                    session: me,
+                    pane: self
+                        .link
+                        .daemon_pane(p)
+                        .ok_or_else(|| MOVE_GONE.to_owned())?,
+                }
+            }
+        };
+        let (Some(reach), Some(waker)) = (self.reach.clone(), self.waker.clone()) else {
+            return Err(crabitty_tui::app::link::NO_MOVES.to_owned());
+        };
+        let name = session.to_owned();
+        let out = self.resolved.clone();
+        std::thread::Builder::new()
+            .name("move-to".into())
+            .spawn(move || {
+                let into = reach
+                    .open()
+                    .and_then(|mut c| c.summaries())
+                    .map_err(|e| message_for(&e))
+                    .and_then(|list| {
+                        list.iter()
+                            .find(|s| s.info.name == name && !s.info.dormant)
+                            .map(|s| s.info.id)
+                            .ok_or_else(|| format!("No running session is named '{name}'."))
+                    });
+                let r = match into {
+                    Ok(id) => Resolved {
+                        what: Ok(what),
+                        confirmed,
+                        into: Some(id),
+                        away: true,
+                    },
+                    Err(why) => Resolved {
+                        what: Err(why),
+                        confirmed,
+                        into: None,
+                        away: true,
+                    },
+                };
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(r);
                 waker.wake();
             })
             .map(|_| ())

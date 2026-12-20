@@ -215,6 +215,13 @@ impl Actor {
                 },
             ),
             MoveWhat::PaneAsTab { session, pane } => (session, Take::PaneAsTab(CorePane(pane.0))),
+            // r9c: X fills this
+            MoveWhat::TabAt { .. } => {
+                return Err(refused(
+                    ErrorCode::Unsupported,
+                    "moving a tab to a place is not available in this build",
+                ));
+            }
         };
         self.move_live(target)?;
         self.move_live(source)?;
@@ -293,7 +300,11 @@ impl Actor {
                      visible to them."
                 ));
             }
-            if self.connected_clients(source) > 0 {
+            // The window that asks from inside the source needs no word
+            // about itself: the person moved it out of that very window.
+            // Any other window or client that shows the source does.
+            let asker = self.attached_client(conn);
+            if self.connected_clients_besides(source, asker) > 0 {
                 why.push(format!(
                     "'{s}' is open in a window or client: what moves leaves it there."
                 ));

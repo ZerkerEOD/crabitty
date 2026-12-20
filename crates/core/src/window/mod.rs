@@ -82,6 +82,7 @@ mod status_bar;
 mod status_bar_tests;
 #[cfg(test)]
 mod strip_tests;
+mod tab_drag;
 #[cfg(test)]
 mod texts_tests;
 mod title;
@@ -98,6 +99,7 @@ pub use close::{CloseState, QuitPlan, quit_plan};
 pub(crate) use promote::next_window_name;
 pub use registry::DesktopPlace;
 pub use services::DetachedTab;
+pub use tab_drag::TabDragEnd;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;

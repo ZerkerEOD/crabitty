@@ -2015,9 +2015,16 @@ impl Actor {
     }
 
     fn connected_clients(&self, sid: SessionId) -> usize {
+        self.connected_clients_besides(sid, None)
+    }
+
+    /// The connected clients of `sid`, not counting `besides` (the client
+    /// that asks, when it shows `sid` itself).
+    fn connected_clients_besides(&self, sid: SessionId, besides: Option<ClientId>) -> usize {
         self.sessions.get(&sid).map_or(0, |s| {
             s.clients
                 .iter()
+                .filter(|c| Some(**c) != besides)
                 .filter(|c| self.clients.get(c).is_some_and(ClientSlot::connected))
                 .count()
         })

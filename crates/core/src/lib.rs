@@ -122,7 +122,7 @@ pub use error::CoreError;
 pub use host::{
     ClipboardKind, ClipboardToken, CloseAllPrompt, CloseAnswer, CloseChoice, ClosePrompt,
     ConfirmRequest, FilePurpose, Host, MenuItem, PointerShape, ProgramPointer, PromptId,
-    SessionLine, SessionList, Waker, Win32Cursor,
+    SessionLine, SessionList, TabDrag, Waker, Win32Cursor,
 };
 pub use input::{
     ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
@@ -151,8 +151,8 @@ pub use window::session_picker;
 #[cfg(feature = "desktop")]
 pub use window::{
     CloseState, DesktopPlace, DetachedTab, FellBack, Kept, QuitPlan, RenderReport,
-    SESSION_TAB_MOVE_REFUSED, TerminalWindow, fell_back_quietly, fell_back_reason, fell_back_text,
-    quit_plan,
+    SESSION_TAB_MOVE_REFUSED, TabDragEnd, TerminalWindow, fell_back_quietly, fell_back_reason,
+    fell_back_text, quit_plan,
 };
 
 /// The in-process event list of finished commands (daily-driver spec

@@ -66,6 +66,17 @@ pub enum MoveWhat {
         /// The pane.
         pane: PaneId,
     },
+    /// One tab, as `Tab`, placed at `index` among the target's tabs
+    /// (clamped to the end): a tab dropped on a place in another window's
+    /// tab row (a daemon with feature `PANE_MOVES`).
+    TabAt {
+        /// The session the tab belongs to now.
+        session: SessionId,
+        /// The tab.
+        tab: TabId,
+        /// Its 0-based place among the target's tabs.
+        index: u16,
+    },
 }
 
 /// What a move or a break came to (`MovedIn.outcome`).

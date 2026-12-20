@@ -1113,6 +1113,65 @@ fn a_pane_as_a_tab_follows_the_rules_of_every_move() {
     let _ = td.stop();
 }
 
+/// Broken, this shows the session daemon asking "it is open in a window"
+/// about the very window the person moved the tab out of, so every move
+/// of a tab to another window would stop at a question; or no question
+/// when a second window shows the same session.
+#[test]
+fn a_window_that_gives_a_tab_of_its_own_session_is_not_asked_about_itself() {
+    let (td, _log) = daemon();
+    let (src, _) = detached(&td, "src");
+    let (tab, p) = new_tab(&td, src);
+    let (tab2, _) = new_tab(&td, src);
+    let (dst, _) = detached(&td, "dst");
+    let before = listed(&td);
+    // The window of the source asks, and it is the only one showing it.
+    let w = td.connect();
+    attach(&w, src);
+    let _ = w.drain(Duration::from_millis(150));
+    let o = move_in(
+        &w,
+        1,
+        MoveInto::Session(dst),
+        MoveWhat::Tab { session: src, tab },
+        false,
+    );
+    let MoveOutcome::Done {
+        session,
+        panes,
+        source_ended,
+        ..
+    } = o
+    else {
+        panic!("{o:?}")
+    };
+    assert_eq!(session, dst);
+    assert_eq!(panes, vec![p]);
+    assert!(!source_ended);
+    assert_ne!(listed(&td), before, "the tab moved");
+    // A second window on the source: now the daemon asks, and nothing moves.
+    let other = td.connect();
+    attach(&other, src);
+    let _ = other.drain(Duration::from_millis(150));
+    let moved = listed(&td);
+    let o = move_in(
+        &w,
+        2,
+        MoveInto::Session(dst),
+        MoveWhat::Tab {
+            session: src,
+            tab: tab2,
+        },
+        false,
+    );
+    let MoveOutcome::NeedsConfirm(q) = &o else {
+        panic!("{o:?}")
+    };
+    assert!(q.contains("open in a window or client"), "{q}");
+    assert_eq!(listed(&td), moved, "nothing moved");
+    let _ = td.stop();
+}
+
 /// Broken, this shows a pane brought as a tab from a session nobody else
 /// sees into one shared with another account without the question that
 /// says it becomes visible to them.

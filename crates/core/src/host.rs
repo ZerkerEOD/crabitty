@@ -552,6 +552,18 @@ pub trait Host {
         Err(tab)
     }
 
+    /// A tab drag left its strip: the shell starts the platform's drag
+    /// (drag and drop on GTK, a dragging session on macOS, the captured
+    /// pointer on Windows) and from then on reports to the windows where it
+    /// is (`TerminalWindow::tab_drag_over`, `tab_drag_left`) and to this
+    /// window how it ended (`TerminalWindow::tab_drag_ended`). `false`: no
+    /// platform drag started; the core goes on reordering inside the strip.
+    #[cfg(feature = "desktop")]
+    fn begin_tab_drag(&mut self, drag: &TabDrag) -> bool {
+        let _ = drag;
+        false
+    }
+
     /// `move_tab_to_window` and `move_pane_to_window` between two ordinary
     /// windows of this process: the shell finds `window` and hands it the
     /// tab with `TerminalWindow::adopt_tab` (the panes keep running; their
@@ -866,6 +878,20 @@ pub struct CloseAnswer {
     /// The text of the name field ([`ClosePrompt::name`]) when the
     /// question had one; `None` otherwise.
     pub name: Option<String>,
+}
+
+/// A tab that left its strip in a drag, for [`Host::begin_tab_drag`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabDrag {
+    /// The tab.
+    pub tab: crate::layout::TabId,
+    /// Its title, for the picture that follows the pointer (cleaned,
+    /// short).
+    pub title: String,
+    /// Where the pointer is now, in the units of pointer events.
+    pub x: f64,
+    /// As `x`.
+    pub y: f64,
 }
 
 /// One entry of a native menu for [`Host::show_menu`].

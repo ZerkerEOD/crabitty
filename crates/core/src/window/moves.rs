@@ -706,8 +706,15 @@ impl TerminalWindow {
             self.move_says(host, NOT_CONNECTED.into());
             return;
         };
+        // A window's only tab goes as a tab: the daemon takes the parked
+        // panes along (and asks first) when there are any, and the session
+        // ends once it is empty. Asking for the whole session would make
+        // the daemon ask every time.
         let what = match out {
-            Out::Whole => Some(MoveWhat::Session(me)),
+            Out::Whole => s
+                .link
+                .daemon_tab(self.active_tab())
+                .map(|tab| MoveWhat::Tab { session: me, tab }),
             Out::Tab(t) => s
                 .link
                 .daemon_tab(t)
@@ -804,6 +811,19 @@ impl TerminalWindow {
             self.send_window_move(host, sent, true);
         }
         true
+    }
+
+    /// A tab dragged onto the window `target` (`tab_drag_ended`): the
+    /// active tab moves there as `move_tab_to_window` moves it, and lands
+    /// at `index` among that window's tabs (`None`: after the last).
+    // r9c: X fills this
+    pub(super) fn drop_tab_on_window(
+        &mut self,
+        host: &mut dyn Host,
+        target: WindowId,
+        index: Option<usize>,
+    ) {
+        let _ = (host, target, index);
     }
 
     /// Asks the window `target` of this process to come to the front.

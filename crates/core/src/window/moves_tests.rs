@@ -706,16 +706,26 @@ fn a_pane_goes_to_another_session_window_through_the_daemon() {
 }
 
 #[test]
-fn a_session_windows_only_tab_moves_as_the_whole_session() {
-    // Broken, this shows the last tab moved alone (its parked panes would
-    // be refused or left behind), or a tab move refused on a daemon that
-    // can move tabs but not panes.
+fn a_session_windows_only_tab_is_sent_as_a_tab() {
+    // Broken, this shows the whole session asked for (the session daemon
+    // then asks the person every time, even with nothing parked; it takes
+    // the parked panes along with the last tab by itself), or a tab move
+    // refused on a daemon that can move tabs but not panes.
     let (mut w, mut host, link, _m, _mhost, _b) = two_sessions();
     link.with(|s| s.features = MOVE_IN);
+    let tab = WireTab(w.active_tab().0 + FAKE_WIRE);
     run(&mut w, &mut host, "move_tab_to_window");
     assert_eq!(
         link.with(|s| s.moves_to.clone()),
-        [(SessionId(9), MoveWhat::Session(SessionId(3)), true, false)],
+        [(
+            SessionId(9),
+            MoveWhat::Tab {
+                session: SessionId(3),
+                tab
+            },
+            true,
+            false
+        )],
         "{:?}",
         w.banner()
     );
