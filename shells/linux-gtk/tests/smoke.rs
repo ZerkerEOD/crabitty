@@ -952,6 +952,76 @@ fn daily_driver_under_headless_cage() {
     }
 }
 
+/// Tabs between the ordinary windows of one process (`smoke_drags.rs`):
+/// by "Move Tab to Window…", dropped on the other window's strip, released
+/// outside every window, cancelled, with Escape, a window's only tab
+/// released outside; on X11 also one real pointer drag onto the desktop.
+fn check_tab_drag(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("tabs_ready"), "true true");
+    assert_eq!(run.want("second_window"), "true true");
+    let action = run.want("action_move");
+    assert!(
+        action.starts_with("ran=ok moved=true") && action.ends_with("alive=true"),
+        "the action moves the tab and its shell answers: {action}"
+    );
+    let onto = run.want("drop_onto");
+    for want in [
+        "begun=true",
+        "over=true",
+        "index=Some(0)",
+        "dropped=true",
+        "moved=true",
+        "first=true",
+        "alive=true",
+    ] {
+        assert!(onto.contains(want), "{want} in {onto}");
+    }
+    assert_eq!(run.want("foreign_drop"), "idle=true refused=true");
+    assert_eq!(run.want("drop_outside"), "opened=true a=1 alive=true");
+    assert_eq!(
+        run.want("drag_cancelled"),
+        "cancelled=true escape=true after_escape=true only_tab=true"
+    );
+    let real = run.want("real_drag");
+    if run.wayland {
+        assert_eq!(real, "skipped");
+    } else {
+        assert_eq!(
+            real, "ran=true new_window=true tabs=2 alive=true",
+            "a real pointer drag out of the window onto the desktop"
+        );
+    }
+}
+
+#[test]
+fn tab_drag_under_xvfb() {
+    // Broken, this shows a tab that does not move to another window of
+    // the process by the action or by a drop, a program that ends on the
+    // way, a drop outside that opens no window, or a cancelled drag that
+    // moves something.
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "tab_drag".into()));
+    let run = run_child("tab-drag-x11", XVFB, &env);
+    check_tab_drag(&run);
+}
+
+#[test]
+fn tab_drag_under_headless_cage() {
+    // Broken, this shows the same as under X11, for a Wayland display
+    // (without the real pointer drag: headless cage has no pointer).
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "tab_drag".into()));
+    let run = run_child("tab-drag-wayland", CAGE, &env);
+    check_tab_drag(&run);
+}
+
 /// Writes the image escape the images scenario `cat`s: a solid
 /// `IMAGE_W` x `IMAGE_H` RGBA image in the colour the scenario looks for,
 /// transmitted and displayed (`a=T`) in 4096-byte chunks, quiet.

@@ -28,6 +28,9 @@
 //!   with `SMOKE_CLOSE_IDLE=1` it then closes them as a person does, idle;
 //! - `layout`: applies a layout file of two tabs and a split through the
 //!   command line, and reports the window it opened;
+//! - `moves`: a second session window; a tab running a program moves to
+//!   it by "Move Tab to Window…", another one by a drop on its strip
+//!   through the handlers GTK calls during a drag; `ls` before and after;
 //! - `audit`: with the bundled audit log in the window and in the service,
 //!   the window shows the audit log's status, its History tab lists a
 //!   command of the session's pane with its stored output, and "Record This
@@ -410,6 +413,7 @@ pub(crate) fn scenario(shell: Rc<Shell>, _plan: Plan, lines: Lines) -> impl Futu
             "restored" => run.restored().await,
             "layout" => run.layout(&shell).await,
             "audit" => run.audit(&shell).await,
+            "moves" => run.moves(&shell).await,
             _ => run.leave(),
         }
     }
@@ -644,6 +648,78 @@ impl Run {
         if !unlocked || !press("close-all-question", "close-all-end") {
             self.close_windows();
         }
+    }
+
+    /// Tabs between two session windows of one session daemon: by the
+    /// action, then by a drop (`smoke_drags.rs`); every program keeps
+    /// running, as `ls` shows.
+    async fn moves(&self, a: &Rc<Shell>) {
+        use super::drags::{drag_out, drop_on_first_tab};
+        if !self.ready(a).await {
+            return self.leave();
+        }
+        // A second tab runs a program.
+        self.say("moves_new_tab", perform(a, "new_tab"));
+        let _ = wait(patient(10), || shape(a).0 == 2).await;
+        let _ = wait(patient(10), || at_prompt(a)).await;
+        type_text(a, "sleep 4242");
+        let before = self.ls_until(|j| j.contains("\"program\":\"sleep\"")).await;
+        self.say("moves_ls_before", &before);
+
+        // A second window, a session of its own.
+        self.say("moves_new_window", perform(a, "new_window"));
+        let two = wait(patient(20), || {
+            self.app.shells().len() == 2 && self.app.shells().iter().all(laid_out)
+        })
+        .await;
+        let Some(b) = self.app.shells().into_iter().find(|s| !Rc::ptr_eq(s, a)) else {
+            self.say("moves_window_b", "none");
+            return self.leave();
+        };
+        let _ = wait(patient(20), || at_prompt(&b)).await;
+        self.say("moves_window_a", describe(a));
+        self.say("moves_window_b", format!("{two} {}", describe(&b)));
+
+        // "Move Tab to Window…": the selected tab, with its program.
+        self.say("moves_action", perform(a, "move_tab_to_window"));
+        let moved = wait(patient(20), || shape(a).0 == 1 && shape(&b).0 == 2).await;
+        self.say(
+            "moves_after_action",
+            format!("{moved} a=[{}] b=[{}]", describe(a), describe(&b)),
+        );
+        let after = self
+            .ls_until(|j| j.contains("\"program\":\"sleep\"") && numbers(j, "tabs").contains(&2))
+            .await;
+        self.say("moves_ls_after_action", &after);
+
+        // A drop on the other window's strip: another tab with a program.
+        self.say("moves_new_tab_2", perform(a, "new_tab"));
+        let _ = wait(patient(10), || shape(a).0 == 2).await;
+        let _ = wait(patient(10), || at_prompt(a)).await;
+        type_text(a, "sleep 4343");
+        let _ = self
+            .ls_until(|j| j.matches("\"program\":\"sleep\"").count() >= 2)
+            .await;
+        self.app.tab_drag.fake.set(true);
+        drag_out(a);
+        let (over, index, dropped) = drop_on_first_tab(&self.app, &b);
+        let moved = wait(patient(20), || shape(a).0 == 1 && shape(&b).0 == 3).await;
+        self.app.tab_drag.fake.set(false);
+        self.say(
+            "moves_after_drop",
+            format!(
+                "{moved} over={over} index={index:?} dropped={dropped} a=[{}] b=[{}]",
+                describe(a),
+                describe(&b)
+            ),
+        );
+        let after = self
+            .ls_until(|j| {
+                j.matches("\"program\":\"sleep\"").count() >= 2 && numbers(j, "tabs").contains(&3)
+            })
+            .await;
+        self.say("moves_ls_after_drop", &after);
+        self.leave();
     }
 
     async fn held(&self, a: &Rc<Shell>) {

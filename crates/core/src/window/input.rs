@@ -768,9 +768,24 @@ impl TerminalWindow {
 
     /// Pointer events on the strip; returns whether they were the strip's.
     pub(super) fn strip_mouse(&mut self, host: &mut dyn Host, m: &MouseInput) -> bool {
+        if self.tab_drag_native() {
+            // The platform's drag has the pointer: what still comes here
+            // for it is not ours until `tab_drag_ended`. A new left press
+            // means the shell lost that drag: it is over, and the press is
+            // handled as any other.
+            if m.kind != MouseInputKind::Press(MouseButton::Left) {
+                return true;
+            }
+            self.tab_drag_reset(host);
+        }
         if let Some(dragged) = self.mouse.tab_drag {
             match m.kind {
                 MouseInputKind::Motion => {
+                    // Out of the strip: the platform's drag between
+                    // windows, when the shell has one.
+                    if self.tab_drag_leaves(host, dragged, m.x, m.y) {
+                        return true;
+                    }
                     if let Some(over) = self.strip_layout().tab_at_x(m.x)
                         && over != dragged
                         && let Some(to) = self.model.index_of(over)
@@ -785,7 +800,10 @@ impl TerminalWindow {
                         host.request_redraw();
                     }
                 }
-                MouseInputKind::Release(MouseButton::Left) => self.mouse.tab_drag = None,
+                MouseInputKind::Release(MouseButton::Left) => {
+                    self.mouse.tab_drag = None;
+                    self.mouse.tab_drag_out = super::tab_drag::DragOut::Inside;
+                }
                 _ => {}
             }
             return true;
@@ -821,6 +839,7 @@ impl TerminalWindow {
                     ChromeHit::Tab(id) => {
                         self.select_tab_id(host, id);
                         self.mouse.tab_drag = Some(id);
+                        self.mouse.tab_drag_out = super::tab_drag::DragOut::Inside;
                     }
                     ChromeHit::Drag if m.clicks >= 2 => host.toggle_maximize(),
                     ChromeHit::Drag => host.begin_move(),

@@ -9,6 +9,7 @@
 //! | `window.rs` | `GtkWindow`, `GtkGLArea` (`realize`, `render`, `unrealize`), controllers, title, `Host` impl, clipboard, prompts, menus |
 //! | `chrome.rs` | drawn caption decision (daily-driver spec 4.6), edge and state mappings |
 //! | `menu.rs` | `GtkPopoverMenu` models from the core's `MenuItem`s |
+//! | `tab_drag.rs` | a tab dragged between windows: GTK's drag and drop of a value only this process has |
 //! | `notify.rs` | desktop notifications over D-Bus (GIO), portal under Flatpak |
 //! | `placement.rs` | where a window is on the desktop: its monitor, and the desktop's adapter on a thread of its own |
 //! | `portal.rs` | the settings portal's colour scheme (light/dark) |
@@ -66,6 +67,7 @@ mod settings_ui;
 pub(crate) mod smoke;
 pub(crate) mod startup;
 mod sys;
+mod tab_drag;
 mod theme_chooser;
 mod timing;
 mod waker;
