@@ -629,7 +629,9 @@ fn a_window_attached_across_a_take_over_still_follows_the_layout() {
     });
 
     let _ = c.link.send_intent(Intent::NewTab(Launch::default()));
-    c.wait("the tab opened after the take-over shows", |c| c.tabs() == 5);
+    c.wait("the tab opened after the take-over shows", |c| {
+        c.tabs() == 5
+    });
     // The daemon's own count went on: a window of a build that cannot
     // start over (every build before this one) follows it too.
     let after = c.rev();
