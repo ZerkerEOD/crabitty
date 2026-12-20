@@ -1425,7 +1425,11 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::HOST_STATS
             | features::CONFIG_STATE
             | features::REMOTE_MARKS
+            | features::PANE_MOVES
     );
+    // Pane moves inside a session, a pane that arrives as a tab and a tab
+    // that lands at a place: bit 23, offered everywhere.
+    assert_eq!(features::PANE_MOVES, 1 << 23);
     // Bring here, who shows a session and the machine's figures: bits 29,
     // 30 and 31, offered everywhere (the daemon never grants the first to
     // a peer from another account).

@@ -2064,6 +2064,17 @@ impl Host for HostRef<'_> {
     /// The same, a greyed item with a reason drawn as a row of ours that
     /// shows the reason as its tooltip (`menu::tipped_row`).
     fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], x: f64, y: f64) {
+        // The labels as `show_menu` records them, then the reasons.
+        self.shell.record(|| {
+            let labels: Vec<&str> = items
+                .iter()
+                .filter_map(|i| match i {
+                    MenuItem::Action { label, .. } => Some(label.as_str()),
+                    MenuItem::Separator => None,
+                })
+                .collect();
+            format!("show_menu {}", labels.join("|"))
+        });
         self.shell.record(|| {
             let shown: Vec<&str> = tips.iter().flatten().map(String::as_str).collect();
             format!("show_menu_tipped {}", shown.join("|"))

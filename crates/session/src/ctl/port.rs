@@ -215,14 +215,17 @@ impl Live {
         // The overview's tree names the panes and tabs a pane or tab
         // target of a command that changes a layout resolves against.
         // `MOVE_IN` for `join`, `move-tab`, `move-pane` and `detach-pane`
-        // (a daemon without it refuses them before anything is sent).
+        // (a daemon without it refuses them before anything is sent);
+        // `PANE_MOVES` for a pane that becomes a tab, moves into another
+        // tab of its session or changes places with a neighbour.
         let mut f = features::ZSTD
             | features::TMUX_SESSIONS
             | features::HANDOVER
             | features::WHERE_AM_I_OFFERED
             | features::AUTOMATION
             | features::OVERVIEW
-            | features::MOVE_IN;
+            | features::MOVE_IN
+            | features::PANE_MOVES;
         if events {
             f |= features::EVENTS | features::COMMANDS;
         }

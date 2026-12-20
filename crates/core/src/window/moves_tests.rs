@@ -505,6 +505,8 @@ fn the_window_list_shows_every_other_window_and_moves_to_the_one_chosen() {
     // from it, or the tab given to another window than the one chosen.
     let (mut a, mut shell) = two_plain();
     let mut c = plain();
+    // Windows of one process never share a name; these were made apart.
+    assert!(c.set_window_name("third"));
     beside(&mut a, &mut c);
     run(&mut a, &mut shell, "move_tab_to_window");
     let p = a.palette().expect("the list");
@@ -1222,6 +1224,9 @@ fn plain_beside_session() -> (TerminalWindow, Shell, TerminalWindow, TestHost, F
     let mut p = plain();
     let mut shell = Shell::default();
     run(&mut p, &mut shell, "new_tab");
+    // The blank panes' own notices are taken now, so that a later wake
+    // does not put one over a line of the move.
+    p.on_wake(&mut shell, Instant::now());
     p.share_process_state(m.process.clone());
     p.reach_sync();
     m.reach_sync();

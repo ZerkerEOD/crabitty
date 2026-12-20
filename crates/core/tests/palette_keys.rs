@@ -56,8 +56,9 @@ fn actions_palette() -> Palette {
 fn typing_filters_and_enter_runs() {
     let mut p = actions_palette();
     assert!(p.rows().len() > PALETTE_ROWS, "every action listed");
-    type_str(&mut p, "spr");
-    assert_eq!(p.query, "spr");
+    // "spr" would also be the initials of Swap Pane Right.
+    type_str(&mut p, "splr");
+    assert_eq!(p.query, "splr");
     assert_eq!(p.rows()[0].action.as_str(), "split_right");
     assert_eq!(
         p.key(&named(NamedKey::Enter)),

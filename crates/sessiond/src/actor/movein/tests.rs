@@ -1235,6 +1235,24 @@ fn saved_and_loaded(log: &Log, sid: SessionId) -> crabitty_core::session_layout:
         .expect("the saved layout loads")
 }
 
+/// Waits until what was saved last for `sid` loads as `want`: the daemon
+/// saves a changed layout after it has told the clients, so a client's
+/// document can be here a moment before the save.
+fn assert_saved(log: &Log, sid: SessionId, want: &crabitty_core::session_layout::SessionLayout) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let got = saved_and_loaded(log, sid);
+        if &got == want {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "saved {got:?}\nlive {want:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn live(doc: &LayoutDoc) -> crabitty_core::session_layout::SessionLayout {
     crabitty_core::session_layout::SessionLayout::from_doc(
         doc,
@@ -1281,7 +1299,7 @@ fn pane_moves_inside_a_session_reach_every_client_and_are_saved() {
     assert_eq!(da.tabs, db.tabs, "both clients see the same tabs");
     assert_eq!(da.tabs[1].root.panes(), vec![p2]);
     assert_eq!(da.active_tab, da.tabs[1].id);
-    assert_eq!(saved_and_loaded(&log, sid), live(&db));
+    assert_saved(&log, sid, &live(&db));
     // Back into the first tab, below p1.
     let first = da.tabs[0].id;
     assert!(matches!(
@@ -1301,7 +1319,7 @@ fn pane_moves_inside_a_session_reach_every_client_and_are_saved() {
     let db = doc_where(&b, one_tab);
     assert_eq!(db.tabs[0].root.panes(), vec![p1, p2]);
     assert_eq!(db.tabs[0].focused, p2);
-    assert_eq!(saved_and_loaded(&log, sid), live(&db));
+    assert_saved(&log, sid, &live(&db));
     // Swapped with the pane above it.
     assert!(matches!(
         intent(
@@ -1317,7 +1335,7 @@ fn pane_moves_inside_a_session_reach_every_client_and_are_saved() {
     let swapped = |d: &LayoutDoc| d.tabs.len() == 1 && d.tabs[0].root.panes() == vec![p2, p1];
     let db = doc_where(&b, swapped);
     assert_eq!(db.tabs[0].focused, p2);
-    assert_eq!(saved_and_loaded(&log, sid), live(&db));
+    assert_saved(&log, sid, &live(&db));
     // Nothing up there now: refused with a sentence.
     match intent(
         &a,
