@@ -936,6 +936,17 @@ pub fn move_shown_stats_nested() -> Vec<ControlMsg> {
             state: BatteryState::Unknown,
         })),
         sample(None),
+        C::MoveIn {
+            call: 5,
+            into: MoveInto::Attached,
+            what: MoveWhat::TabAt {
+                session: SessionId(8),
+                tab: TabId(2),
+                index: 3,
+            },
+            select: true,
+            confirmed: false,
+        },
     ]
 }
 

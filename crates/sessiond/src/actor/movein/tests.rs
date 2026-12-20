@@ -1370,3 +1370,178 @@ fn pane_moves_inside_a_session_reach_every_client_and_are_saved() {
     assert_eq!(l, vec![(sid, 2)]);
     let _ = td.stop();
 }
+
+// ------------------------------------------------------- a tab at a place
+
+/// A session "dst" of three tabs (its first pane's tab, then two more),
+/// with a window attached to it that has seen its document: the session,
+/// its tabs in order and the window.
+fn three_tabs(td: &TestDaemon) -> (SessionId, Vec<TabId>, TestConn) {
+    let (dst, _) = detached(td, "dst");
+    new_tab(td, dst);
+    new_tab(td, dst);
+    let w = td.connect();
+    let doc = attach(&w, dst);
+    let _ = w.drain(Duration::from_millis(150));
+    (dst, doc.tabs.iter().map(|t| t.id).collect(), w)
+}
+
+/// Broken, this shows a tab dropped on a place in another window's tab
+/// row landing after the last tab whatever the place (or before it, or
+/// unselected), a place past the end refused instead of clamped, a pane
+/// of it ended or given a new id, or the answer naming another tab.
+#[test]
+fn a_tab_at_a_place_lands_there_selected() {
+    let (td, _log) = daemon();
+    let (src, _) = detached(&td, "src");
+    let (t1, p1) = new_tab(&td, src);
+    let (t2, p2) = new_tab(&td, src);
+    let (t3, p3) = new_tab(&td, src);
+    let (dst, before, w) = three_tabs(&td);
+    let m = td.connect();
+    // (tab, its pane, the place asked for, where it must stand)
+    for (call, (tab, pane, index, at)) in
+        [(t1, p1, 0, 0usize), (t2, p2, 2, 2), (t3, p3, u16::MAX, 5)]
+            .into_iter()
+            .enumerate()
+    {
+        let call = u32::try_from(call).unwrap() + 1;
+        let what = MoveWhat::TabAt {
+            session: src,
+            tab,
+            index,
+        };
+        let o = move_in(&m, call, MoveInto::Session(dst), what, true);
+        let MoveOutcome::Done {
+            session,
+            tabs,
+            panes,
+            source_ended,
+            ..
+        } = o
+        else {
+            panic!("{o:?}")
+        };
+        assert_eq!(session, dst);
+        assert_eq!(tabs, vec![tab], "the tab keeps its id");
+        assert_eq!(panes, vec![pane], "the pane keeps its id");
+        assert!(!source_ended);
+        let doc = doc_where(&w, |d| d.tabs.iter().any(|t| t.id == tab));
+        let order: Vec<TabId> = doc.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(order.iter().position(|t| *t == tab), Some(at), "{order:?}");
+        assert_eq!(doc.active_tab, tab, "selected");
+        assert!(!td.scripts().terminated(pane));
+    }
+    // The target's own tabs kept their order around the moved ones.
+    let v = td.connect();
+    let doc = attach(&v, dst);
+    let order: Vec<TabId> = doc.tabs.iter().map(|t| t.id).collect();
+    assert_eq!(
+        order,
+        vec![t1, before[0], t2, before[1], before[2], t3],
+        "{order:?}"
+    );
+    let _ = td.stop();
+}
+
+/// Broken, this shows the last tab of a session with parked panes taken
+/// to a place without the question that says the whole session goes, its
+/// parked panes left behind or ended, or the tab not at its place once
+/// the person agreed.
+#[test]
+fn the_last_tab_at_a_place_with_parked_panes_is_asked_for_then_moves_whole() {
+    let (td, _log) = daemon();
+    let (src, p1) = detached(&td, "src");
+    let c = td.connect();
+    let doc = attach(&c, src);
+    let tab = doc.tabs[0].id;
+    assert!(matches!(
+        intent(
+            &c,
+            1,
+            Intent::Split {
+                pane: p1,
+                axis: Axis::Vertical,
+                launch: Launch::default()
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let p2 = *td.scripts().started().last().unwrap();
+    assert!(matches!(
+        intent(
+            &c,
+            2,
+            Intent::Park {
+                pane: p2,
+                reason: ParkReason::User
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    c.send(ControlMsg::Detach);
+    let _ = c.closed_within(Duration::from_secs(5));
+    let (dst, before, w) = three_tabs(&td);
+    let m = td.connect();
+    let what = MoveWhat::TabAt {
+        session: src,
+        tab,
+        index: 1,
+    };
+    let o = move_in(&m, 1, MoveInto::Session(dst), what, false);
+    let MoveOutcome::NeedsConfirm(q) = &o else {
+        panic!("{o:?}")
+    };
+    assert!(q.contains("last tab of 'src'"), "{q}");
+    assert!(listed(&td).contains(&(src, 2)), "nothing moved");
+    let o = move_in(&m, 2, MoveInto::Session(dst), what, true);
+    assert!(
+        matches!(&o, MoveOutcome::Done { source_ended: true, panes, tabs, .. }
+            if panes.len() == 2 && *tabs == vec![tab]),
+        "{o:?}"
+    );
+    let doc = doc_where(&w, |d| d.tabs.iter().any(|t| t.id == tab));
+    let order: Vec<TabId> = doc.tabs.iter().map(|t| t.id).collect();
+    assert_eq!(order, vec![before[0], tab, before[1], before[2]]);
+    assert_eq!(doc.active_tab, tab);
+    assert!(
+        doc.tray.iter().any(|t| t.pane == p2),
+        "the parked pane came"
+    );
+    assert!(!td.scripts().terminated(p1) && !td.scripts().terminated(p2));
+    let _ = td.stop();
+}
+
+/// Broken, this shows a tab at a place moved past the rules of a tab:
+/// into its own session, a tab that is not there, by a read-only
+/// attachment; or a refusal that moved something.
+#[test]
+fn a_tab_at_a_place_follows_the_rules_of_a_tab_and_a_refusal_moves_nothing() {
+    let (td, _log) = daemon();
+    let (src, _) = detached(&td, "src");
+    let (tab, _) = new_tab(&td, src);
+    let (dst, _) = detached(&td, "dst");
+    let m = td.connect();
+    let what = |session, tab| MoveWhat::TabAt {
+        session,
+        tab,
+        index: 0,
+    };
+    let before = listed(&td);
+    let o = move_in(&m, 1, MoveInto::Session(src), what(src, tab), true);
+    assert_eq!(refusal(&o), (ErrorCode::Invalid, SAME.into()));
+    let o = move_in(
+        &m,
+        2,
+        MoveInto::Session(dst),
+        what(src, TabId(u64::MAX - 3)),
+        true,
+    );
+    assert_eq!(refusal(&o), (ErrorCode::NotFound, NO_TAB.into()));
+    let ro = td.connect();
+    attach_as(&ro, dst, Role::ReadOnly);
+    let o = move_in(&ro, 3, MoveInto::Attached, what(src, tab), true);
+    assert_eq!(refusal(&o), (ErrorCode::Forbidden, READ_ONLY.into()));
+    assert_eq!(listed(&td), before, "nothing moved");
+    let _ = td.stop();
+}

@@ -417,8 +417,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The connector the overview's links come from.
-fn connector() -> Option<Arc<dyn SessionConnector>> {
+/// The connector the overview's links come from (also the link a move to
+/// another window asks about the windows of other processes on).
+pub(super) fn connector() -> Option<Arc<dyn SessionConnector>> {
     #[cfg(test)]
     if let Some(c) = TEST_CONNECTOR.with(|c| c.borrow().clone()) {
         return Some(c);

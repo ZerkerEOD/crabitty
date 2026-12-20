@@ -949,7 +949,7 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 
 **Bring here** (feature `MOVE_IN`):
 - `MoveInto`: 0 `Attached` (the session of the asking attachment), 1 `Session(SessionId)` (for a connection that is not attached)
-- `MoveWhat`: 0 `Session(SessionId)` (every tab and parked pane of it), 1 `Tab { session: SessionId, tab: TabId }`, 2 `Pane { session: SessionId, pane: PaneId, beside: Option<PaneId>, axis: Option<Axis> }` (`beside`: the target's pane to split, `None` for its focused pane; `axis`: `None` for along the longer side), 3 `PaneAsTab { session: SessionId, pane: PaneId }` (the pane becomes a tab of its own in the target, where new tabs go; sent only to a daemon that granted `PANE_MOVES`; `Done.tabs` names that tab)
+- `MoveWhat`: 0 `Session(SessionId)` (every tab and parked pane of it), 1 `Tab { session: SessionId, tab: TabId }`, 2 `Pane { session: SessionId, pane: PaneId, beside: Option<PaneId>, axis: Option<Axis> }` (`beside`: the target's pane to split, `None` for its focused pane; `axis`: `None` for along the longer side), 3 `PaneAsTab { session: SessionId, pane: PaneId }` (the pane becomes a tab of its own in the target, where new tabs go; sent only to a daemon that granted `PANE_MOVES`; `Done.tabs` names that tab), 4 `TabAt { session: SessionId, tab: TabId, index: u16 }` (as `Tab` in every rule, and the tab then stands at `index` among the target's tabs, 0-based, clamped to the end; sent only to a daemon that granted `PANE_MOVES`)
 - `MoveOutcome`: 0 `Done { session: SessionId, name: String ≤ 64, tabs: Vec<TabId> (≤ 512), panes: Vec<PaneId> (≤ 1040), source_ended: bool }`, 1 `NeedsConfirm(String ≤ 4096)`, 2 `Refused { code: ErrorCode, text: String ≤ 4096 }`
 
 **Who shows a session** (feature `SHOWN`). Text another party chose is in
@@ -1309,7 +1309,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
 | 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
 | 22 | `PRELUDE` (a restored window as a session with what each pane shows first: allows `NewSessionLayout2`; never granted to a peer from another account) |
-| 23 | `PANE_MOVES` (pane moves: the intents `PaneToTab`, `JoinPane` and `SwapPane`, the `ManageOp` variants of the same names and `MoveWhat::PaneAsTab`; no kind of its own, the bit tells a client that it may send them; granted to peers from other accounts too, for the intents inside the session they were given) |
+| 23 | `PANE_MOVES` (pane moves: the intents `PaneToTab`, `JoinPane` and `SwapPane`, the `ManageOp` variants of the same names, `MoveWhat::PaneAsTab` and `MoveWhat::TabAt`; no kind of its own, the bit tells a client that it may send them; granted to peers from other accounts too, for the intents inside the session they were given) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`, with bit 27 `SharingStatus2`, and with bits 27 and 28 `SharingStatus3`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 | 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |

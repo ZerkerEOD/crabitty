@@ -956,8 +956,8 @@ impl SessionLink for AttachedSession {
     }
 
     /// Into another session of the same daemon, by its id; every id in
-    /// `what` is the daemon's. A pane that arrives as a tab needs a daemon
-    /// with pane moves.
+    /// `what` is the daemon's. A pane that arrives as a tab, and a tab that
+    /// lands at a place, need a daemon with pane moves.
     fn move_to(
         &self,
         into: SessionId,
@@ -965,7 +965,7 @@ impl SessionLink for AttachedSession {
         select: bool,
         confirmed: bool,
     ) -> Result<u32, CallRefused> {
-        if matches!(what, MoveWhat::PaneAsTab { .. }) {
+        if matches!(what, MoveWhat::PaneAsTab { .. } | MoveWhat::TabAt { .. }) {
             self.shared.may_call(features::PANE_MOVES, true)?;
         }
         self.move_call(MoveInto::Session(into), what, select, confirmed)

@@ -23,6 +23,9 @@
 //! - **All or nothing.** Both layouts are changed on copies through the
 //!   layout's take and put methods, which never end a pane; both are
 //!   committed only when both succeeded.
+//! - **A tab at a place** (`TabAt`, feature `PANE_MOVES`): every rule of
+//!   `Tab`; once it is in the target's copy it is moved to its place among
+//!   the target's tabs (clamped to the end), selected as `select` says.
 //! - **After.** `MovedIn` to the asker first, then the access-log record
 //!   (`moved`). A source left empty goes away: its clients that negotiated
 //!   the bit get `SessionMerged`, then the ordinary end (`Bye` with
@@ -35,10 +38,10 @@
 //! `winproto.rs`).
 
 use crabitty_core::layout::{PaneId as CorePane, TabId as CoreTab};
-use crabitty_core::session_layout::{Effect, IntentError, MoveCtx, axis_from_wire};
+use crabitty_core::session_layout::{Effect, IntentCtx, IntentError, MoveCtx, axis_from_wire};
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
-use crabitty_session_proto::intent::Axis;
+use crabitty_session_proto::intent::{Axis, Intent};
 use crabitty_session_proto::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{ByeReason, ControlMsg, ErrorCode};
 use crabitty_session_proto::text;
@@ -197,7 +200,11 @@ impl Actor {
         if !self.may_manage(conn) {
             return Err(refused(ErrorCode::Forbidden, NOT_ADMIN));
         }
-        // 2. The source and what of it.
+        // 2. The source and what of it; a tab's place in the target.
+        let place = match what {
+            MoveWhat::TabAt { index, .. } => Some(index),
+            _ => None,
+        };
         let (source, mut take) = match what {
             MoveWhat::Session(s) => (s, Take::Session),
             MoveWhat::Tab { session, tab } => (session, Take::Tab(CoreTab(tab.0))),
@@ -215,13 +222,8 @@ impl Actor {
                 },
             ),
             MoveWhat::PaneAsTab { session, pane } => (session, Take::PaneAsTab(CorePane(pane.0))),
-            // r9c: X fills this
-            MoveWhat::TabAt { .. } => {
-                return Err(refused(
-                    ErrorCode::Unsupported,
-                    "moving a tab to a place is not available in this build",
-                ));
-            }
+            // Every rule of a tab; the place is applied once it is in.
+            MoveWhat::TabAt { session, tab, .. } => (session, Take::Tab(CoreTab(tab.0))),
         };
         self.move_live(target)?;
         self.move_live(source)?;
@@ -363,6 +365,26 @@ impl Actor {
                     (sfx, fx, tabs, vec![pane])
                 }
             };
+        // A tab at a place: the one tab that went in (the last tab of a
+        // session with parked panes took its session along, which has that
+        // tab only) moves to its place, on the copy. Selection and focus
+        // stay as the put left them.
+        let mut dst_fx = dst_fx;
+        if let (Some(index), [tab]) = (place, tabs.as_slice()) {
+            let running = |_: CorePane| None;
+            let jobs = |_: CorePane| None;
+            let ctx = IntentCtx {
+                cols: dst.size.cols,
+                rows: dst.size.rows,
+                now_ms: now,
+                program_running: &running,
+                jobs: &jobs,
+            };
+            let fx = tl
+                .apply(&Intent::MoveTab { tab: *tab, index }, &ctx)
+                .map_err(layout_refusal)?;
+            dst_fx.extend(fx);
+        }
         let source_ended = sl.is_empty();
         if let Some(s) = self.sessions.get_mut(&source) {
             s.layout = sl;

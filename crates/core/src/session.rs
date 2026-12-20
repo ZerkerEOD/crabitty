@@ -956,8 +956,8 @@ pub trait SessionLink: Send {
     /// a pane's `beside` is the daemon's id of a pane of the target, or
     /// `None`. The answer arrives as [`SessionUpdate::MovedIn`] with the
     /// returned number. `Err` as [`SessionLink::move_in`]; also
-    /// `Unsupported` for [`MoveWhat::PaneAsTab`] from a daemon without
-    /// pane moves ([`SessionLink::pane_moves`]).
+    /// `Unsupported` for [`MoveWhat::PaneAsTab`] and [`MoveWhat::TabAt`]
+    /// from a daemon without pane moves ([`SessionLink::pane_moves`]).
     fn move_to(
         &self,
         into: crabitty_session_proto::ids::SessionId,

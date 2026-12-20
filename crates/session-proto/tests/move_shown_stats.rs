@@ -272,6 +272,18 @@ fn a_moves_answer_holds_at_most_its_name_sentence_and_lists() {
         select: false,
         confirmed: false,
     }));
+    // So does a tab with its place (the daemon clamps the place).
+    assert!(passes(&ControlMsg::MoveIn {
+        call: u32::MAX,
+        into: MoveInto::Session(SessionId(u64::MAX)),
+        what: MoveWhat::TabAt {
+            session: SessionId(u64::MAX),
+            tab: TabId(u64::MAX),
+            index: u16::MAX,
+        },
+        select: true,
+        confirmed: false,
+    }));
 }
 
 /// Broken, this shows the pane moves' bit moved onto another bit, or not

@@ -1,6 +1,7 @@
 //! Moving panes and tabs: inside the window (a pane to a tab of its own,
 //! into another tab, swapped with a neighbour) and to another open window
-//! of this process (a tab, or a pane that arrives there as a tab).
+//! (a tab, or a pane that arrives there as a tab; a tab dragged onto a
+//! place in another window's tab row lands at that place).
 //!
 //! Inside the window a move is a layout intent, applied as every intent is
 //! (`apply_intent`): by the window's own layout in an ordinary window, by
@@ -13,30 +14,72 @@
 //! - two ordinary windows: the tab leaves this window's layout with its
 //!   records and running panes ([`DetachedTab`]) and the shell hands it to
 //!   the other window ([`Host::move_tab_to_window`],
-//!   [`TerminalWindow::adopt_tab`]); when that fails, everything goes back.
+//!   [`TerminalWindow::adopt_tab`]); when that fails, everything goes back;
+//! - an ordinary window and a session window of this computer's session
+//!   daemon: the ordinary one becomes a session first (this window, as
+//!   Make This Window a Session does; the other, asked through the board
+//!   as the Sessions list asks), then the move is run again from what was
+//!   asked (its kind, the window, the place), never from ids, which the
+//!   hand-over changes;
+//! - a session window and a window of another process that shows a session
+//!   of the same session daemon (each window its own process): what
+//!   `SHOWN` says, asked once when the move runs on a link of the
+//!   overview's kind; the move goes through the daemon as above, and that
+//!   window is asked to come forward through the daemon (`RaiseView`).
 //!
 //! A window's only tab takes the whole window along, parked panes too, and
 //! the emptied window closes. No move ends a program or changes a pane's
 //! id; a move that cannot be done whole is not done and says why.
 
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
-use crabitty_session_proto::features::MOVE_IN;
-use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::features::{MOVE_IN, SHOWN};
+use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::intent::Intent;
 use crabitty_session_proto::move_in::{MoveOutcome, MoveWhat};
+use crabitty_session_proto::msg::ClientKind;
+use crabitty_session_proto::overview::TreeSession;
+use crabitty_session_proto::shown::ShownSession;
 
 use super::actions::intent_text;
 use super::model::{Model, wdir, wp, wt};
-use super::reach::{FocusAsk, Line};
+use super::reach::{ANSWER_WITHIN, FocusAsk, HandoverReport, Line};
 use super::services::DetachedTab;
-use super::{BannerKind, PaneState, TerminalWindow};
+use super::{Banner, BannerKind, PaneState, TerminalWindow};
 use crate::action::{ActionArg, ActionError};
 use crate::layout::{PaneId, TabId, WindowId};
 use crate::palette::Palette;
-use crate::session::{CallRefused, ConnectionState, Role, move_in_older, pane_moves_older};
+use crate::session::{
+    CallRefused, ConnectionState, OverviewAnswer, OverviewLink, OverviewTarget, OverviewTree, Role,
+    move_in_older, pane_moves_older, process_tag,
+};
 use crate::session_layout::{MovedSession, SessionLayout};
 use crate::{ConfirmRequest, Host, MenuItem, PromptId};
+
+#[cfg(test)]
+thread_local! {
+    /// What this thread's tests give a window that becomes a session for
+    /// a move, in place of a real hand-over: the hand-over's report, or
+    /// why it could not start. Taken once.
+    pub(super) static TEST_PROMOTE: std::cell::RefCell<
+        Option<Result<Receiver<HandoverReport>, String>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// How long a session window waits for its session daemon to say which
+/// windows of other processes show its sessions, before it lists the
+/// windows of its own process alone.
+const LOOK_WAIT: Duration = Duration::from_secs(3);
+/// How long the link of that question is kept for a raise afterwards
+/// (the list may stay open a while).
+const LOOK_KEEP: Duration = Duration::from_secs(300);
+/// How long a raise waits for the session daemon's answer before its link
+/// goes.
+const RAISE_WAIT: Duration = Duration::from_secs(5);
+/// How often a move that waits for a window to become a session looks
+/// whether it is one.
+const CHAIN_POLL: Duration = Duration::from_millis(200);
 
 /// The core pick list of a move (`Palette::core_pick`'s prompt).
 pub(super) const MOVE_PICK: u64 = 3;
@@ -49,8 +92,15 @@ pub const SWAP_ALONE: &str =
     "This pane is the only one in its tab, so there is no pane to swap it with.";
 /// The window has one tab.
 pub const NO_OTHER_TAB: &str = "This window has no other tab to move the pane into.";
-/// No other window of this program is open.
-pub const NO_OTHER_WINDOW: &str = "No other window is open.";
+/// No other window of this process can take it, and none of another
+/// process was asked about (an ordinary window, or a session daemon that
+/// cannot tell). Other windows may be open: each window opened as a
+/// separate program is out of this window's way unless both are sessions.
+pub const NO_OTHER_WINDOW: &str = "No other window can take it. A window opened as a separate \
+     program can take it only when both windows are sessions.";
+/// The session daemon was asked too, and no window of another process
+/// shows one of its sessions.
+pub const NONE_TAKES: &str = "No other window that can take it is open.";
 /// A read-only attachment.
 pub const READ_ONLY: &str = "This window is attached read-only, so nothing in it can move.";
 /// The window's session has ended.
@@ -76,12 +126,34 @@ pub const OTHER_DAEMON: &str =
     "That window shows a session of another session daemon, so it cannot take this.";
 /// A session window to another window of the same session.
 pub const SAME_SESSION: &str = "That window shows this same session, so this is there already.";
-/// An ordinary window to a session window.
-pub const PLAIN_TO_SESSION: &str = "This window is not a session and that one is. Make this \
-     window a session first with Make This Window a Session, then move it again.";
-/// A session window to an ordinary window.
-pub const SESSION_TO_PLAIN: &str = "That window is not a session. Make it a session first with \
-     Make This Window a Session in its menu, then move this again.";
+/// An ordinary window to a session window of another computer or
+/// account: this window could become a session of this computer only.
+pub const PLAIN_TO_REMOTE: &str = "That window shows a session of another computer or account, \
+     and this window can become a session of this computer only, so it cannot take this.";
+/// A session window of another computer or account to an ordinary
+/// window: that window could become a session of this computer only.
+pub const SESSION_TO_PLAIN_REMOTE: &str = "That window is not a session and can become one of \
+     this computer only, while this window's session is elsewhere, so it cannot take this.";
+/// An ordinary window that cannot become a session here, to a session
+/// window.
+pub const ME_CANNOT: &str = "This window cannot become a session here, so nothing can move \
+     from it to a session window.";
+/// This window becomes a session before the move.
+pub const MAKING_ME: &str = "Making this window a session first\u{2026} The move follows once it \
+     is one. To stop, choose Make This Window a Session again.";
+/// The other window becomes a session before the move.
+pub const MAKING_THEM: &str =
+    "Making that window a session first\u{2026} The move follows once it is one.";
+/// This window was told it is a session, and it did not become one (some
+/// of its panes could not move, or the session did not show in time).
+pub const ME_STAYED: &str = "This window did not become a session, so nothing moved.";
+/// The other window could not become a session.
+pub const THEM_FAILED: &str = "That window could not become a session, so nothing moved.";
+/// The other window did not become a session in time.
+pub const THEM_LATE: &str = "That window did not become a session in time, so nothing moved.";
+/// A move waits for a window to become a session.
+pub const CHAIN_WAITING: &str =
+    "A move is waiting for a window to become a session. Try again once it is one.";
 /// The shell cannot hand a tab to another window.
 pub const SHELL_CANNOT: &str = "This program cannot move a tab into another window here yet, so \
      it stayed where it was.";
@@ -106,6 +178,15 @@ pub const PICK_TAB: &str = "Move the pane to which tab?";
 pub const PICK_WINDOW_TAB: &str = "Move the tab to which window?";
 /// The list's heading for a pane going to another window.
 pub const PICK_WINDOW_PANE: &str = "Move the pane to which window?";
+
+/// What this window says when it could not become a session for a move.
+#[must_use]
+pub fn me_failed(why: &str) -> String {
+    format!(
+        "This window could not become a session, so nothing moved. {}",
+        sentence(why)
+    )
+}
 
 /// What the source window says once something moved to `name`.
 #[must_use]
@@ -182,25 +263,88 @@ pub(super) struct Take {
     pub(super) refusal: Option<&'static str>,
 }
 
+/// Where another window is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum To {
+    /// A window of this process.
+    Window(WindowId),
+    /// A window of another process that shows a session of this window's
+    /// session daemon: that daemon's view of it, to bring it forward.
+    Elsewhere(ClientId),
+}
+
+/// Which window becomes a session before a move between an ordinary
+/// window and a session window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum First {
+    /// This window (ordinary; the other is a session window).
+    Me,
+    /// The other window (ordinary; this one is a session window).
+    Them,
+}
+
 /// Another window as the list of a move shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Choice {
-    pub(super) id: WindowId,
+    pub(super) to: To,
     pub(super) name: String,
     pub(super) tabs: u32,
     /// Why it cannot take it; `None` when it can.
     pub(super) refusal: Option<String>,
     /// The daemon's id of its session (a session window).
     into: Option<SessionId>,
+    /// One of the two windows becomes a session first.
+    pub(super) first: Option<First>,
 }
 
 /// A move between two session windows, sent or to send again.
 #[derive(Clone, Debug)]
 struct Sent {
-    target: WindowId,
+    to: To,
     name: String,
     into: SessionId,
     what: MoveWhat,
+}
+
+/// The question to the session daemon about the windows of other
+/// processes, asked when a move to another window runs.
+struct Look {
+    kind: MoveKind,
+    link: Box<dyn OverviewLink>,
+    until: Instant,
+}
+
+/// The link a raise of a window of another process goes through, kept
+/// from the question until `until`.
+struct Raiser {
+    link: Box<dyn OverviewLink>,
+    until: Instant,
+    /// A raise was asked: the link goes with its answer.
+    raising: bool,
+}
+
+/// A move that waits for a window to become a session. Only what was
+/// asked is kept: the hand-over changes the ids of this window's tabs and
+/// panes, and the move is run again from the start once it is done.
+#[derive(Debug)]
+struct Chain {
+    kind: MoveKind,
+    target: WindowId,
+    at: Option<usize>,
+    step: Step,
+    /// When it gives up; `None` while this window's hand-over runs (it
+    /// always reports).
+    until: Option<Instant>,
+}
+
+#[derive(Debug)]
+enum Step {
+    /// This window is becoming a session: its hand-over's report.
+    Me(Receiver<HandoverReport>),
+    /// This window is a session now: its layout and link are awaited.
+    MeBound,
+    /// The other window was asked; `busy` once it was seen becoming one.
+    Them { busy: bool },
 }
 
 /// The list a move opened.
@@ -216,11 +360,14 @@ enum Pick {
 }
 
 /// What the window keeps of its moves.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct MoveState {
     pick: Option<Pick>,
     calls: Vec<(u32, Sent)>,
     asks: Vec<(PromptId, Sent)>,
+    look: Option<Look>,
+    raiser: Option<Raiser>,
+    chain: Option<Chain>,
 }
 
 /// `why` as a sentence: a capital first letter and a full stop.
@@ -287,6 +434,9 @@ impl TerminalWindow {
                 return Some(pane_moves_older());
             }
         }
+        if kind.to_window() && self.moves.chain.is_some() {
+            return Some(CHAIN_WAITING.into());
+        }
         let single = self.model.active_tab().tree().is_single();
         match kind {
             MoveKind::PaneToTab if single => Some(ONLY_PANE.into()),
@@ -297,13 +447,19 @@ impl TerminalWindow {
     }
 
     /// [`move_refusal`](Self::move_refusal), and for a move to another
-    /// window: no other window, or the only other one cannot take it.
+    /// window: no other window, or the only other one cannot take it. A
+    /// session window that asks its session daemon about the windows of
+    /// other processes when the move runs is not greyed for its own
+    /// process's windows.
     pub(super) fn menu_move_refusal(&self, kind: MoveKind) -> Option<String> {
         if let Some(why) = self.move_refusal(kind) {
             return Some(why);
         }
         if kind.to_window() {
             let choices = self.window_choices();
+            if self.wants_look(&choices) {
+                return None;
+            }
             match choices.as_slice() {
                 [] => return Some(NO_OTHER_WINDOW.into()),
                 [one] => return one.refusal.clone(),
@@ -354,7 +510,8 @@ impl TerminalWindow {
     }
 
     /// The other windows of this process, each with why it cannot take a
-    /// tab or a pane of this window.
+    /// tab or a pane of this window, or which of the two becomes a session
+    /// first.
     pub(super) fn window_choices(&self) -> Vec<Choice> {
         let me = self.id;
         let mine = self.overview_session();
@@ -362,42 +519,87 @@ impl TerminalWindow {
         lines
             .into_iter()
             .filter(|l| l.id != me)
-            .map(|l| Choice {
-                id: l.id,
-                name: label_name(&l.name),
-                tabs: l.tabs,
-                refusal: self.take_refusal(&l, mine.as_ref()),
-                into: l.take.session,
+            .map(|l| {
+                let (refusal, first) = self.take_refusal(&l, mine.as_ref());
+                Choice {
+                    to: To::Window(l.id),
+                    name: label_name(&l.name),
+                    tabs: l.tabs,
+                    refusal,
+                    into: l.take.session,
+                    first,
+                }
             })
             .collect()
     }
 
-    /// Why the window of `line` cannot take a tab or a pane of this one.
+    /// Why the window of `line` cannot take a tab or a pane of this one;
+    /// else which of the two becomes a session first, if one must.
     fn take_refusal(
         &self,
         line: &Line,
         mine: Option<&super::overview_model::SessionKey>,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<First>) {
         if let Some(why) = line.take.refusal {
-            return Some(why.into());
+            return (Some(why.into()), None);
         }
+        let local = |k: Option<&super::overview_model::SessionKey>| {
+            k.is_some_and(|k| k.daemon == OverviewTarget::Local)
+        };
         match (self.session.is_some(), line.session) {
-            (false, false) => None,
-            (false, true) => Some(PLAIN_TO_SESSION.into()),
-            (true, false) => Some(SESSION_TO_PLAIN.into()),
+            (false, false) => (None, None),
+            // This window becomes a session of this computer's session
+            // daemon, as Make This Window a Session makes it.
+            (false, true) if !local(line.overview.session.as_ref()) => {
+                (Some(PLAIN_TO_REMOTE.into()), None)
+            }
+            (false, true) if !self.can_become_session() => (Some(ME_CANNOT.into()), None),
+            (false, true) => (None, Some(First::Me)),
+            // That window becomes a session of this computer's daemon: only
+            // a session of that daemon can move into it.
+            (true, false) if !local(mine) => (Some(SESSION_TO_PLAIN_REMOTE.into()), None),
+            (true, false) => (None, Some(First::Them)),
             (true, true) => match (mine, line.overview.session.as_ref()) {
                 (Some(a), Some(b)) if a.daemon == b.daemon => {
                     if a.name == b.name {
-                        Some(SAME_SESSION.into())
+                        (Some(SAME_SESSION.into()), None)
                     } else if line.take.session.is_none() {
-                        Some(TARGET_NOT_CONNECTED.into())
+                        (Some(TARGET_NOT_CONNECTED.into()), None)
                     } else {
-                        None
+                        (None, None)
                     }
                 }
-                _ => Some(OTHER_DAEMON.into()),
+                _ => (Some(OTHER_DAEMON.into()), None),
             },
         }
+    }
+
+    /// Whether this ordinary window can become a session here (a way to
+    /// the session daemon is installed).
+    fn can_become_session(&self) -> bool {
+        #[cfg(test)]
+        if TEST_PROMOTE.with(|t| t.borrow().is_some()) {
+            return true;
+        }
+        self.handover_possible()
+    }
+
+    /// Whether a move to another window asks the session daemon about the
+    /// windows of other processes first: a session window whose daemon
+    /// says who shows its sessions (`SHOWN`), unless exactly one window of
+    /// this process can take it (the menu then names it and the move goes
+    /// at once).
+    fn wants_look(&self, choices: &[Choice]) -> bool {
+        if matches!(choices, [one] if one.refusal.is_none()) {
+            return false;
+        }
+        let Some(s) = self.session.as_ref() else {
+            return false;
+        };
+        s.link.features() & SHOWN != 0
+            && s.link.guest_of().is_none()
+            && self.overview_session().is_some()
+            && super::overview::connector().is_some()
     }
 
     /// The other tabs of this window: id and title.
@@ -439,7 +641,7 @@ impl TerminalWindow {
         let refusal = self.menu_move_refusal(kind);
         let choices = self.window_choices();
         let named = match choices.as_slice() {
-            [one] if refusal.is_none() => Some(one.name.clone()),
+            [one] if refusal.is_none() && one.refusal.is_none() => Some(one.name.clone()),
             _ => None,
         };
         let (label, id) = match (kind, named) {
@@ -531,30 +733,46 @@ impl TerminalWindow {
                 }
             }
             MoveKind::PaneToWindow | MoveKind::TabToWindow => {
-                let mut choices = self.window_choices();
-                if choices.is_empty() {
-                    self.move_says(host, NO_OTHER_WINDOW.into());
-                } else if choices.len() == 1 {
-                    let one = choices.remove(0);
-                    match one.refusal.clone() {
-                        Some(why) => self.move_says(host, why),
-                        None => self.move_to_window(host, kind, one),
-                    }
-                } else {
-                    let rows = choices
-                        .iter()
-                        .map(|c| (choice_row(c), String::new()))
-                        .collect::<Vec<_>>();
-                    let header = if kind == MoveKind::TabToWindow {
-                        PICK_WINDOW_TAB
-                    } else {
-                        PICK_WINDOW_PANE
-                    };
-                    self.open_move_pick(host, header, &rows, Pick::Windows { kind, choices });
+                let choices = self.window_choices();
+                if !(self.wants_look(&choices) && self.look_elsewhere(host, kind)) {
+                    self.offer_windows(host, kind, choices, false);
                 }
             }
         }
         Some(Ok(()))
+    }
+
+    /// The windows a move of `kind` can go to: none (why), one (it goes
+    /// there at once, or why not), or the list. `asked`: the session
+    /// daemon was asked about the windows of other processes too.
+    fn offer_windows(
+        &mut self,
+        host: &mut dyn Host,
+        kind: MoveKind,
+        mut choices: Vec<Choice>,
+        asked: bool,
+    ) {
+        if choices.is_empty() {
+            let why = if asked { NONE_TAKES } else { NO_OTHER_WINDOW };
+            self.move_says(host, why.into());
+        } else if choices.len() == 1 {
+            let one = choices.remove(0);
+            match one.refusal.clone() {
+                Some(why) => self.move_says(host, why),
+                None => self.move_to_window(host, kind, one, None),
+            }
+        } else {
+            let rows = choices
+                .iter()
+                .map(|c| (choice_row(c), String::new()))
+                .collect::<Vec<_>>();
+            let header = if kind == MoveKind::TabToWindow {
+                PICK_WINDOW_TAB
+            } else {
+                PICK_WINDOW_PANE
+            };
+            self.open_move_pick(host, header, &rows, Pick::Windows { kind, choices });
+        }
     }
 
     /// Says why a move did not happen: the window's warning line.
@@ -660,41 +878,91 @@ impl TerminalWindow {
                     self.move_says(host, why);
                     return;
                 }
-                if let Some(why) = self.move_refusal(kind) {
-                    self.move_says(host, why);
-                    return;
-                }
-                // What the board says now, not when the list opened.
-                match self
-                    .window_choices()
-                    .into_iter()
-                    .find(|c| c.id == chosen.id)
-                {
-                    None => self.move_says(host, WINDOW_GONE.into()),
-                    Some(Choice {
-                        refusal: Some(why), ..
-                    }) => self.move_says(host, why),
-                    Some(now) => self.move_to_window(host, kind, now),
+                match chosen.to {
+                    // The session daemon checks a window of another
+                    // process when the move arrives.
+                    To::Elsewhere(_) => match self.move_refusal(kind) {
+                        Some(why) => self.move_says(host, why),
+                        None => self.move_to_window(host, kind, chosen, None),
+                    },
+                    To::Window(id) => self.move_to_target(host, kind, id, None, false),
                 }
             }
         }
     }
 
+    /// Moves what `kind` moves to the window `target` of this process, as
+    /// the board says it is now (`at`: the place among its tabs). `again`:
+    /// the move runs again after a window became a session, and must not
+    /// ask for that once more.
+    fn move_to_target(
+        &mut self,
+        host: &mut dyn Host,
+        kind: MoveKind,
+        target: WindowId,
+        at: Option<usize>,
+        again: bool,
+    ) {
+        if let Some(why) = self.move_refusal(kind) {
+            self.move_says(host, why);
+            return;
+        }
+        match self
+            .window_choices()
+            .into_iter()
+            .find(|c| c.to == To::Window(target))
+        {
+            None => self.move_says(host, WINDOW_GONE.into()),
+            Some(Choice {
+                refusal: Some(why), ..
+            }) => self.move_says(host, why),
+            Some(Choice { first: Some(f), .. }) if again => {
+                let why = match f {
+                    First::Me => ME_STAYED,
+                    First::Them => THEM_FAILED,
+                };
+                self.move_says(host, why.into());
+            }
+            Some(c) => self.move_to_window(host, kind, c, at),
+        }
+    }
+
     // ------------------------------------------------- to another window
 
-    /// Moves the pane or the tab (`kind`) to the window `to`.
-    fn move_to_window(&mut self, host: &mut dyn Host, kind: MoveKind, to: Choice) {
-        let out = self.out_of(kind);
-        if self.session.is_some() {
-            self.move_session(host, out, to);
-        } else {
-            self.move_plain(host, out, &to);
+    /// Moves the pane or the tab (`kind`) to the window `to`, at `at`
+    /// among its tabs (`None`: after the last). When one of the two windows
+    /// must become a session first, that starts, and the move runs again
+    /// once it is one.
+    fn move_to_window(
+        &mut self,
+        host: &mut dyn Host,
+        kind: MoveKind,
+        to: Choice,
+        at: Option<usize>,
+    ) {
+        if matches!(to.to, To::Window(_)) {
+            self.drop_idle_raiser();
+        }
+        match (to.first, to.to) {
+            (Some(First::Me), To::Window(target)) => self.chain_me(host, kind, target, at),
+            (Some(First::Them), To::Window(target)) => self.chain_them(host, kind, target, at),
+            (Some(_), To::Elsewhere(_)) => self.move_says(host, WINDOW_GONE.into()),
+            (None, _) => {
+                let out = self.out_of(kind);
+                if self.session.is_some() {
+                    self.move_session(host, out, to, at);
+                } else {
+                    self.move_plain(host, out, &to, at);
+                }
+            }
         }
     }
 
     /// Between two session windows of one daemon: the daemon moves it
-    /// into the other window's session, which selects it.
-    fn move_session(&mut self, host: &mut dyn Host, out: Out, to: Choice) {
+    /// into the other window's session, which selects it; a tab with a
+    /// place lands there (`TabAt`, a daemon with pane moves; another
+    /// daemon puts it after the last tab).
+    fn move_session(&mut self, host: &mut dyn Host, out: Out, to: Choice, at: Option<usize>) {
         let Some(into) = to.into else {
             self.move_says(host, TARGET_NOT_CONNECTED.into());
             return;
@@ -706,19 +974,22 @@ impl TerminalWindow {
             self.move_says(host, NOT_CONNECTED.into());
             return;
         };
+        let placed = s.link.pane_moves();
+        let tab_what = |tab| match at {
+            Some(i) if placed => MoveWhat::TabAt {
+                session: me,
+                tab,
+                index: u16::try_from(i).unwrap_or(u16::MAX),
+            },
+            _ => MoveWhat::Tab { session: me, tab },
+        };
         // A window's only tab goes as a tab: the daemon takes the parked
         // panes along (and asks first) when there are any, and the session
         // ends once it is empty. Asking for the whole session would make
         // the daemon ask every time.
         let what = match out {
-            Out::Whole => s
-                .link
-                .daemon_tab(self.active_tab())
-                .map(|tab| MoveWhat::Tab { session: me, tab }),
-            Out::Tab(t) => s
-                .link
-                .daemon_tab(t)
-                .map(|tab| MoveWhat::Tab { session: me, tab }),
+            Out::Whole => s.link.daemon_tab(self.active_tab()).map(tab_what),
+            Out::Tab(t) => s.link.daemon_tab(t).map(tab_what),
             Out::Pane(p) => s
                 .link
                 .daemon_pane(p)
@@ -729,7 +1000,7 @@ impl TerminalWindow {
             return;
         };
         let sent = Sent {
-            target: to.id,
+            to: to.to,
             name: to.name,
             into,
             what,
@@ -743,7 +1014,10 @@ impl TerminalWindow {
         let Some(s) = self.session.as_ref() else {
             return;
         };
-        let pane = matches!(sent.what, MoveWhat::PaneAsTab { .. });
+        let pane = matches!(
+            sent.what,
+            MoveWhat::PaneAsTab { .. } | MoveWhat::TabAt { .. }
+        );
         // Never sent to a daemon that cannot.
         if pane && !s.link.pane_moves() {
             self.move_says(host, pane_moves_older());
@@ -778,7 +1052,10 @@ impl TerminalWindow {
         let (_, sent) = self.moves.calls.remove(at);
         match outcome {
             MoveOutcome::Done { .. } => {
-                self.raise_window(host, sent.target);
+                match sent.to {
+                    To::Window(target) => self.raise_window(host, target),
+                    To::Elsewhere(client) => self.raise_elsewhere(host, sent.into, client),
+                }
                 self.move_toast(host, moved_to(&sent.name));
             }
             MoveOutcome::NeedsConfirm(text) => {
@@ -814,16 +1091,23 @@ impl TerminalWindow {
     }
 
     /// A tab dragged onto the window `target` (`tab_drag_ended`): the
-    /// active tab moves there as `move_tab_to_window` moves it, and lands
-    /// at `index` among that window's tabs (`None`: after the last).
-    // r9c: X fills this
+    /// active tab moves there as `move_tab_to_window` moves it, with the
+    /// same checks, sentences, questions and answers, and lands at `index`
+    /// among that window's tabs (`None`: after the last). A window that
+    /// is not in this process's list, or cannot take it, gets the
+    /// sentence and nothing moves.
     pub(super) fn drop_tab_on_window(
         &mut self,
         host: &mut dyn Host,
         target: WindowId,
         index: Option<usize>,
     ) {
-        let _ = (host, target, index);
+        if target == self.id {
+            // Dropped where it came from: the strip reorders, nothing
+            // moves to another window.
+            return;
+        }
+        self.move_to_target(host, MoveKind::TabToWindow, target, index, false);
     }
 
     /// Asks the window `target` of this process to come to the front.
@@ -833,10 +1117,40 @@ impl TerminalWindow {
             .with_windows(|b| b.ask_focus(target, FocusAsk::Session(None), token));
     }
 
+    /// Asks the session daemon to bring the window of another process that
+    /// shows `session` (its view `client`) to the front, with this
+    /// window's right to take the focus where the desktop hands one out.
+    fn raise_elsewhere(&mut self, host: &mut dyn Host, session: SessionId, client: ClientId) {
+        let token = host.grant_activation();
+        let now = Instant::now();
+        let Some(r) = self.moves.raiser.as_mut() else {
+            return;
+        };
+        if r.link.raise_view(session, client, token, None).is_ok() {
+            r.raising = true;
+            r.until = now + RAISE_WAIT;
+            host.schedule_wake(r.until);
+        } else {
+            self.moves.raiser = None;
+        }
+    }
+
+    /// The link kept for a raise goes when no raise waits on it.
+    fn drop_idle_raiser(&mut self) {
+        if self.moves.raiser.as_ref().is_some_and(|r| !r.raising) {
+            self.moves.raiser = None;
+        }
+    }
+
     /// Between two ordinary windows of this process: the tab leaves with
-    /// its running panes and the shell hands it to the other window; when
-    /// that fails, everything is back where it was.
-    fn move_plain(&mut self, host: &mut dyn Host, out: Out, to: &Choice) {
+    /// its running panes and the shell hands it to the other window, which
+    /// puts it at `at` among its tabs; when that fails, everything is back
+    /// where it was.
+    fn move_plain(&mut self, host: &mut dyn Host, out: Out, to: &Choice, at: Option<usize>) {
+        let To::Window(target) = to.to else {
+            self.move_says(host, WINDOW_GONE.into());
+            return;
+        };
         let now = Instant::now();
         let waker = self.pane().waker().clone();
         let title = match out {
@@ -878,7 +1192,7 @@ impl TerminalWindow {
             .filter_map(|p| self.panes.remove(&p).map(|st| (p, st)))
             .collect();
         let detached = match DetachedTab::moving(moved, panes, title, self.file_config.clone()) {
-            Ok(d) => d,
+            Ok(d) => d.at(at),
             Err(panes) => {
                 self.put_back(host, panes, saved, now);
                 self.move_says(host, PART_GONE.into());
@@ -887,9 +1201,9 @@ impl TerminalWindow {
         };
         self.mouse.selecting = None;
         self.link = super::LinkState::default();
-        match host.move_tab_to_window(to.id, detached) {
+        match host.move_tab_to_window(target, detached) {
             Ok(()) => {
-                self.raise_window(host, to.id);
+                self.raise_window(host, target);
                 if out == Out::Whole {
                     // Nothing of this window is left: a blank pane holds its
                     // place until the shell closes it.
@@ -939,11 +1253,12 @@ impl TerminalWindow {
     }
 
     /// Takes a tab that another ordinary window of this process gave up
-    /// (`move_tab_to_window`, `move_pane_to_window`): it comes after the
-    /// tabs, selected, its panes running on with this window's waker; its
-    /// parked panes join the tray. `Err` gives it back untouched: this
-    /// window is a session or becoming one, or its layout cannot take it
-    /// (the limits of tabs, panes and parked panes).
+    /// (`move_tab_to_window`, `move_pane_to_window`, a tab dropped here):
+    /// it comes after the tabs, or at the place it carries, selected, its
+    /// panes running on with this window's waker; its parked panes join
+    /// the tray. `Err` gives it back untouched: this window is a session
+    /// or becoming one, or its layout cannot take it (the limits of tabs,
+    /// panes and parked panes).
     pub fn adopt_tab(&mut self, host: &mut dyn Host, tab: DetachedTab) -> Result<(), DetachedTab> {
         if self.session.is_some() || self.handover_busy() || self.reach_handing_over() {
             return Err(tab);
@@ -961,6 +1276,14 @@ impl TerminalWindow {
             self.model.restore(saved);
             return Err(tab);
         }
+        if let Some(index) = tab.place() {
+            // In, then to its place (clamped); it stays selected.
+            let to_place = Intent::MoveTab {
+                tab: wt(tab.id()),
+                index: u16::try_from(index).unwrap_or(u16::MAX),
+            };
+            let _ = self.model.apply(&to_place, &self.panes, now);
+        }
         for (id, mut st) in tab.into_panes() {
             st.pane.set_waker(waker.clone());
             st.last_drawn = None;
@@ -972,18 +1295,351 @@ impl TerminalWindow {
         self.reach_sync();
         Ok(())
     }
+
+    // ------------------------------------- windows of other processes
+
+    /// Asks the session daemon which windows of other processes show its
+    /// sessions; the move goes on with the answer (`moves_wake`). `false`
+    /// when it cannot be asked (no link of the overview's kind): the move
+    /// goes on with this process's windows alone.
+    fn look_elsewhere(&mut self, host: &mut dyn Host, kind: MoveKind) -> bool {
+        let Some(key) = self.overview_session() else {
+            return false;
+        };
+        let Some(connector) = super::overview::connector() else {
+            return false;
+        };
+        let waker = self.pane().waker().clone();
+        let Ok(mut link) = connector.overview(key.daemon, waker) else {
+            return false;
+        };
+        link.ask_tree(false);
+        let until = Instant::now() + LOOK_WAIT;
+        self.moves.raiser = None;
+        self.moves.look = Some(Look { kind, link, until });
+        host.schedule_wake(until);
+        true
+    }
+
+    /// The sessions of this window's daemon that a window of another
+    /// process shows, as rows of a move's list: each session once, with
+    /// the view to bring forward (one that said it can be, where there is
+    /// one). Left out: this window's own session, sessions a window of
+    /// this process shows (they have their rows), saved sessions, and
+    /// views that are not windows, not connected or of this process.
+    fn elsewhere_rows(&self, sessions: &[TreeSession], shown: &[ShownSession]) -> Vec<Choice> {
+        let Some(s) = self.session.as_ref() else {
+            return Vec::new();
+        };
+        let me = s.link.daemon_session();
+        let Some(mine) = self.overview_session() else {
+            return Vec::new();
+        };
+        let here: Vec<SessionId> = self
+            .process
+            .with_windows(|b| b.lines())
+            .into_iter()
+            .filter(|l| {
+                l.overview
+                    .session
+                    .as_ref()
+                    .is_some_and(|k| k.daemon == mine.daemon)
+            })
+            .filter_map(|l| l.take.session)
+            .collect();
+        let tag = process_tag();
+        let mut rows: Vec<Choice> = Vec::new();
+        for x in shown {
+            if Some(x.session) == me
+                || here.contains(&x.session)
+                || rows.iter().any(|r| r.into == Some(x.session))
+            {
+                continue;
+            }
+            let Some(info) = sessions
+                .iter()
+                .map(|t| &t.info)
+                .find(|i| i.id == x.session && !i.dormant)
+            else {
+                continue;
+            };
+            let mut views = x.views.iter().filter(|v| {
+                v.kind == ClientKind::Gui && v.connected && v.process.is_some_and(|p| p != tag)
+            });
+            let Some(first) = views.next() else {
+                continue;
+            };
+            let view = std::iter::once(first)
+                .chain(views)
+                .find(|v| v.raise)
+                .unwrap_or(first);
+            rows.push(Choice {
+                to: To::Elsewhere(view.client),
+                name: label_name(&info.name),
+                tabs: info.tabs,
+                refusal: info.tmux.then(|| TARGET_TMUX.to_owned()),
+                into: Some(x.session),
+                first: None,
+            });
+        }
+        rows
+    }
+
+    /// Once per wake: the session daemon's answer about the windows of
+    /// other processes (the move goes on), a raise's answer (its link
+    /// goes), and a move that waits for a window to become a session.
+    /// Returns whether to redraw.
+    pub(super) fn moves_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let mut redraw = false;
+        if let Some(look) = self.moves.look.as_mut() {
+            let mut tree = None;
+            let mut shown = None;
+            for a in look.link.take_answers() {
+                match a {
+                    OverviewAnswer::Tree(t) => tree = Some(t),
+                    OverviewAnswer::Shown(s) => shown = Some(s),
+                    _ => {}
+                }
+            }
+            if tree.is_some() || now >= look.until {
+                redraw = true;
+                if let Some(look) = self.moves.look.take() {
+                    // Only a tree with who shows its sessions answers the
+                    // question; without it nothing is known of other
+                    // processes.
+                    let (rows, asked) = match (tree, shown) {
+                        (Some(Ok(OverviewTree::Tree { sessions, .. })), Some(list)) => {
+                            (self.elsewhere_rows(&sessions, &list), true)
+                        }
+                        _ => (Vec::new(), false),
+                    };
+                    if !rows.is_empty() {
+                        self.moves.raiser = Some(Raiser {
+                            link: look.link,
+                            until: now + LOOK_KEEP,
+                            raising: false,
+                        });
+                        host.schedule_wake(now + LOOK_KEEP);
+                    }
+                    let mut choices = self.window_choices();
+                    choices.extend(rows);
+                    match self.move_refusal(look.kind) {
+                        Some(why) => self.move_says(host, why),
+                        None => self.offer_windows(host, look.kind, choices, asked),
+                    }
+                }
+            }
+        }
+        if let Some(r) = self.moves.raiser.as_mut() {
+            let answered = r
+                .link
+                .take_answers()
+                .iter()
+                .any(|a| matches!(a, OverviewAnswer::RaiseDone { .. }));
+            if (r.raising && answered) || now >= r.until {
+                self.moves.raiser = None;
+            }
+        }
+        redraw | self.chain_wake(host, now)
+    }
+
+    // ------------------------- an ordinary window beside a session window
+
+    /// This ordinary window becomes a session of this computer's session
+    /// daemon, as Make This Window a Session makes it, and the move runs
+    /// again once it is one. If that cannot start, nothing moves.
+    fn chain_me(
+        &mut self,
+        host: &mut dyn Host,
+        kind: MoveKind,
+        target: WindowId,
+        at: Option<usize>,
+    ) {
+        match self.chain_promote(host) {
+            Err(why) => self.move_says(host, me_failed(&why)),
+            Ok(report) => {
+                self.moves.chain = Some(Chain {
+                    kind,
+                    target,
+                    at,
+                    step: Step::Me(report),
+                    until: None,
+                });
+                self.banner = Some(Banner {
+                    text: MAKING_ME.into(),
+                    until: None,
+                });
+                host.schedule_wake(Instant::now() + CHAIN_POLL);
+                host.request_redraw();
+            }
+        }
+    }
+
+    /// The hand-over of `chain_me`: the report of its outcome, or why it
+    /// did not start.
+    fn chain_promote(&mut self, host: &mut dyn Host) -> Result<Receiver<HandoverReport>, String> {
+        #[cfg(test)]
+        if let Some(r) = TEST_PROMOTE.with(|t| t.borrow_mut().take()) {
+            return r;
+        }
+        let name = self.proposed_session_name();
+        self.handover_start_named(host, super::promote::Then::Keep, Some(name))
+            .map_err(|e| match e {
+                ActionError::Unavailable(why) => why.to_owned(),
+                e => e.to_string(),
+            })?;
+        Ok(self.reach_report(None))
+    }
+
+    /// The ordinary window `target` is asked to become a session (as the
+    /// Sessions list asks another window), and the move runs once its line
+    /// on the board shows a session of this daemon; after
+    /// [`ANSWER_WITHIN`] it gives up.
+    fn chain_them(
+        &mut self,
+        host: &mut dyn Host,
+        kind: MoveKind,
+        target: WindowId,
+        at: Option<usize>,
+    ) {
+        if !self.process.with_windows(|b| b.ask(target)) {
+            self.move_says(host, WINDOW_GONE.into());
+            return;
+        }
+        let now = Instant::now();
+        self.moves.chain = Some(Chain {
+            kind,
+            target,
+            at,
+            step: Step::Them { busy: false },
+            until: Some(now + ANSWER_WITHIN),
+        });
+        self.banner = Some(Banner {
+            text: MAKING_THEM.into(),
+            until: None,
+        });
+        host.schedule_wake(now + CHAIN_POLL);
+        host.request_redraw();
+    }
+
+    /// This window became the session and can send the move: its link is
+    /// connected, the hand-over has let go and the daemon's ids of its
+    /// tabs are known.
+    fn chain_ready_here(&self) -> bool {
+        let Some(s) = self.session.as_ref() else {
+            return false;
+        };
+        s.end.is_none()
+            && matches!(s.info.state, ConnectionState::Connected { .. })
+            && !self.reach_handing_over()
+            && s.link.daemon_session().is_some()
+            && s.link.daemon_tab(self.active_tab()).is_some()
+    }
+
+    /// The move that waits for a window to become a session: runs again
+    /// once it is one, or says why it does not. Returns whether to redraw.
+    fn chain_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let Some(mut c) = self.moves.chain.take() else {
+            return false;
+        };
+        let late = c.until.is_some_and(|u| now >= u);
+        // `Ok`: run it now; `Err`: give up with the sentence; `None`: wait.
+        let mut next = None;
+        let end: Option<Result<(), String>> = match &c.step {
+            Step::Me(report) => match report.try_recv() {
+                Ok(HandoverReport::Session(_)) => {
+                    next = Some(Step::MeBound);
+                    None
+                }
+                Ok(HandoverReport::Failed(why)) => Some(Err(me_failed(&why))),
+                Err(TryRecvError::Disconnected) => Some(Err(ME_STAYED.into())),
+                Err(TryRecvError::Empty) => None,
+            },
+            Step::MeBound => {
+                if self.chain_ready_here() {
+                    Some(Ok(()))
+                } else if (self.session.is_none() && !self.reach_handing_over()) || late {
+                    // Some panes could not move and the window stayed as
+                    // it was, or the session did not show in time.
+                    Some(Err(ME_STAYED.into()))
+                } else {
+                    None
+                }
+            }
+            Step::Them { busy } => {
+                let line = self
+                    .process
+                    .with_windows(|b| b.lines())
+                    .into_iter()
+                    .find(|l| l.id == c.target);
+                match line {
+                    None => Some(Err(WINDOW_GONE.into())),
+                    Some(l) if l.session && l.take.session.is_some() => Some(Ok(())),
+                    Some(l) if l.take.refusal == Some(TARGET_BUSY) => {
+                        next = Some(Step::Them { busy: true });
+                        None
+                    }
+                    Some(l) if *busy && !l.session => Some(Err(THEM_FAILED.into())),
+                    Some(_) if late => Some(Err(THEM_LATE.into())),
+                    Some(_) => None,
+                }
+            }
+        };
+        if let Some(step) = next {
+            if matches!(step, Step::MeBound) {
+                c.until = Some(now + ANSWER_WITHIN);
+            }
+            c.step = step;
+        }
+        let Some(end) = end else {
+            self.moves.chain = Some(c);
+            host.schedule_wake(now + CHAIN_POLL);
+            return false;
+        };
+        if self
+            .banner
+            .as_ref()
+            .is_some_and(|b| b.text == MAKING_ME || b.text == MAKING_THEM)
+        {
+            self.banner = None;
+        }
+        match end {
+            Ok(()) => self.move_to_target(host, c.kind, c.target, c.at, true),
+            Err(why) => self.move_says(host, why),
+        }
+        true
+    }
+
+    /// The move that waits gives up at once (tests: the time it allows has
+    /// passed).
+    #[cfg(test)]
+    pub(super) fn moves_expire_for_test(&mut self) {
+        let past = Instant::now();
+        if let Some(c) = self.moves.chain.as_mut() {
+            c.until = Some(past);
+        }
+        if let Some(l) = self.moves.look.as_mut() {
+            l.until = past;
+        }
+    }
 }
 
 /// A window's row in a move's list: its name and tabs, and why it cannot
-/// take it.
+/// take it or which window becomes a session first.
 fn choice_row(c: &Choice) -> String {
     let tabs = if c.tabs == 1 {
         "1 tab".to_owned()
     } else {
         format!("{} tabs", c.tabs)
     };
-    match &c.refusal {
+    let note = match (&c.refusal, c.first) {
+        (Some(why), _) => Some(why.as_str()),
+        (None, Some(First::Me)) => Some("this window becomes a session first"),
+        (None, Some(First::Them)) => Some("it becomes a session first"),
+        (None, None) => None,
+    };
+    match note {
         None => format!("{} \u{b7} {tabs}", c.name),
-        Some(why) => format!("{} \u{b7} {tabs} \u{b7} {why}", c.name),
+        Some(n) => format!("{} \u{b7} {tabs} \u{b7} {n}", c.name),
     }
 }
