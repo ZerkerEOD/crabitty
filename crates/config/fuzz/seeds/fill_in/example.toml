@@ -627,8 +627,11 @@ desktop_notifications = false
 # Remove the # of a line to give its key another action, write "none" to
 # remove a key, or add keys of your own, such as "y" = "detach". A key of
 # one character is the character typed, so "j" and "J" differ. B brings a
-# session, a tab or a pane of the same daemon into this session. Actions
-# without a key: detach_pane, session_end_all. (live)
+# session, a tab or a pane of the same daemon into this session, and !
+# makes the focused pane a tab of its own. Actions without a key:
+# detach_pane, session_end_all, move_pane_to_tab, move_pane_to_window,
+# move_tab_to_window and swap_pane (with :left, :right, :up or :down).
+# (live)
 # "d" = "detach"
 # "c" = "new_tab"
 # "n" = "next_tab"
@@ -656,6 +659,7 @@ desktop_notifications = false
 # "ctrl+down" = "resize_pane:down"
 # "z" = "toggle_zoom"
 # "x" = "close_pane"
+# "!" = "pane_to_tab"
 # "&" = "close_tab"
 # "," = "rename_tab"
 # "$" = "rename_session"
@@ -851,4 +855,6 @@ accounts = []
 #   restore_parked_split, restore_parked_here, restore_parked_tab,
 #   dismiss_parked, job_foreground, job_background, session_promote,
 #   rename_window, session_kill, session_end_idle, session_follow,
-#   session_end_all, detach_pane, detach_tab, send_right_click.
+#   session_end_all, detach_pane, detach_tab, send_right_click,
+#   pane_to_tab, move_pane_to_tab, move_pane_to_window,
+#   move_tab_to_window, swap_pane (with :left, :right, :up or :down).

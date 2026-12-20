@@ -1008,6 +1008,30 @@ fn split_and_park_do_nothing_on_a_view_tab() {
     t.w.shutdown();
 }
 
+/// Broken, this shows a plugin's page moved to another tab or window, a
+/// pane moved while the page is shown, or the person told nothing.
+#[test]
+fn moving_does_nothing_on_a_view_tab_and_says_why() {
+    let mut t = with_hits(2);
+    let tabs = t.w.tabs();
+    let panes = t.w.pane_ids();
+    for action in [
+        "pane_to_tab",
+        "move_pane_to_tab",
+        "move_pane_to_window",
+        "move_tab_to_window",
+        "swap_pane:left",
+    ] {
+        t.perform(action)
+            .unwrap_or_else(|e| panic!("{action}: {e}"));
+        assert_eq!(t.w.tabs(), tabs, "{action}");
+        assert_eq!(t.w.pane_ids(), panes, "{action}");
+        assert_eq!(t.w.chrome_model().active, 1, "{action}");
+        assert_eq!(t.w.banner(), Some(super::moves::VIEW_TAB), "{action}");
+    }
+    t.w.shutdown();
+}
+
 /// Broken, this shows help not opening while a view tab is shown, its
 /// part name lost on the way to the shell, the view tab disturbed, or a
 /// shell without a help window leaving the person without a word.

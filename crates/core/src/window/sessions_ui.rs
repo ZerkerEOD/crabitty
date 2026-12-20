@@ -792,6 +792,10 @@ impl TerminalWindow {
             self.program_picked(host, id);
             return;
         }
+        if prompt == super::moves::MOVE_PICK {
+            self.move_picked(host, id);
+            return;
+        }
         if prompt != PICKER {
             return;
         }

@@ -16,7 +16,7 @@ use crabitty_vt_core::{Config, Size, Terminal};
 
 use super::history::{HistoryNews, HistoryReader, Switch};
 use super::link::{
-    Answer, AppPane, CallRefused, ClientLink, Cmd, MoveSource, Outcome, StatsSpec, Update,
+    Answer, AppPane, CallRefused, ClientLink, Cmd, MoveOut, MoveSource, Outcome, StatsSpec, Update,
     ViewLayout, ViewTab, lock,
 };
 
@@ -62,6 +62,10 @@ pub struct Script {
     pub pane_detaches: Vec<(PaneId, Option<String>)>,
     /// `detach_tab` calls.
     pub tab_detaches: Vec<(TabId, String)>,
+    /// The daemon moves panes (`pane_moves`).
+    pub pane_moves: bool,
+    /// `move_to` calls: the session named, what and whether confirmed.
+    pub moves_to: Vec<(String, MoveOut, bool)>,
     /// `end_all_list` calls.
     pub end_lists: usize,
     /// `end_all` calls.
@@ -230,6 +234,17 @@ impl ClientLink for FakeLink {
             return Err(OLDER.into());
         }
         s.tab_detaches.push((tab, stem.to_owned()));
+        Ok(())
+    }
+    fn pane_moves(&self) -> bool {
+        guard(&self.0).pane_moves
+    }
+    fn move_to(&self, session: &str, what: MoveOut, confirmed: bool) -> Result<(), String> {
+        let mut s = guard(&self.0);
+        if !s.moves {
+            return Err(OLDER.into());
+        }
+        s.moves_to.push((session.to_owned(), what, confirmed));
         Ok(())
     }
     fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {

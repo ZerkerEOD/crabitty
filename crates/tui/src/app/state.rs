@@ -35,8 +35,8 @@ use super::bar::{self, Bar};
 use super::copy::{CopyMode, CopyOutcome};
 use super::history::{self, HistoryScreen, Outcome as HistoryOutcome, Switch};
 use super::link::{
-    Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveSource,
-    Outcome, RestoreHow, Update, ViewFacts, ViewJob, ViewLayout, lock,
+    Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveOut,
+    MoveSource, Outcome, RestoreHow, Update, ViewFacts, ViewJob, ViewLayout, lock,
 };
 use super::programs::{Programs, ProgramsKey};
 use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit};
@@ -71,6 +71,38 @@ pub const BRING_LABEL: &str = "Bring here (NAME, NAME:N or %ID):";
 
 /// The word that ends every session.
 pub const END_ALL_WORD: &str = "yes";
+
+/// The prompt of a tab going to another session.
+pub const MOVE_TAB_LABEL: &str = "Move tab to session (its name):";
+/// The prompt of a pane going to another session.
+pub const MOVE_PANE_LABEL: &str = "Move pane to session (its name):";
+/// The pane is the only one of its tab.
+pub const MOVE_ONLY_PANE: &str =
+    "This pane is the only one in its tab, so it is a tab of its own already.";
+/// Swapping the only pane of a tab.
+pub const MOVE_SWAP_ALONE: &str =
+    "This pane is the only one in its tab, so there is no pane to swap it with.";
+/// The session has one tab.
+pub const MOVE_NO_OTHER_TAB: &str = "This session has no other tab to move the pane into.";
+/// A read-only attachment.
+pub const MOVE_READ_ONLY: &str = "This client is attached read-only, so nothing in it can move.";
+/// A tmux session.
+pub const MOVE_TMUX: &str = "Tabs and panes of a tmux session cannot be moved.";
+/// Another account's session.
+pub const MOVE_GUEST: &str =
+    "This is another account's session, so nothing can move out of it to another session.";
+/// The tab number typed names no other tab.
+pub const JOIN_WHICH: &str = "Type the number of another tab of this session.";
+/// The pane went away before the answer.
+pub const MOVE_PART_GONE: &str = "The pane to move has closed.";
+/// The session named is this one.
+pub const MOVE_SAME_SESSION: &str = "That is this session, so this is there already.";
+
+/// What the client says once something moved to the session `name`.
+#[must_use]
+pub fn moved_to_text(name: &str) -> String {
+    format!("Moved to '{}'.", status::clip(name, 64))
+}
 
 /// What the status line says when ending every session was not confirmed.
 pub const END_ALL_KEPT: &str = "Nothing was ended.";
@@ -251,6 +283,10 @@ enum PromptFor {
     Session(Vec<String>),
     /// What to bring into this session.
     Bring,
+    /// The number of the tab the pane joins.
+    JoinTab(PaneId),
+    /// The session a tab or a pane goes to.
+    MoveTo(MoveOut),
     /// The word that ends every session listed in the label.
     EndAll,
 }
@@ -265,6 +301,8 @@ enum ConfirmFor {
     /// The daemon asks before bringing this here (the source and the text
     /// it was typed as).
     Bring(MoveSource, String),
+    /// The daemon asks before moving this to the session named.
+    MoveTo(MoveOut, String),
     /// A pane or tab in which something runs: leave it running as a
     /// session of its own, or close it.
     Close {
@@ -425,6 +463,8 @@ pub struct App {
     bar: Bar,
     /// A bring-here on its way: the source and the text it was typed as.
     bringing: Option<(MoveSource, String)>,
+    /// A move to another session on its way: what and where.
+    moving: Option<(MoveOut, String)>,
     /// Ending every session.
     end_all: EndAll,
     /// The home folder a pane's folder is shown under as `~`: this
@@ -523,6 +563,7 @@ impl App {
             last_render: now,
             bar,
             bringing: None,
+            moving: None,
             end_all: EndAll::Idle,
             home,
             history: None,
@@ -1202,6 +1243,20 @@ impl App {
                     MoveAnswer::Refused(why) => self.say(status::clip(&why, 200), now),
                 }
             }
+            Update::MovedTo(answer) => {
+                let Some((what, name)) = self.moving.take() else {
+                    // Nothing was asked for: not an answer to act on.
+                    return;
+                };
+                match answer {
+                    MoveAnswer::Done { name } => self.say(moved_to_text(&name), now),
+                    MoveAnswer::NeedsConfirm(text) => self.push_overlay(Overlay::Confirm {
+                        text: format!("{} Move it? (y/n)", status::clip(&text, 200)),
+                        purpose: ConfirmFor::MoveTo(what, name),
+                    }),
+                    MoveAnswer::Refused(why) => self.say(status::clip(&why, 200), now),
+                }
+            }
             Update::PaneDetached(answer) | Update::TabDetached(answer) => match answer {
                 MoveAnswer::Done { name } => self.say(detached_text(&name), now),
                 // A pane or tab that leaves asks nothing: a question here is
@@ -1512,6 +1567,11 @@ impl App {
                                     self.ask_bring(source, typed, true, now);
                                 }
                             }
+                            ConfirmFor::MoveTo(what, name) => {
+                                if choice != Choice::Decline {
+                                    self.ask_move_to(what, name, true, now);
+                                }
+                            }
                             // Answered above.
                             ConfirmFor::Close { .. } => {}
                         }
@@ -1698,6 +1758,39 @@ impl App {
                     Err(_) => self.say(format!("Name what to bring here: {MOVE_FORMS}."), now),
                 }
             }
+            PromptFor::JoinTab(pane) => {
+                let tab = text
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|i| self.layout.as_ref()?.tabs.get(i))
+                    .map(|t| t.id);
+                let own = self
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.tab_of(pane))
+                    .map(|t| t.id);
+                match (tab, own) {
+                    (_, None) => self.say(MOVE_PART_GONE, now),
+                    (Some(t), Some(o)) if t != o => self.send(Cmd::JoinPane { pane, tab: t }),
+                    _ => self.say(JOIN_WHICH, now),
+                }
+            }
+            PromptFor::MoveTo(what) => {
+                let name = text.trim();
+                if name.is_empty() {
+                    return;
+                }
+                if valid_session_name(name) {
+                    self.ask_move_to(what, name.to_owned(), false, now);
+                } else {
+                    self.say(
+                        "session names are 1 to 64 characters of A-Z a-z 0-9 . _ -",
+                        now,
+                    );
+                }
+            }
             PromptFor::EndAll => {
                 if text.trim().eq_ignore_ascii_case(END_ALL_WORD) {
                     match self.link.end_all() {
@@ -1730,6 +1823,112 @@ impl App {
                 self.bringing = Some((source, typed));
             }
             Err(why) => self.say(status::clip(&why, 200), now),
+        }
+    }
+
+    /// Asks the link to move `what` to the session `name`.
+    fn ask_move_to(&mut self, what: MoveOut, name: String, confirmed: bool, now: Instant) {
+        if self.moving.is_some() {
+            self.say("Something is already being moved; wait for it.", now);
+            return;
+        }
+        if name == self.session_name() {
+            self.say(MOVE_SAME_SESSION, now);
+            return;
+        }
+        match self.link.move_to(&name, what, confirmed) {
+            Ok(()) => {
+                self.say(format!("Moving to '{}'…", status::clip(&name, 64)), now);
+                self.moving = Some((what, name));
+            }
+            Err(why) => self.say(status::clip(&why, 200), now),
+        }
+    }
+
+    /// Why a moving action cannot run now; `None` when it can.
+    fn move_refusal(&self, a: &Action) -> Option<String> {
+        let to_session = matches!(a, Action::MovePaneToWindow | Action::MoveTabToWindow);
+        if self.info.tmux {
+            return Some(MOVE_TMUX.into());
+        }
+        if self.info.role == Role::ReadOnly {
+            return Some(MOVE_READ_ONLY.into());
+        }
+        if to_session && self.link.guest_of().is_some() {
+            return Some(MOVE_GUEST.into());
+        }
+        let layout = self.layout.as_ref()?;
+        let single = layout.active_tab().is_none_or(|t| t.tree.is_single());
+        let panes = match a {
+            Action::MoveTabToWindow => false,
+            Action::MovePaneToWindow => !single,
+            _ => true,
+        };
+        if panes && !self.link.pane_moves() {
+            return Some(crabitty_core::session::pane_moves_older());
+        }
+        match a {
+            Action::PaneToTab if single => Some(MOVE_ONLY_PANE.into()),
+            Action::SwapPane(_) if single => Some(MOVE_SWAP_ALONE.into()),
+            Action::MovePaneToTab if layout.tabs.len() < 2 => Some(MOVE_NO_OTHER_TAB.into()),
+            _ => None,
+        }
+    }
+
+    /// Runs a moving action (`pane_to_tab`, `swap_pane`, `move_pane_to_tab`,
+    /// `move_pane_to_window`, `move_tab_to_window`).
+    fn run_move(&mut self, a: &Action, now: Instant) {
+        if let Some(why) = self.move_refusal(a) {
+            self.say(why, now);
+            return;
+        }
+        let (Some(pane), Some(tab), Some(layout)) =
+            (self.focused_pane(), self.active_tab(), self.layout.as_ref())
+        else {
+            return;
+        };
+        let single = layout.active_tab().is_none_or(|t| t.tree.is_single());
+        let only = layout.tabs.len() == 1;
+        match a {
+            Action::PaneToTab => self.send(Cmd::PaneToTab { pane }),
+            Action::SwapPane(dir) => self.send(Cmd::SwapPane { pane, dir: *dir }),
+            Action::MovePaneToTab => {
+                let others: Vec<(usize, TabId)> = layout
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.id != tab)
+                    .map(|(i, t)| (i + 1, t.id))
+                    .collect();
+                if let [(_, t)] = others.as_slice() {
+                    let t = *t;
+                    self.send(Cmd::JoinPane { pane, tab: t });
+                } else {
+                    let numbers: Vec<String> = others.iter().map(|(n, _)| n.to_string()).collect();
+                    self.push_overlay(Overlay::Prompt {
+                        label: format!("move pane to tab ({}):", numbers.join(", ")),
+                        edit: LineEdit::new("", false),
+                        purpose: PromptFor::JoinTab(pane),
+                    });
+                }
+            }
+            Action::MovePaneToWindow | Action::MoveTabToWindow => {
+                let what = match a {
+                    Action::MovePaneToWindow if !single => MoveOut::Pane(pane),
+                    _ if only => MoveOut::Session,
+                    _ => MoveOut::Tab(tab),
+                };
+                let label = match what {
+                    MoveOut::Pane(_) => MOVE_PANE_LABEL,
+                    MoveOut::Tab(_) | MoveOut::Session => MOVE_TAB_LABEL,
+                };
+                self.push_overlay(Overlay::Prompt {
+                    label: label.into(),
+                    edit: LineEdit::new("", false),
+                    purpose: PromptFor::MoveTo(what),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -2048,6 +2247,11 @@ impl App {
                     }
                 }
             }
+            Action::PaneToTab
+            | Action::SwapPane(_)
+            | Action::MovePaneToTab
+            | Action::MovePaneToWindow
+            | Action::MoveTabToWindow => self.run_move(&a, now),
             Action::Unavailable(id) => {
                 self.say(format!("{id} is not available in the terminal client"), now);
             }

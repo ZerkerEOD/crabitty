@@ -152,6 +152,37 @@ pub enum Cmd {
         /// Silence monitor in seconds (0 off).
         silence_s: u32,
     },
+    /// `PaneToTab`: the pane becomes a tab of its own.
+    PaneToTab {
+        /// Pane.
+        pane: PaneId,
+    },
+    /// `JoinPane`: the pane joins `tab`, beside its focused pane.
+    JoinPane {
+        /// Pane.
+        pane: PaneId,
+        /// The tab it joins.
+        tab: TabId,
+    },
+    /// `SwapPane`: the pane changes places with its neighbour.
+    SwapPane {
+        /// Pane.
+        pane: PaneId,
+        /// Direction of the neighbour.
+        dir: Direction,
+    },
+}
+
+/// What leaves this session for another one of the same daemon
+/// ([`ClientLink::move_to`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveOut {
+    /// The whole session: its only tab, parked panes too.
+    Session,
+    /// A tab.
+    Tab(TabId),
+    /// A pane, which arrives as a tab of its own.
+    Pane(PaneId),
 }
 
 /// Where a restored parked pane goes (`RestoreHow`).
@@ -479,6 +510,9 @@ pub enum Update {
     PaneDetached(MoveAnswer),
     /// The answer to [`ClientLink::detach_tab`].
     TabDetached(MoveAnswer),
+    /// The answer to [`ClientLink::move_to`]; `Done` names the session
+    /// that holds what moved.
+    MovedTo(MoveAnswer),
     /// This session was brought into another session of the same daemon
     /// and went away; its tabs and panes run on there. The session's end
     /// and the link's close follow.
@@ -525,6 +559,7 @@ impl std::fmt::Debug for Update {
             Self::Brought(a) => write!(f, "Brought({a:?})"),
             Self::PaneDetached(a) => write!(f, "PaneDetached({a:?})"),
             Self::TabDetached(a) => write!(f, "TabDetached({a:?})"),
+            Self::MovedTo(a) => write!(f, "MovedTo({a:?})"),
             Self::Merged { .. } => f.write_str("Merged"),
             Self::HostStats(_) => f.write_str("HostStats"),
             Self::EndAllList(r) => write!(f, "EndAllList(ok: {})", r.is_ok()),
@@ -614,6 +649,21 @@ pub trait ClientLink: Send {
     /// [`ClientLink::bring_here`].
     fn detach_tab(&self, tab: TabId, stem: &str) -> Result<(), String> {
         let _ = (tab, stem);
+        Err(NO_MOVES.to_owned())
+    }
+    /// Whether the daemon moves panes (feature `PANE_MOVES`): a pane to a
+    /// tab of its own, into another tab, swapped with a neighbour, or into
+    /// another session as a tab. `false`: the client says the daemon is
+    /// older and sends none of them.
+    fn pane_moves(&self) -> bool {
+        false
+    }
+    /// Asks the daemon to move `what` of this session into the session
+    /// named `session` of the same daemon ([`Update::MovedTo`] answers);
+    /// what moved is selected there. `confirmed` as in
+    /// [`ClientLink::bring_here`]. `Err` as [`ClientLink::bring_here`].
+    fn move_to(&self, session: &str, what: MoveOut, confirmed: bool) -> Result<(), String> {
+        let _ = (session, what, confirmed);
         Err(NO_MOVES.to_owned())
     }
     /// Asks the daemon for the figures of its machine

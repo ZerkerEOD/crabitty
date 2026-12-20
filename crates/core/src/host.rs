@@ -552,6 +552,22 @@ pub trait Host {
         Err(tab)
     }
 
+    /// `move_tab_to_window` and `move_pane_to_window` between two ordinary
+    /// windows of this process: the shell finds `window` and hands it the
+    /// tab with `TerminalWindow::adopt_tab` (the panes keep running; their
+    /// wakes go to that window's waker from then on), and returns what that
+    /// answers. The default returns the tab, which the core puts back
+    /// where it was and says why.
+    #[cfg(feature = "desktop")]
+    fn move_tab_to_window(
+        &mut self,
+        window: crate::layout::WindowId,
+        tab: crate::DetachedTab,
+    ) -> Result<(), crate::DetachedTab> {
+        let _ = window;
+        Err(tab)
+    }
+
     /// `open_config_file`: opens the user's config file in the system's
     /// handler for TOML files or text (GTK `FileLauncher`, Win32
     /// `ShellExecuteExW` "open"). The core creates the file first when it

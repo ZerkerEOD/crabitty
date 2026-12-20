@@ -40,7 +40,8 @@ use super::PaneState;
 use crate::jobs::TypingFacts;
 use crate::layout::{Direction, LayoutParams, PaneId, Rect, SplitTree, TabId};
 use crate::session_layout::{
-    Effect, IntentCtx, IntentError, LayoutRules, LayoutTab, SessionLayout, TrayCard,
+    Effect, IntentCtx, IntentError, LayoutRules, LayoutTab, MoveCtx, MovedPane, MovedSession,
+    MovedTab, SessionLayout, TrayCard,
 };
 
 /// Session size handed to the layout's intents: geometry is the window's
@@ -350,6 +351,65 @@ impl Model {
         let live: Vec<TabId> = layout.tabs().iter().map(LayoutTab::id).collect();
         self.hidden_since.retain(|t, _| live.contains(t));
         self.layout = layout;
+    }
+
+    // ------------------------------------------------------------ moving
+
+    /// What a move between this layout and another one needs to know: the
+    /// window lays out in pixels, so the session size never refuses.
+    fn move_ctx(&self, now: Instant) -> MoveCtx {
+        MoveCtx {
+            cols: UNBOUNDED,
+            rows: UNBOUNDED,
+            now_ms: self.ms(now),
+        }
+    }
+
+    /// Takes tab `tab` out with its records, for another window (no pane
+    /// ends). The last tab of a window that has parked panes is refused:
+    /// the whole window goes with [`take_all`](Self::take_all). On an
+    /// error nothing changed.
+    pub(super) fn take_tab(&mut self, tab: TabId, now: Instant) -> Result<MovedTab, IntentError> {
+        let cx = self.move_ctx(now);
+        let (moved, _) = self.layout.take_tab(tab, cx)?;
+        self.hidden_since.remove(&tab);
+        Ok(moved)
+    }
+
+    /// Takes the shown pane `pane` out with its record, for another window
+    /// (its program runs on; its neighbours take its room). On an error
+    /// nothing changed.
+    pub(super) fn take_pane(
+        &mut self,
+        pane: PaneId,
+        now: Instant,
+    ) -> Result<MovedPane, IntentError> {
+        let cx = self.move_ctx(now);
+        let (moved, _) = self.layout.take_pane(pane, cx)?;
+        let live: Vec<TabId> = self.layout.tabs().iter().map(LayoutTab::id).collect();
+        self.hidden_since.retain(|t, _| live.contains(t));
+        Ok(moved)
+    }
+
+    /// Takes every tab and parked pane: the window's whole content goes to
+    /// another window. The layout is left ended: the caller replaces it
+    /// before anything reads it again.
+    pub(super) fn take_all(&mut self) -> MovedSession {
+        self.hidden_since.clear();
+        self.layout.take_all()
+    }
+
+    /// Puts tabs and parked panes taken from another window after this
+    /// one's tabs, all or nothing; with `select` the first of them becomes
+    /// the active tab. On an error nothing changed.
+    pub(super) fn put_session(
+        &mut self,
+        moved: MovedSession,
+        select: bool,
+        now: Instant,
+    ) -> Result<(), IntentError> {
+        let cx = self.move_ctx(now);
+        self.layout.put_session(moved, select, cx).map(|_| ())
     }
 
     /// Clears one parked task's unseen marker (a desktop notification about

@@ -1472,6 +1472,16 @@ impl TerminalWindow {
                 self.close_view(host, i, true);
                 Ok(())
             }
+            // A plugin's page does not move, and no pane moves while it is
+            // shown: said, as a greyed menu item says it.
+            "pane_to_tab"
+            | "move_pane_to_tab"
+            | "move_pane_to_window"
+            | "move_tab_to_window"
+            | "swap_pane" => {
+                self.show_warning(host, super::moves::VIEW_TAB.to_owned());
+                Ok(())
+            }
             // Nothing else acts on a view tab (spec 28.5).
             _ => Ok(()),
         };

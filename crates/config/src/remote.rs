@@ -526,6 +526,8 @@ pub const DEFAULT_PREFIX_KEYS: &[(&str, &str)] = &[
     ("ctrl+down", "resize_pane:down"),
     ("z", "toggle_zoom"),
     ("x", "close_pane"),
+    // The focused pane becomes a tab of its own.
+    ("!", "pane_to_tab"),
     ("&", "close_tab"),
     (",", "rename_tab"),
     ("$", "rename_session"),

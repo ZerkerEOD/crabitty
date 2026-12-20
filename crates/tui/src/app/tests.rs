@@ -17,8 +17,8 @@ use crabitty_vt_core::{Config, Event, Screen, Size, Terminal};
 use super::Exit;
 use super::fake::{self, PaneHandle, Script};
 use super::link::{
-    Answer, Choice, Cmd, EndAllEntry, EndAllReport, MoveAnswer, Outcome, RestoreHow, Update,
-    ViewCard, ViewJob,
+    Answer, Choice, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveOut, Outcome, RestoreHow,
+    Update, ViewCard, ViewJob,
 };
 use super::prompt::{AskKind, AskRequest, prompt_channel};
 use super::state::{App, AppConfig, Reloaded};
@@ -2318,4 +2318,115 @@ fn a_config_file_that_cannot_be_read_keeps_the_settings_and_says_so() {
     h.now += super::state::MESSAGE_TIME;
     h.frame();
     assert!(h.row(0).starts_with("work @box"), "{:?}", h.row(0));
+}
+
+/// Broken, this shows a pane move of the terminal client sent to a daemon
+/// that does not know it, sent as the wrong request, or said nothing about;
+/// or the prefix key ! not making the pane a tab.
+#[test]
+fn the_client_moves_panes_inside_the_session() {
+    let mut h = H::session();
+    // An older daemon: nothing is sent, and it says so.
+    let before = h.sent().len();
+    h.app.run_action("pane_to_tab", h.now);
+    h.app.run_action("swap_pane:left", h.now);
+    assert_eq!(h.sent().len(), before);
+    h.frame();
+    assert!(
+        h.row(23).contains("The session daemon is older"),
+        "{:?}",
+        h.row(23)
+    );
+    h.s().pane_moves = true;
+    h.app.run_action("pane_to_tab", h.now);
+    assert_eq!(h.last_sent(), Some(Cmd::PaneToTab { pane: PaneId(2) }));
+    h.app.run_action("swap_pane:left", h.now);
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::SwapPane {
+            pane: PaneId(2),
+            dir: Direction::Left
+        })
+    );
+    // One other tab: the pane joins it at once.
+    h.app.run_action("move_pane_to_tab", h.now);
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::JoinPane {
+            pane: PaneId(2),
+            tab: TabId(2)
+        })
+    );
+    // The prefix key.
+    let n = h.sent().len();
+    h.type_bytes(b"\x02!");
+    assert_eq!(h.sent().len(), n + 1);
+    assert_eq!(h.last_sent(), Some(Cmd::PaneToTab { pane: PaneId(2) }));
+}
+
+/// Broken, this shows the pane of a tab of its own made a tab again, or
+/// the pane of a split swapped with nothing; or the tab number typed taken
+/// as another tab.
+#[test]
+fn the_client_refuses_a_move_the_layout_cannot_make() {
+    let mut h = H::session();
+    h.s().pane_moves = true;
+    // Tab 2 holds pane 3 alone.
+    h.app.run_action("goto_tab:2", h.now);
+    h.push(fake::layout(
+        "work",
+        vec![fake::split_tab(1, 1, 2, 80, 23), fake::tab(2, 3)],
+        1,
+    ));
+    h.poll();
+    let before = h.sent().len();
+    h.app.run_action("pane_to_tab", h.now);
+    h.app.run_action("swap_pane:right", h.now);
+    assert_eq!(h.sent().len(), before);
+    h.frame();
+    assert!(h.row(23).contains("only one in its tab"), "{:?}", h.row(23));
+}
+
+/// Broken, this shows a tab or a pane sent to another session without
+/// asking which, sent to the daemon with the wrong part, the daemon's
+/// question not asked or not sent again confirmed, or nothing said once
+/// done.
+#[test]
+fn the_client_moves_a_tab_or_a_pane_to_the_session_named() {
+    let mut h = H::session();
+    h.s().moves = true;
+    h.s().pane_moves = true;
+    h.app.run_action("move_pane_to_window", h.now);
+    h.type_bytes(b"main\r");
+    assert_eq!(
+        h.s().moves_to,
+        vec![("main".to_owned(), MoveOut::Pane(PaneId(2)), false)]
+    );
+    h.push(Update::MovedTo(MoveAnswer::NeedsConfirm(
+        "It is shared with another account.".into(),
+    )));
+    h.poll();
+    h.type_bytes(b"y");
+    assert_eq!(h.s().moves_to.len(), 2);
+    assert!(h.s().moves_to[1].2, "sent again confirmed");
+    h.push(Update::MovedTo(MoveAnswer::Done {
+        name: "main".into(),
+    }));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("Moved to 'main'."), "{:?}", h.row(23));
+    // The tab.
+    h.app.run_action("move_tab_to_window", h.now);
+    h.type_bytes(b"main\r");
+    assert_eq!(
+        h.s().moves_to.last().map(|m| m.1),
+        Some(MoveOut::Tab(TabId(1)))
+    );
+    // This session's own name moves nothing.
+    h.push(Update::MovedTo(MoveAnswer::Refused("no".into())));
+    h.poll();
+    let n = h.s().moves_to.len();
+    h.app.run_action("move_tab_to_window", h.now);
+    h.type_bytes(b"work\r");
+    assert_eq!(h.s().moves_to.len(), n);
 }

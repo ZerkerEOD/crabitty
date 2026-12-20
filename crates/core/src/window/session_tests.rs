@@ -70,6 +70,18 @@ pub(super) struct Script {
     pub(super) pane_breaks: Vec<(PaneId, Option<String>, bool)>,
     /// The feature bits the daemon granted (`features`).
     pub(super) features: u64,
+    /// The moves into another session the window asked for (`move_to`):
+    /// into, what, select, confirmed.
+    pub(super) moves_to: Vec<(
+        crabitty_session_proto::ids::SessionId,
+        crabitty_session_proto::move_in::MoveWhat,
+        bool,
+        bool,
+    )>,
+    /// `move_to` refuses so.
+    pub(super) move_refused: Option<crate::session::CallRefused>,
+    /// The daemon's id of the attached session (`daemon_session`).
+    pub(super) daemon_session: Option<crabitty_session_proto::ids::SessionId>,
     /// The panes asked for as connections (`IntentSsh`), with their
     /// facts; their ids count with `intents`.
     pub(super) ssh: Vec<(
@@ -78,6 +90,13 @@ pub(super) struct Script {
         crabitty_session_proto::remote::RemoteSpawn,
     )>,
 }
+
+/// What the fake link adds to this process's ids to make the daemon's.
+pub(super) const FAKE_WIRE: u64 = 1_000_000;
+
+/// The fake link numbers its `move_to` calls from here (apart from the
+/// other calls' numbers).
+pub(super) const FAKE_MOVE_CALLS: u32 = 500;
 
 #[derive(Clone, Default)]
 pub(super) struct FakeLink(Arc<Mutex<Script>>);
@@ -218,6 +237,35 @@ impl SessionLink for FakeLink {
     }
     fn features(&self) -> u64 {
         self.with(|s| s.features)
+    }
+    fn pane_moves(&self) -> bool {
+        self.with(|s| s.features & crabitty_session_proto::features::PANE_MOVES != 0)
+    }
+    fn move_to(
+        &self,
+        into: crabitty_session_proto::ids::SessionId,
+        what: crabitty_session_proto::move_in::MoveWhat,
+        select: bool,
+        confirmed: bool,
+    ) -> Result<u32, crate::session::CallRefused> {
+        self.with(|s| {
+            if let Some(r) = s.move_refused {
+                return Err(r);
+            }
+            s.moves_to.push((into, what, select, confirmed));
+            Ok(FAKE_MOVE_CALLS + u32::try_from(s.moves_to.len()).unwrap_or(0))
+        })
+    }
+    fn daemon_session(&self) -> Option<crabitty_session_proto::ids::SessionId> {
+        self.with(|s| s.daemon_session)
+    }
+    /// The daemon's ids are this process's plus [`FAKE_WIRE`], so a test
+    /// sees that the window asked for them.
+    fn daemon_tab(&self, tab: TabId) -> Option<crabitty_session_proto::ids::TabId> {
+        Some(crabitty_session_proto::ids::TabId(tab.0 + FAKE_WIRE))
+    }
+    fn daemon_pane(&self, pane: PaneId) -> Option<crabitty_session_proto::ids::PaneId> {
+        Some(crabitty_session_proto::ids::PaneId(pane.0 + FAKE_WIRE))
     }
     fn send_intent_ssh(
         &self,
@@ -1373,7 +1421,8 @@ fn menu_row(items: &[crate::MenuItem], label: &str) -> Option<(bool, Option<Stri
         .map(|(_, e, c)| (e, c))
 }
 
-/// The labels after "Close Pane" up to the next separator.
+/// The labels of the group after the one that follows "Close Pane" (the
+/// moves of the pane come between them).
 fn parking_block(items: &[crate::MenuItem]) -> Vec<String> {
     let rows = menu_rows(items);
     let close = rows
@@ -1381,7 +1430,18 @@ fn parking_block(items: &[crate::MenuItem]) -> Vec<String> {
         .position(|r| r.as_ref().is_some_and(|(l, _, _)| l == "Close Pane"))
         .expect("Close Pane");
     assert_eq!(rows[close + 1], None, "a separator after Close Pane");
-    rows[close + 2..]
+    let moves: Vec<String> = rows[close + 2..]
+        .iter()
+        .map_while(|r| r.as_ref().map(|(l, _, _)| l.clone()))
+        .collect();
+    assert_eq!(
+        moves.first().map(String::as_str),
+        Some("Move Pane to New Tab"),
+        "the moves of the pane after Close Pane"
+    );
+    let after = close + 2 + moves.len();
+    assert_eq!(rows[after], None, "a separator after the moves");
+    rows[after + 1..]
         .iter()
         .map_while(|r| r.as_ref().map(|(l, _, _)| l.clone()))
         .collect()

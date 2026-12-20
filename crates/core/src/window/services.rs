@@ -41,8 +41,10 @@ pub(super) fn profile_entries(
     crate::profile::palette_entries(&crate::profile::entries(config, detected))
 }
 
-/// A tab taken out of its window by `move_tab_to_new_window`, with its
-/// running panes, for [`TerminalWindow::from_detached_tab`].
+/// A tab taken out of its window with its running panes: by
+/// `move_tab_to_new_window`, for [`TerminalWindow::from_detached_tab`], or
+/// by `move_tab_to_window` and `move_pane_to_window`, for
+/// [`TerminalWindow::adopt_tab`] of another window.
 pub struct DetachedTab(Box<Detached>);
 
 struct Detached {
@@ -51,6 +53,10 @@ struct Detached {
     title: String,
     /// The configuration of the window it left.
     config: Config,
+    /// What a window that takes it puts in, records and parked panes
+    /// included (a move to another open window); `None`: the tab alone,
+    /// as [`DetachedLayout`] has it.
+    moved: Option<crate::session_layout::MovedSession>,
 }
 
 /// What the model knew of a detached tab.
@@ -91,6 +97,53 @@ impl DetachedTab {
     /// The panes' size, for sizing the new window like the old one.
     pub fn pane_ids(&self) -> Vec<PaneId> {
         self.0.tab.tree.panes()
+    }
+
+    /// A tab (or a whole window's content, its parked panes too) leaving
+    /// for another open window: `moved` as the layout gave it, its panes'
+    /// states, the title of what moved and the configuration of the window
+    /// it left. `None` when `moved` holds no tab.
+    pub(super) fn moving(
+        moved: crate::session_layout::MovedSession,
+        panes: Vec<(PaneId, PaneState)>,
+        title: String,
+        config: Config,
+    ) -> Result<Self, Vec<(PaneId, PaneState)>> {
+        let Some(first) = moved.tabs().first() else {
+            return Err(panes);
+        };
+        let tab = DetachedLayout {
+            id: first.id(),
+            name: first.name().map(str::to_owned),
+            tree: first.tree().clone(),
+        };
+        Ok(Self(Box::new(Detached {
+            tab,
+            panes,
+            title,
+            config,
+            moved: Some(moved),
+        })))
+    }
+
+    /// What a window that takes it puts into its layout: the tabs and
+    /// parked panes as they left, or the tab alone made from its tree.
+    pub(super) fn moved_session(&self) -> crate::session_layout::MovedSession {
+        match &self.0.moved {
+            Some(m) => m.clone(),
+            None => crate::session_layout::SessionLayout::from_tab(
+                self.0.tab.id,
+                self.0.tab.name.clone(),
+                self.0.tab.tree.clone(),
+            )
+            .take_all(),
+        }
+    }
+
+    /// The panes' states, given back (a move that did not happen) or
+    /// taken (a window that adopted the tab).
+    pub(super) fn into_panes(self) -> Vec<(PaneId, PaneState)> {
+        self.0.panes
     }
 }
 
@@ -713,6 +766,7 @@ impl TerminalWindow {
             panes,
             title,
             config: self.file_config.clone(),
+            moved: None,
         }));
         self.mouse.selecting = None;
         self.link = super::LinkState::default();

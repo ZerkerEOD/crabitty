@@ -489,6 +489,9 @@ pub(super) struct Line {
     pub(super) panes: u32,
     /// What the overview needs that the pane registry does not hold.
     pub(super) overview: OverviewLine,
+    /// Whether it can take a tab or a pane from another window now
+    /// (`moves`).
+    pub(super) take: super::moves::Take,
 }
 
 impl Board {
@@ -697,6 +700,7 @@ impl TerminalWindow {
             tabs: count(self.model.len()),
             panes: count(self.pane_ids().len() + self.tray.panes().len()),
             overview: self.overview_line(),
+            take: self.take_facts(),
         };
         let waker = self.pane().waker().clone();
         self.process
@@ -962,7 +966,7 @@ pub(super) struct OverviewLine {
 impl Board {
     /// Every window that lives, plain and session, in the order they
     /// opened.
-    fn lines(&self) -> Vec<Line> {
+    pub(super) fn lines(&self) -> Vec<Line> {
         self.seats
             .iter()
             .filter(|s| s.place.strong_count() > 0)
