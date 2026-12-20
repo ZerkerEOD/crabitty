@@ -100,7 +100,7 @@ fn cmd() -> PathBuf {
 fn settings(sessions: bool) -> String {
     format!(
         "[sessiond]\ndefault_persistent = {sessions}\n\n[plugins]\nenabled = false\n\n\
-         [restore]\nafter_crash = \"never\"\nafter_quit = \"never\"\n\n\
+         [restore]\nafter_crash = \"off\"\nafter_quit = \"off\"\n\n\
          [shell]\nprogram = '{}'\n\n\
          [keybinds]\n\"f5\" = \"new_window\"\n\"f6\" = \"new_tab\"\n\"f7\" = \"move_tab_to_window\"\n",
         cmd().display()
@@ -189,6 +189,16 @@ struct Running(Option<Child>);
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(mut c) = self.0.take() {
+            // The whole tree: the program starts its window process, and a
+            // window that is a session starts a session daemon. One left
+            // running keeps its executable open, and the next build on
+            // this machine cannot replace it.
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &c.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let _ = c.kill();
             let _ = c.wait();
         }
