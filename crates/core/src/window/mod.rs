@@ -84,6 +84,8 @@ mod status_bar_tests;
 mod strip_tests;
 mod tab_drag;
 #[cfg(test)]
+mod tab_drag_tests;
+#[cfg(test)]
 mod texts_tests;
 mod title;
 mod toast;
@@ -291,6 +293,11 @@ struct MouseState {
     divider: Option<(TabId, SplitPath)>,
     /// A tab being dragged to reorder.
     tab_drag: Option<TabId>,
+    /// Whether that drag left the strip (`tab_drag`).
+    tab_drag_out: tab_drag::DragOut,
+    /// Where a tab dragged over this window would land: the x of the
+    /// mark in the strip (physical pixels), while one is shown.
+    drop_mark: Option<u32>,
     /// The release of a press that only focused a pane is not passed on
     /// either.
     swallow: Option<MouseButton>,
@@ -2471,14 +2478,21 @@ impl TerminalWindow {
         let scale = self.renderer.geometry().surface.scale.0;
         let model = self.chrome_model();
         let strip = self.strip_layout();
-        crate::chrome::strip_items(
+        let mut items = crate::chrome::strip_items(
             &model,
             &strip,
             &colors,
             &self.strip_state(),
             scale,
             self.transparent_strip,
-        )
+        );
+        // Where a tab dragged over this window would land (`tab_drag`).
+        items.extend(
+            self.mouse
+                .drop_mark
+                .and_then(|x| crate::chrome::drop_mark(&strip, x, &colors, scale)),
+        );
+        items
     }
 
     /// Strip, divider and focus-border items for the frame.

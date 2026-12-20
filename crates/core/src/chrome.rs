@@ -441,6 +441,8 @@ pub mod metrics {
     pub const ACCENT_BAR: u16 = 2;
     /// Thickness of a tab's progress bar.
     pub const PROGRESS_BAR: u16 = 2;
+    /// Width of the mark where a dragged tab would land.
+    pub const DROP_MARK: u16 = 2;
     /// Horizontal padding inside a status segment and the indicator.
     pub const STATUS_PADDING: u16 = 8;
     /// Widest status segment.
@@ -1564,6 +1566,30 @@ pub fn strip_items(
         indicator_items(&mut out, r, label, scale);
     }
     out
+}
+
+/// The mark where a dragged tab would land: a thin bar in the accent
+/// colour, as tall as the tabs, centred on `x` (the edge between two tabs,
+/// physical pixels) and kept inside the strip. It is drawn over the strip
+/// and moves nothing in it. `None` without a strip.
+pub fn drop_mark(
+    layout: &StripLayout,
+    x: u32,
+    colors: &ChromeColors,
+    scale: f32,
+) -> Option<ChromeItem> {
+    if layout.height() == 0 {
+        return None;
+    }
+    let w = px(metrics::DROP_MARK, scale).max(1);
+    let (top, h) = layout
+        .tabs
+        .first()
+        .map_or((layout.strip[1], layout.strip[3]), |(_, r, _)| (r[1], r[3]));
+    let left = x
+        .saturating_sub(w / 2)
+        .min(layout.strip[2].saturating_sub(w));
+    Some(solid([left, top, w, h], colors.accent))
 }
 
 /// The status segments: a clickable one on a faint rounded background
