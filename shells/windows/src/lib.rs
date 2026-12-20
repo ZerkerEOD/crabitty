@@ -19,7 +19,8 @@
 //! message parameter decoding, AltGr detection, dead keys, surrogate
 //! assembly, wheel accumulation, click counting, DPI maths, IME strings,
 //! clipboard text, wake coalescing, what plugins' window calls can get,
-//! where the parts of an offer bar go)
+//! where the parts of an offer bar go, which window hears what during a
+//! tab drag)
 //! is in the modules below and unit-tested on every platform; `win` holds
 //! the thin Win32 layer.
 //!
@@ -68,11 +69,15 @@ mod settings_ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shellexec;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod tab_drag;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod view_report;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod waker;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod window_report;
 
 #[cfg(windows)]
 mod win;

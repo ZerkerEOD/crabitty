@@ -22,7 +22,8 @@ use crabitty_core::render::BackendError;
 use crabitty_core::{
     ClipboardKind, ClipboardToken, CloseChoice, ClosePrompt, CloseState, ConfirmRequest,
     DetachedTab, ExitAfter, FilePurpose, Host, ImeEvent, InputEvent, MenuItem, MouseInput,
-    MouseInputKind, PointerShape, PromptId, QuitPlan, ScrollInput, TerminalWindow, Waker, trace,
+    MouseInputKind, PointerShape, PromptId, QuitPlan, ScrollInput, TabDrag, TabDragEnd,
+    TerminalWindow, Waker, Win32Cursor, trace,
 };
 use crabitty_render_wgpu::{GpuContext, GpuOptions, SurfaceTarget, WgpuBackend, WgpuTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -40,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::app::{AppEvent, AppLink};
+use super::drag;
 use super::startup::{self, ExitStatus};
 use super::sys::{self, Composition, Keyboard, WindowProc};
 use crate::caption::{self, ButtonTracker, FrameState, ht};
@@ -49,8 +51,9 @@ use crate::keys::{
 };
 use crate::menu::PopupMenu;
 use crate::mouse::{self, ClickCounter, WheelAccumulator};
+use crate::tab_drag::Step;
 use crate::waker::WakeSlot;
-use crate::{appearance, clipboard, geometry, ime, shellexec};
+use crate::{appearance, clipboard, geometry, ime, shellexec, window_report};
 
 /// The private wake message (`WM_APP` range is ours).
 pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
@@ -63,6 +66,9 @@ const WM_APP_TRUST: u32 = WM_APP + 7;
 /// `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` (Microsoft Learn), as numbers.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
+/// `WM_CAPTURECHANGED` (Microsoft Learn): sent to the window that loses
+/// the mouse capture; `lParam` is the window that gains it.
+const WM_CAPTURECHANGED: u32 = 0x0215;
 /// Timer id for [`Host::schedule_wake`].
 const WAKE_TIMER: usize = 1;
 /// Timer id for [`RenderReport::wake_at`](crabitty_core::RenderReport)
@@ -196,6 +202,9 @@ struct HostState {
     progress: (i32, Option<u64>),
     /// The tooltip text asked for last.
     tooltip: Option<String>,
+    /// The core began a tab drag (`Host::begin_tab_drag`); the window
+    /// starts following the pointer once the message is handled.
+    drag_begun: Option<TabDrag>,
 }
 
 struct WinHost<'a> {
@@ -489,6 +498,37 @@ impl Host for WinHost<'_> {
         Ok(())
     }
 
+    /// The other window takes the tab now, through the process's list of
+    /// windows (`AppLink::window`): its state is borrowed for the call and
+    /// its `TerminalWindow::adopt_tab` answers, so the core has the
+    /// `Result` before it goes on. A window that is gone, busy in a modal
+    /// loop (its state borrowed) or this window itself gives the tab back
+    /// untouched.
+    fn move_tab_to_window(
+        &mut self,
+        window: WindowId,
+        tab: DetachedTab,
+    ) -> Result<(), DetachedTab> {
+        match self.link.window(window) {
+            Some(target) if target.hwnd != self.hwnd => adopt_into(&target, tab),
+            _ => Err(tab),
+        }
+    }
+
+    /// No OLE: the press on the tab took the mouse capture already
+    /// (`Shell::mouse_button`), so this window goes on getting the moves
+    /// and the release wherever the pointer is, and follows the drag from
+    /// the end of the message being handled (`win::drag`). Refused when
+    /// the capture is not this window's (the button is not held here).
+    fn begin_tab_drag(&mut self, drag: &TabDrag) -> bool {
+        if !sys::has_capture(self.hwnd) {
+            return false;
+        }
+        self.st.drag_begun = Some(drag.clone());
+        sys::set_cursor(Some(Win32Cursor::SizeAll));
+        true
+    }
+
     /// Plugins' views open as tabs of the window, drawn by the core; keys
     /// (`WM_KEYDOWN` through the shell's translation) and committed
     /// input-method text (`WM_IME_COMPOSITION`) reach the core's
@@ -725,6 +765,13 @@ pub(crate) struct Shell {
     /// The popup menu being tracked, for the reasons of its greyed items
     /// (`WM_MENUSELECT`).
     menu_open: Option<PopupMenu>,
+    /// A tab drag that began in this window and left its strip.
+    drag: Option<drag::Run>,
+    /// Buttons whose release must not reach the core (`mouse_button` bits):
+    /// pressed while a tab drag ran, or held when one was cancelled.
+    swallow: u8,
+    /// The window's test report last written (`window_report`).
+    report_last: String,
 }
 
 impl Shell {
@@ -747,6 +794,9 @@ impl Shell {
             taskbar_ready: false,
             tooltip: None,
             menu_open: None,
+            drag: None,
+            swallow: 0,
+            report_last: String::new(),
             terminal: None,
             gpu: None,
             host: HostState {
@@ -1263,6 +1313,7 @@ impl Shell {
                 // What the frame showed, for a test that drives the
                 // program from outside; nothing without its variable.
                 crate::view_report::after_frame(t);
+                window_report::after_frame(t, sys::hwnd_raw(hwnd), &mut self.report_last);
                 if let Some(at) = report.wake_at {
                     sys::set_timer(hwnd, REDRAW_TIMER, timer_ms(at, Instant::now()));
                 }
@@ -1423,6 +1474,30 @@ impl Shell {
             MouseButton::Back => 8,
             _ => 16,
         };
+        if pressed {
+            // A new press is the person's own again.
+            self.swallow &= !bit;
+        }
+        if self.drag.is_some() {
+            if button == MouseButton::Left && !pressed {
+                self.drop_drag(hwnd, deferred, x, y);
+            } else if pressed {
+                // Other buttons while a tab is dragged: neither the press
+                // nor its release reaches the core.
+                self.swallow |= bit;
+            } else {
+                self.swallow &= !bit;
+            }
+            return;
+        }
+        if !pressed && self.swallow & bit != 0 {
+            self.swallow &= !bit;
+            self.buttons &= !bit;
+            if self.buttons == 0 {
+                sys::release_capture();
+            }
+            return;
+        }
         let clicks = if pressed {
             if self.buttons == 0 {
                 sys::capture(hwnd);
@@ -1450,6 +1525,212 @@ impl Shell {
             clicks,
         };
         self.input(hwnd, deferred, InputEvent::Mouse(event));
+    }
+
+    // ------------------------------------------------- moving tabs, drag
+
+    /// Takes the tab in `slot` into this window
+    /// (`TerminalWindow::adopt_tab`); a tab the core refuses, or one this
+    /// window cannot take now (no terminal yet), stays in `slot`.
+    pub(crate) fn adopt_tab(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        slot: &mut Option<DetachedTab>,
+    ) -> bool {
+        self.with_terminal(hwnd, deferred, |t, h| {
+            let Some(tab) = slot.take() else {
+                return false;
+            };
+            match t.adopt_tab(h, tab) {
+                Ok(()) => true,
+                Err(back) => {
+                    *slot = Some(back);
+                    false
+                }
+            }
+        })
+        .unwrap_or(false)
+    }
+
+    /// The core began a tab drag while the message was handled: from now
+    /// on this window follows the pointer (`win::drag`), starting at the
+    /// point the core named.
+    fn start_drag(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>, begun: TabDrag) {
+        if self.drag.is_some() {
+            return;
+        }
+        let (back, text) = self
+            .terminal
+            .as_ref()
+            .map_or((0x0020_2020, 0x00F0_F0F0), |t| {
+                let c = &t.config().colors;
+                (
+                    geometry::colorref(c.background.r, c.background.g, c.background.b),
+                    geometry::colorref(c.foreground.r, c.foreground.g, c.foreground.b),
+                )
+            });
+        self.drag = Some(drag::Run::new(&begun.title, back, text));
+        self.drag_to(
+            hwnd,
+            deferred,
+            begun.x.round() as i32,
+            begun.y.round() as i32,
+        );
+    }
+
+    /// The window of this process under screen point (`sx`, `sy`) and the
+    /// point in its client area (`cx`, `cy` is the same point in this
+    /// window's). Every window's client pixels are physical pixels of its
+    /// own monitor's scale (Per-Monitor v2), which is what its core takes.
+    fn window_under(
+        &self,
+        hwnd: HWND,
+        (cx, cy): (i32, i32),
+        (sx, sy): (i32, i32),
+    ) -> Option<(WindowId, f64, f64)> {
+        let top = sys::top_window_at(sx, sy)?;
+        if top == hwnd {
+            return Some((self.id?, f64::from(cx), f64::from(cy)));
+        }
+        let (id, w) = self.link.window_by_handle(top)?;
+        let (x, y) = sys::screen_to_client(w.hwnd, sx, sy);
+        Some((id, f64::from(x), f64::from(y)))
+    }
+
+    /// The dragged tab's pointer is at client point (`cx`, `cy`) of this
+    /// window.
+    fn drag_to(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>, cx: i32, cy: i32) {
+        let screen = sys::nc::client_to_screen(hwnd, cx, cy);
+        let under = self.window_under(hwnd, (cx, cy), screen);
+        let Some(run) = self.drag.as_mut() else {
+            return;
+        };
+        let steps = run.tracker.moved(under);
+        run.follow(screen.0, screen.1);
+        self.drag_steps(hwnd, deferred, steps, screen);
+        // A window under the pointer may have set its own pointer shape.
+        if self.drag.is_some() {
+            sys::set_cursor(Some(Win32Cursor::SizeAll));
+        }
+    }
+
+    /// The button was released at client point (`cx`, `cy`): the drag ends
+    /// onto the window there, or outside every window.
+    fn drop_drag(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>, cx: i32, cy: i32) {
+        self.buttons &= !1;
+        let screen = sys::nc::client_to_screen(hwnd, cx, cy);
+        let under = self.window_under(hwnd, (cx, cy), screen);
+        let steps = self
+            .drag
+            .as_mut()
+            .map(|r| r.tracker.released(under))
+            .unwrap_or_default();
+        self.drag_steps(hwnd, deferred, steps, screen);
+        self.drag = None;
+        // Released while the drag is over (a borrowed state turns the
+        // `WM_CAPTURECHANGED` this sends away, and nothing drags any more).
+        if self.buttons == 0 {
+            sys::release_capture();
+        }
+    }
+
+    /// Escape, or the capture was taken away (`lost`): nothing moves. A
+    /// button still held does not reach the core when it is released.
+    fn cancel_drag(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>, lost: bool) {
+        let steps = self
+            .drag
+            .as_mut()
+            .map(|r| r.tracker.cancelled())
+            .unwrap_or_default();
+        self.drag_steps(hwnd, deferred, steps, sys::place::cursor());
+        self.drag = None;
+        self.swallow |= self.buttons;
+        self.buttons = 0;
+        if !lost {
+            sys::release_capture();
+        }
+    }
+
+    /// Makes the calls of a drag's steps (`crate::tab_drag`), in order.
+    /// `screen` is the pointer on the screen (where a tab dropped outside
+    /// every window opens).
+    fn drag_steps(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        steps: Vec<Step<WindowId>>,
+        screen: (i32, i32),
+    ) {
+        for step in steps {
+            match step {
+                Step::Over { window, x, y } => self.on_window(hwnd, deferred, window, |t, h| {
+                    let _ = t.tab_drag_over(h, x, y);
+                }),
+                Step::Left(window) => {
+                    self.on_window(hwnd, deferred, window, |t, h| t.tab_drag_left(h));
+                }
+                Step::Onto { window, x, y } => {
+                    let index = if Some(window) == self.id {
+                        self.terminal.as_ref().and_then(|t| t.tab_drop_index(x, y))
+                    } else {
+                        self.link
+                            .window(window)
+                            .and_then(|w| {
+                                w.with(|s, _| s.terminal().map(|t| t.tab_drop_index(x, y)))
+                            })
+                            .flatten()
+                            .flatten()
+                    };
+                    self.end_drag(hwnd, deferred, TabDragEnd::Onto { window, index });
+                }
+                Step::Outside => {
+                    // Queued before the core's `Detached`, so the window
+                    // the tab becomes opens where it was dropped.
+                    self.link.send(AppEvent::DropPoint(screen.0, screen.1));
+                    self.end_drag(hwnd, deferred, TabDragEnd::Outside);
+                }
+                Step::Cancelled => self.end_drag(hwnd, deferred, TabDragEnd::Cancelled),
+            }
+        }
+    }
+
+    /// Runs `f` with the terminal of window `window`: this one's own, or
+    /// another's through the process's list (nothing when that one is
+    /// gone or busy).
+    fn on_window(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        window: WindowId,
+        f: impl FnOnce(&mut TerminalWindow, &mut dyn Host),
+    ) {
+        if Some(window) == self.id {
+            self.with_terminal(hwnd, deferred, f);
+            return;
+        }
+        if let Some(w) = self.link.window(window) {
+            let other = w.hwnd;
+            let _ = w.with(|s, d| s.with_terminal(other, d, f));
+        }
+    }
+
+    /// The drag ended: the picture goes, the pointer is the core's again,
+    /// and this window's core hears how it ended (it moves the tab). The
+    /// pointer's hover is renewed by its next move.
+    fn end_drag(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>, end: TabDragEnd) {
+        self.drag = None;
+        sys::set_cursor(self.host.pointer.win32_cursor());
+        self.with_terminal(hwnd, deferred, |t, h| t.tab_drag_ended(h, end));
+        let leave = MouseInput {
+            kind: MouseInputKind::Leave,
+            x: 0.0,
+            y: 0.0,
+            mods: Modifiers::NONE,
+            clicks: 0,
+        };
+        self.input(hwnd, deferred, InputEvent::Mouse(leave));
+        self.tracking_leave = false;
     }
 
     fn ime_composition(&mut self, hwnd: HWND, lparam: LPARAM, deferred: &mut Vec<Deferred>) {
@@ -1498,6 +1779,13 @@ impl WindowProc for Shell {
         deferred: &mut Vec<Deferred>,
     ) -> Option<LRESULT> {
         let r = self.handle(hwnd, msg, wparam, lparam, deferred);
+        // A tab drag the core began while the message was handled (the
+        // move that took the tab out of its strip).
+        if let Some(begun) = self.host.drag_begun.take()
+            && msg != WM_DESTROY
+        {
+            self.start_drag(hwnd, deferred, begun);
+        }
         if msg != WM_DESTROY {
             self.check_close(hwnd, deferred);
         }
@@ -1652,6 +1940,14 @@ impl Shell {
                 deferred.push(Deferred::ApplyRect(sys::dpi_changed_rect(lparam)));
                 zero
             }
+            WM_KEYDOWN | WM_SYSKEYDOWN if self.drag.is_some() => {
+                // Escape cancels the drag; other key presses are not
+                // taken while it runs (their releases go on as usual).
+                if (wparam.0 & 0xFFFF) as u16 == vk::ESCAPE {
+                    self.cancel_drag(hwnd, deferred, false);
+                }
+                zero
+            }
             WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
                 self.key(hwnd, msg, wparam, lparam, deferred)
             }
@@ -1697,6 +1993,27 @@ impl Shell {
             WM_IME_ENDCOMPOSITION => {
                 self.end_preedit(hwnd, deferred);
                 zero
+            }
+            // While a tab is dragged out of its strip the moves are the
+            // drag's (`win::drag`), not the core's pointer input.
+            WM_MOUSEMOVE if self.drag.is_some() => {
+                let (x, y) = mouse::point_from_lparam(lparam.0);
+                self.drag_to(hwnd, deferred, x, y);
+                zero
+            }
+            WM_MOUSELEAVE if self.drag.is_some() => {
+                self.tracking_leave = false;
+                zero
+            }
+            // Another window took the mouse (a system dialog, Alt+Tab):
+            // the drag is cancelled. The capture this window releases
+            // itself is released while its state is borrowed, so that
+            // message never reaches here.
+            WM_CAPTURECHANGED => {
+                if self.drag.is_some() && sys::hwnd_from_raw(lparam.0) != hwnd {
+                    self.cancel_drag(hwnd, deferred, true);
+                }
+                None
             }
             WM_MOUSEMOVE => {
                 if self.tracker.hover.is_some() || self.tracker.pressed.is_some() {
@@ -1842,6 +2159,10 @@ impl Shell {
                 // contract), the composition visual after it.
                 self.gpu = None;
                 self.tooltip = None;
+                // A drag of this window's tab ends with it (its picture
+                // goes); the window's test report too.
+                self.drag = None;
+                window_report::closed(sys::hwnd_raw(hwnd));
                 sys::kill_timer(hwnd, WAKE_TIMER);
                 sys::kill_timer(hwnd, REDRAW_TIMER);
                 // The process ends with its last window (the app decides).
@@ -2139,6 +2460,24 @@ impl Shell {
         }
         for op in more {
             Self::run_op(state, hwnd, op);
+        }
+    }
+}
+
+/// Hands `tab` to window `target` now (`Host::move_tab_to_window`): its
+/// state is borrowed for the call and its core takes the tab or gives it
+/// back. The tab travels in a slot, so a window that cannot be borrowed
+/// (busy in a modal loop) or has no terminal yet gives it back whole and
+/// no pane is dropped on the way.
+pub(crate) fn adopt_into(target: &sys::Window<Shell>, tab: DetachedTab) -> Result<(), DetachedTab> {
+    let hwnd = target.hwnd;
+    let mut slot = Some(tab);
+    let _ = target.with(|s, d| s.adopt_tab(hwnd, d, &mut slot));
+    match slot.take() {
+        Some(back) => Err(back),
+        None => {
+            sys::invalidate(hwnd);
+            Ok(())
         }
     }
 }

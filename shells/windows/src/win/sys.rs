@@ -322,6 +322,43 @@ impl<H> Clone for Window<H> {
     }
 }
 
+impl<H> Window<H> {
+    /// A handle on the window that does not keep its state alive (a list
+    /// the windows themselves can read without a cycle of strong counts).
+    pub(crate) fn downgrade(&self) -> WeakWindow<H> {
+        WeakWindow {
+            hwnd: self.hwnd,
+            state: Rc::downgrade(&self.state),
+        }
+    }
+}
+
+/// A window and a weak reference to its state ([`Window::downgrade`]).
+pub(crate) struct WeakWindow<H> {
+    /// The handle.
+    pub hwnd: HWND,
+    state: std::rc::Weak<RefCell<H>>,
+}
+
+impl<H> Clone for WeakWindow<H> {
+    fn clone(&self) -> Self {
+        Self {
+            hwnd: self.hwnd,
+            state: std::rc::Weak::clone(&self.state),
+        }
+    }
+}
+
+impl<H> WeakWindow<H> {
+    /// The window, while its state lives.
+    pub(crate) fn upgrade(&self) -> Option<Window<H>> {
+        Some(Window {
+            hwnd: self.hwnd,
+            state: self.state.upgrade()?,
+        })
+    }
+}
+
 impl<H: WindowProc> Window<H> {
     /// Runs `f` on the state outside of any message, then any deferred work
     /// it queued. `None` if the state is borrowed (never at top level).
@@ -454,6 +491,42 @@ pub(crate) fn root_of(hwnd: HWND) -> Option<HWND> {
     // SAFETY: GetAncestor validates the handle (null for a bad one).
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     (!root.is_invalid()).then_some(root)
+}
+
+/// The top-level window of this desktop at screen point (`x`, `y`)
+/// (`WindowFromPoint`, Microsoft Learn: hidden and disabled windows are
+/// not found; a window that answers `HTTRANSPARENT`, and a layered window
+/// with `WS_EX_TRANSPARENT`, lets the point through), taken up to the
+/// top-level window that owns it (`GetAncestor` with `GA_ROOTOWNER`: a
+/// child control gives its window, an owned popup such as an offer bar
+/// or a tooltip gives the terminal window that owns it). `None` over no
+/// window.
+pub(crate) fn top_window_at(x: i32, y: i32) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, WindowFromPoint};
+    // SAFETY: a POINT passed by value; the result is a handle or null.
+    let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hit.is_invalid() {
+        return None;
+    }
+    // SAFETY: GetAncestor validates the handle (null for a bad one).
+    let root = unsafe { GetAncestor(hit, GA_ROOTOWNER) };
+    Some(if root.is_invalid() { hit } else { root })
+}
+
+/// Whether `hwnd` holds the mouse capture of this thread (`GetCapture`).
+pub(crate) fn has_capture(hwnd: HWND) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    // SAFETY: no arguments; returns this thread's capture window or null.
+    let c = unsafe { GetCapture() };
+    !c.is_invalid() && c == hwnd
+}
+
+/// Asks DWM for small rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`
+/// with `DWMWCP_ROUNDSMALL`, build 22000 and later; earlier builds refuse
+/// the attribute and keep square corners). Returns whether DWM took it.
+pub(crate) fn round_small_corners(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL};
+    dwm_set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUNDSMALL)
 }
 
 /// The handle for a raw value stored by [`hwnd_raw`].
