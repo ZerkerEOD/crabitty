@@ -1100,29 +1100,15 @@ pub(crate) fn tab_drag_ended(key: u64, end: TabDragEnd) {
     });
 }
 
-/// What the menu bar knows of the window with the keyboard for its moving
-/// items: the panes of its selected tab, its tabs, whether a plugin's page
-/// is shown, and how many other terminal windows are open.
-pub(crate) fn key_move_facts() -> Option<crate::menu::MoveFacts> {
+/// Why the window with the keyboard cannot run the moving action `id`
+/// now, in the core's own sentence (`TerminalWindow::action_refusal`):
+/// the menu bar greys the item and shows it. `None` when it can run, and
+/// when no terminal window has the keyboard or it is busy (the action
+/// then says why when it is chosen).
+pub(crate) fn key_move_refusal(id: &str) -> Option<String> {
     let c = key_cell()?;
-    let other_windows = cells()
-        .iter()
-        .filter(|o| {
-            o.key != c.key
-                && o.shell
-                    .try_borrow()
-                    .map_or(true, |s| !s.closing && s.terminal.is_some())
-        })
-        .count();
     let s = c.shell.try_borrow().ok()?;
-    let t = s.terminal()?;
-    let strip = t.chrome_model();
-    Some(crate::menu::MoveFacts {
-        panes_in_tab: t.tab_panes(t.active_tab()).len(),
-        tabs: t.tabs().len(),
-        view_tab: strip.tabs.get(strip.active).is_some_and(|x| x.view),
-        other_windows,
-    })
+    s.terminal()?.action_refusal(id)
 }
 
 /// A wake of window `key`.

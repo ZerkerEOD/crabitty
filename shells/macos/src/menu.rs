@@ -274,49 +274,6 @@ pub(crate) const MOVE_ITEMS: [&str; 4] = [
     "move_tab_to_window",
 ];
 
-/// What the menu bar knows of the window with the keyboard when it greys a
-/// moving item.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MoveFacts {
-    /// Panes of the selected tab.
-    pub panes_in_tab: usize,
-    /// Tabs of the window (a plugin's page shown as a tab is not one).
-    pub tabs: usize,
-    /// The selected tab is a plugin's page.
-    pub view_tab: bool,
-    /// Other terminal windows of this process.
-    pub other_windows: usize,
-}
-
-/// The sentences of the core's own refusals (the window moves of the
-/// core) for the cases the menu bar can tell from the window's tabs and
-/// panes. Every other refusal (a read-only or ended session, the other
-/// window cannot take it) greys nothing here: the action says why when it
-/// is chosen, with the core's sentence.
-const ONLY_PANE: &str = "This pane is the only one in its tab, so it is a tab of its own already.";
-const NO_OTHER_TAB: &str = "This window has no other tab to move the pane into.";
-const NO_OTHER_WINDOW: &str = "No other window is open.";
-const VIEW_TAB: &str = "A plugin's page stays in its window and cannot be moved.";
-
-/// Why the moving item `id` is greyed in the menu bar, in one sentence;
-/// `None` when it can be chosen (or `id` is not a moving item).
-pub(crate) fn move_refusal(id: &str, f: MoveFacts) -> Option<&'static str> {
-    if !MOVE_ITEMS.contains(&id) {
-        return None;
-    }
-    if f.view_tab {
-        return Some(VIEW_TAB);
-    }
-    match id {
-        "pane_to_tab" if f.panes_in_tab < 2 => Some(ONLY_PANE),
-        "move_pane_to_tab" if f.tabs < 2 => Some(NO_OTHER_TAB),
-        "move_pane_to_window" | "move_tab_to_window" if f.other_windows == 0 => {
-            Some(NO_OTHER_WINDOW)
-        }
-        _ => None,
-    }
-}
-
 /// Every item of the menu bar, in order.
 #[cfg(test)]
 pub(crate) fn items(menus: &[Menu]) -> impl Iterator<Item = &Item> {
@@ -501,48 +458,6 @@ mod tests {
             items(&menus).all(|i| i.command != Command::Action("swap_pane")),
             "the swaps stay out of the menu bar"
         );
-    }
-
-    // Broken, this shows a moving item offered where it cannot run (one
-    // pane, one tab, no other window, a plugin's page) or greyed where it
-    // can, or greyed without its reason.
-    #[test]
-    fn a_moving_item_is_greyed_with_its_reason() {
-        let alone = MoveFacts {
-            panes_in_tab: 1,
-            tabs: 1,
-            view_tab: false,
-            other_windows: 0,
-        };
-        for id in MOVE_ITEMS {
-            let why = move_refusal(id, alone).unwrap_or_else(|| panic!("{id} not greyed"));
-            assert!(why.ends_with('.') && !why.contains('_'), "{why}");
-        }
-        let roomy = MoveFacts {
-            panes_in_tab: 2,
-            tabs: 2,
-            view_tab: false,
-            other_windows: 1,
-        };
-        for id in MOVE_ITEMS {
-            assert_eq!(move_refusal(id, roomy), None, "{id}");
-        }
-        assert_eq!(
-            move_refusal("move_tab_to_window", MoveFacts { tabs: 1, ..roomy }),
-            None,
-            "a window's only tab moves as the whole window"
-        );
-        assert_eq!(
-            move_refusal(
-                "pane_to_tab",
-                MoveFacts {
-                    view_tab: true,
-                    ..roomy
-                }
-            ),
-            Some(VIEW_TAB)
-        );
-        assert_eq!(move_refusal("new_tab", alone), None);
     }
 
     // Broken, this shows the Help menu missing (no search field from

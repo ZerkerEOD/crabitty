@@ -98,6 +98,9 @@ pub const NO_OTHER_TAB: &str = "This window has no other tab to move the pane in
 /// separate program is out of this window's way unless both are sessions.
 pub const NO_OTHER_WINDOW: &str = "No other window can take it. A window opened as a separate \
      program can take it only when both windows are sessions.";
+/// No other window is open: every window of the program is one of this
+/// process's (`instance.mode = "single"`), and it has no other.
+pub const NO_WINDOW_OPEN: &str = "No other window is open.";
 /// The session daemon was asked too, and no window of another process
 /// shows one of its sessions.
 pub const NONE_TAKES: &str = "No other window that can take it is open.";
@@ -461,12 +464,22 @@ impl TerminalWindow {
                 return None;
             }
             match choices.as_slice() {
-                [] => return Some(NO_OTHER_WINDOW.into()),
+                [] => return Some(self.none_open().into()),
                 [one] => return one.refusal.clone(),
                 _ => {}
             }
         }
         None
+    }
+
+    /// Why the moving action `id` (`pane_to_tab`, `move_pane_to_tab`,
+    /// `move_pane_to_window`, `move_tab_to_window`, `swap_pane`) cannot run
+    /// in this window now, in the sentence its greyed menu item carries;
+    /// `None` when it can, and for every other action. For a shell's own
+    /// menus (the macOS menu bar).
+    #[must_use]
+    pub fn action_refusal(&self, id: &str) -> Option<String> {
+        MoveKind::of(id).and_then(|k| self.menu_move_refusal(k))
     }
 
     /// What a move of `kind` to another window takes along.
@@ -584,12 +597,35 @@ impl TerminalWindow {
         self.handover_possible()
     }
 
+    /// Whether every window of the program is one of this process's
+    /// (`instance.mode = "single"`, the default): no window of another
+    /// process could take a move.
+    fn one_process(&self) -> bool {
+        self.config.instance.mode == crabitty_config::model::InstanceMode::Single
+    }
+
+    /// The sentence when this process has no other window: that none is
+    /// open, or, where each window is its own process, the one that claims
+    /// nothing about the others.
+    fn none_open(&self) -> &'static str {
+        if self.one_process() {
+            NO_WINDOW_OPEN
+        } else {
+            NO_OTHER_WINDOW
+        }
+    }
+
     /// Whether a move to another window asks the session daemon about the
     /// windows of other processes first: a session window whose daemon
     /// says who shows its sessions (`SHOWN`), unless exactly one window of
     /// this process can take it (the menu then names it and the move goes
     /// at once).
     fn wants_look(&self, choices: &[Choice]) -> bool {
+        // One process owns every window: there is nothing to ask about,
+        // and a window alone greys the move at once.
+        if self.one_process() {
+            return false;
+        }
         if matches!(choices, [one] if one.refusal.is_none()) {
             return false;
         }
@@ -753,7 +789,11 @@ impl TerminalWindow {
         asked: bool,
     ) {
         if choices.is_empty() {
-            let why = if asked { NONE_TAKES } else { NO_OTHER_WINDOW };
+            let why = if asked {
+                NONE_TAKES
+            } else {
+                self.none_open()
+            };
             self.move_says(host, why.into());
         } else if choices.len() == 1 {
             let one = choices.remove(0);

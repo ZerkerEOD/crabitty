@@ -156,8 +156,8 @@ pub(crate) fn validate(item: &AnyObject) -> bool {
     if !crate::menu::MOVE_ITEMS.contains(&id) {
         return true;
     }
-    let why = super::window::key_move_facts().and_then(|f| crate::menu::move_refusal(id, f));
-    let tip = why.map(ns_string);
+    let why = super::window::key_move_refusal(id);
+    let tip = why.as_deref().map(ns_string);
     // SAFETY: NSMenuItem.h `toolTip` is a copied, nullable NSString
     // property.
     unsafe {

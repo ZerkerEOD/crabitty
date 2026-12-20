@@ -30,7 +30,8 @@ use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 use super::TerminalWindow;
 use super::model::wp;
 use super::moves::{
-    CHAIN_WAITING, MAKING_ME, MAKING_THEM, MoveKind, NO_OTHER_TAB, NO_OTHER_WINDOW, NONE_TAKES,
+    CHAIN_WAITING, MAKING_ME, MAKING_THEM, MoveKind, NO_OTHER_TAB, NO_OTHER_WINDOW,
+    NO_WINDOW_OPEN, NONE_TAKES,
     ONLY_PANE, PICK_TAB, PICK_WINDOW_TAB, PLAIN_TO_REMOTE, READ_ONLY, SESSION_TO_PLAIN_REMOTE,
     SHELL_CANNOT, SWAP_ALONE, TEST_PROMOTE, THEM_LATE, WINDOW_GONE, me_failed, move_question,
     moved_to,
@@ -221,7 +222,7 @@ fn the_pane_menu_groups_the_moves_after_close_and_greys_them_with_the_reason() {
             (
                 "Move Pane to Window\u{2026}".to_owned(),
                 false,
-                Some(NO_OTHER_WINDOW.to_owned())
+                Some(NO_WINDOW_OPEN.to_owned())
             ),
         ]
     );
@@ -288,7 +289,7 @@ fn the_tab_menus_greyed_move_carries_its_reason() {
                 if label == "Move Tab to Window\u{2026}")
         })
         .expect("listed, greyed");
-    assert_eq!(tips[at].as_deref(), Some(NO_OTHER_WINDOW));
+    assert_eq!(tips[at].as_deref(), Some(NO_WINDOW_OPEN));
     // Only greyed moves have one.
     for (i, t) in items.iter().zip(&tips) {
         if let MenuItem::Action { label, .. } = i
@@ -312,8 +313,8 @@ fn a_pane_alone_in_its_tab_is_refused_with_the_menus_sentence() {
         ("pane_to_tab", ONLY_PANE),
         ("swap_pane:left", SWAP_ALONE),
         ("move_pane_to_tab", NO_OTHER_TAB),
-        ("move_pane_to_window", NO_OTHER_WINDOW),
-        ("move_tab_to_window", NO_OTHER_WINDOW),
+        ("move_pane_to_window", NO_WINDOW_OPEN),
+        ("move_tab_to_window", NO_WINDOW_OPEN),
     ] {
         run(&mut w, &mut host, action);
         assert_eq!(w.banner(), Some(why), "{action}");
@@ -1016,6 +1017,9 @@ fn alone_with_shown() -> (TerminalWindow, TestHost, FakeLink) {
         s.features = MOVE_IN | PANE_MOVES | SHOWN;
         s.daemon_session = Some(SessionId(3));
     });
+    // Each window its own process: only then are other processes asked
+    // about.
+    w.config.instance.mode = crabitty_config::model::InstanceMode::Multiple;
     w.on_wake(&mut host, Instant::now());
     w.reach_sync();
     (w, host, link)
@@ -1156,6 +1160,11 @@ fn the_sentence_with_no_window_to_take_it_never_says_none_is_open() {
     assert!(!NO_OTHER_WINDOW.contains("is open"), "{NO_OTHER_WINDOW}");
     let mut p = plain();
     let mut host = TestHost::default();
+    // One process owns every window: none is open, and that is said.
+    run(&mut p, &mut host, "move_tab_to_window");
+    assert_eq!(p.banner(), Some(NO_WINDOW_OPEN));
+    // Each window its own process: an ordinary window cannot know.
+    p.config.instance.mode = crabitty_config::model::InstanceMode::Multiple;
     run(&mut p, &mut host, "move_tab_to_window");
     assert_eq!(p.banner(), Some(NO_OTHER_WINDOW));
     // A session window whose daemon says only the terminal client shows
