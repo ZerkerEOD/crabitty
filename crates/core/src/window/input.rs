@@ -838,7 +838,9 @@ impl TerminalWindow {
                 ChromeHit::Drag | ChromeHit::Caption(_) => host.show_window_menu(m.x, m.y),
                 ChromeHit::Tab(id) | ChromeHit::TabClose(id) => {
                     self.select_tab_id(host, id);
-                    host.show_menu(&self.tab_menu(), m.x, m.y);
+                    let items = self.tab_menu();
+                    let tips = self.move_tips(&items);
+                    host.show_menu_tipped(&items, &tips, m.x, m.y);
                 }
                 _ => {}
             },
@@ -885,7 +887,7 @@ impl TerminalWindow {
     }
 
     /// The tab context menu (spec section 4.2; the items with action ids).
-    fn tab_menu(&self) -> Vec<MenuItem> {
+    pub(super) fn tab_menu(&self) -> Vec<MenuItem> {
         if self.views.active().is_some() {
             return vec![menu("Close Tab", "close_tab")];
         }
@@ -900,6 +902,7 @@ impl TerminalWindow {
             menu("Rename Tab", "rename_tab"),
             menu("Duplicate Tab", "duplicate_tab"),
             out,
+            self.window_item(super::moves::MoveKind::TabToWindow),
             MenuItem::Separator,
             menu("Close Tab", "close_tab"),
             others,
@@ -993,6 +996,12 @@ impl TerminalWindow {
             self.keyed("Split Down", "split_down", true),
             self.keyed("Close Pane", "close_pane", true),
             MenuItem::Separator,
+        ]);
+        // Moving the pane: to a tab of its own, into another tab, to
+        // another window (`moves`).
+        items.extend(self.pane_move_items());
+        items.extend([
+            MenuItem::Separator,
             self.keyed("Park Pane", "park_pane", self.can_park()),
             self.keyed(
                 "Restore Parked Pane\u{2026}",
@@ -1031,6 +1040,14 @@ impl TerminalWindow {
             self.keyed("About", "show_about", true),
         ]);
         items
+    }
+
+    /// Shows the pane menu of `id`, with why each greyed move cannot be
+    /// done.
+    fn show_context_menu(&self, host: &mut dyn Host, id: PaneId, x: f64, y: f64) {
+        let items = self.context_menu(id);
+        let tips = self.move_tips(&items);
+        host.show_menu_tipped(&items, &tips, x, y);
     }
 
     /// Mouse input inside one pane (the Phase 2 rules).
@@ -1135,7 +1152,7 @@ impl TerminalWindow {
                 self.request_read(host, id, ClipboardKind::Primary, ReadPurpose::Paste);
             }
             MouseInputKind::Press(MouseButton::Right) => {
-                host.show_menu(&self.context_menu(id), m.x, m.y);
+                self.show_context_menu(host, id, m.x, m.y);
             }
             _ => {}
         }
@@ -1195,7 +1212,7 @@ impl TerminalWindow {
                     if setting == RightClick::Ask && !shift {
                         self.ask_right_click(host);
                     }
-                    host.show_menu(&self.context_menu(id), m.x, m.y);
+                    self.show_context_menu(host, id, m.x, m.y);
                 } else {
                     self.mouse.right.to_program = Some(id);
                     self.mouse.right.kept = None;

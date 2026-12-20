@@ -209,6 +209,18 @@ fn sentence_lower(why: &str) -> String {
     s
 }
 
+/// "Bring Here as a Tab" of a pane's row: the same pane, arriving as a tab
+/// of its own (`MoveWhat::PaneAsTab`); `None` for a row that is no pane.
+pub(super) fn as_tab_target(b: &BringTarget) -> Option<BringTarget> {
+    let MoveWhat::Pane { session, pane, .. } = b.what else {
+        return None;
+    };
+    Some(BringTarget {
+        what: MoveWhat::PaneAsTab { session, pane },
+        ..b.clone()
+    })
+}
+
 /// The SSH alias the connector takes for `d`: `None` for this computer;
 /// `Err` for a daemon the connector cannot reach by alias.
 fn alias_of(d: &OverviewTarget) -> Result<Option<String>, ()> {
@@ -316,6 +328,10 @@ struct LastBring {
     source_ended: bool,
     /// What the tab is called.
     label: String,
+    /// A pane that came as a tab of its own ("Bring Here as a Tab"): put
+    /// back, it goes beside the focused pane of the session it came from,
+    /// as a pane, not as a tab.
+    as_tab: bool,
 }
 
 /// What a call on a thread came to.
@@ -372,6 +388,7 @@ struct MenuFor {
 /// is open; the serial after the colon says which menu).
 const MENU_GO: &str = "overview.go";
 const MENU_BRING: &str = "overview.bring";
+const MENU_BRING_TAB: &str = "overview.bring_tab";
 const MENU_RENAME: &str = "overview.rename";
 const MENU_DETACH: &str = "overview.detach";
 const MENU_END: &str = "overview.end";
@@ -2036,6 +2053,14 @@ impl TerminalWindow {
         None
     }
 
+    /// Why a pane cannot come here as a tab of its own beyond why it
+    /// cannot come at all: a session window whose daemon cannot move panes
+    /// (a window that is not a session yet learns it once it is one).
+    pub(super) fn as_tab_refusal(&self) -> Option<String> {
+        let s = self.session.as_ref()?;
+        (!s.link.pane_moves()).then(crate::session::pane_moves_older)
+    }
+
     /// The overview's "bring here": refused with a sentence, asked first
     /// for a window that is not a session, else sent.
     pub(super) fn overview_bring(&mut self, host: &mut dyn Host, b: BringTarget) {
@@ -2057,6 +2082,11 @@ impl TerminalWindow {
         let Some(s) = self.session.as_ref() else {
             return;
         };
+        // A pane as a tab only to a daemon that can.
+        if matches!(b.what, MoveWhat::PaneAsTab { .. }) && !s.link.pane_moves() {
+            self.overview_says(host, crate::session::pane_moves_older());
+            return;
+        }
         match s.link.move_in(b.what, true, confirmed) {
             Ok(call) => self.reach.bring.moves.push((call, b)),
             Err(CallRefused::Unsupported) => self.overview_says(host, BRING_OLDER.to_owned()),
@@ -2188,7 +2218,8 @@ impl TerminalWindow {
             } => {
                 self.close_overview(host);
                 let tab = tabs.first().copied().filter(|_| tabs.len() == 1);
-                let last = tab.filter(|_| b.single_tab).map(|tab| LastBring {
+                let as_tab = matches!(b.what, MoveWhat::PaneAsTab { .. }) && panes.len() == 1;
+                let last = tab.filter(|_| b.single_tab || as_tab).map(|tab| LastBring {
                     daemon: b.daemon.clone(),
                     into: session,
                     tab,
@@ -2197,6 +2228,7 @@ impl TerminalWindow {
                     source_name: b.session_name.clone(),
                     source_ended,
                     label: b.label.clone(),
+                    as_tab,
                 });
                 let undo = last
                     .as_ref()
@@ -2648,9 +2680,18 @@ impl TerminalWindow {
             self.overview_says(host, UNDO_ELSEWHERE.to_owned());
             return;
         };
-        let what = MoveWhat::Tab {
-            session: last.into,
-            tab: last.tab,
+        let what = match last.panes.as_slice() {
+            // A pane that came as a tab goes back as a pane.
+            [pane] if last.as_tab => MoveWhat::Pane {
+                session: last.into,
+                pane: *pane,
+                beside: None,
+                axis: None,
+            },
+            _ => MoveWhat::Tab {
+                session: last.into,
+                tab: last.tab,
+            },
         };
         let label = last.label.clone();
         let spawned = self.spawn_job("overview-undo", move |c| {
@@ -2727,6 +2768,13 @@ impl TerminalWindow {
             Some(b) => self.bring_refusal(b),
             None => Some(super::overview_model::BRING_NOT_LISTED),
         };
+        // A pane's row: it can come as a tab of its own too.
+        let as_tab = bring.as_ref().and_then(as_tab_target);
+        let as_tab_why: Option<String> = match (&as_tab, bring_why) {
+            (_, Some(why)) => Some(why.to_owned()),
+            (Some(_), None) => self.as_tab_refusal(),
+            (None, None) => None,
+        };
         let rename_why = match &reference {
             None => Some(NO_GO),
             Some(RowRef::Session {
@@ -2786,6 +2834,9 @@ impl TerminalWindow {
         };
         add("Go There", MENU_GO, go_why);
         add("Bring Here", MENU_BRING, bring_why);
+        if as_tab.is_some() {
+            add("Bring Here as a Tab", MENU_BRING_TAB, as_tab_why.as_deref());
+        }
         add("Rename\u{2026}", MENU_RENAME, rename_why);
         add("Detach", MENU_DETACH, detach_why);
         if let Some(ended) = undo {
@@ -2827,6 +2878,7 @@ impl TerminalWindow {
         if ![
             MENU_GO,
             MENU_BRING,
+            MENU_BRING_TAB,
             MENU_RENAME,
             MENU_DETACH,
             MENU_END,
@@ -2859,6 +2911,14 @@ impl TerminalWindow {
                 MENU_BRING => {
                     if let Some(b) = m.bring {
                         w.overview_bring(host, b);
+                    }
+                }
+                MENU_BRING_TAB => {
+                    if let Some(b) = m.bring.as_ref().and_then(as_tab_target) {
+                        match w.as_tab_refusal() {
+                            Some(why) => w.overview_says(host, why),
+                            None => w.overview_bring(host, b),
+                        }
                     }
                 }
                 MENU_RENAME => {

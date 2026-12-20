@@ -1503,6 +1503,11 @@ impl TerminalWindow {
                 self.pane_detach_answered(host, call, outcome, now);
                 true
             }
+            // A tab or a pane this window gave to another window (`moves`).
+            SessionUpdate::MovedIn { call, outcome } if self.window_move_awaited(call) => {
+                self.window_move_answered(host, call, outcome);
+                true
+            }
             // Another account's session reaches nothing of this account's
             // desktop: the daemon sends a guest no notification, clipboard
             // or question (session-sharing 3.3), and a window as a guest

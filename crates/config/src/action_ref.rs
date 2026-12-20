@@ -111,6 +111,12 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "open_help",
     // The right-click the window kept for its menu, given to the program.
     "send_right_click",
+    // Moving panes and tabs inside a window and to another open window.
+    "pane_to_tab",
+    "move_pane_to_tab",
+    "move_pane_to_window",
+    "move_tab_to_window",
+    "swap_pane",
 ];
 
 /// Why a string is not an action reference.

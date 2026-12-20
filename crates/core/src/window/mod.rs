@@ -44,6 +44,9 @@ mod local_events_tests;
 mod model;
 #[cfg(test)]
 mod model_tests;
+mod moves;
+#[cfg(test)]
+mod moves_tests;
 mod opacity;
 mod overlays;
 mod overview;
@@ -684,6 +687,9 @@ pub struct TerminalWindow {
     /// The status bar (`[status_bar]`): its spec, where its figures and
     /// command lines come from, and the line last drawn (`status_bar`).
     bar: status_bar::BarState,
+    /// Moving panes and tabs to another tab or window: the list open, the
+    /// moves sent and the questions asked (`moves`).
+    moves: moves::MoveState,
 }
 
 /// The window's horizontal bands, physical pixel heights, top to bottom:
@@ -964,6 +970,7 @@ impl TerminalWindow {
             reported_folders: Vec::new(),
             fell_back_why: None,
             bar,
+            moves: moves::MoveState::default(),
             file_config: config.clone(),
             window_profile: None,
             config,

@@ -98,6 +98,20 @@ pub enum Action {
     DetachPane,
     /// `history`: the History screen opens, or closes when it is open.
     History,
+    /// `pane_to_tab`: the focused pane becomes a tab of its own.
+    PaneToTab,
+    /// `swap_pane:<dir>`: the focused pane changes places with its
+    /// neighbour.
+    SwapPane(Direction),
+    /// `move_pane_to_tab`: the focused pane joins another tab (asks for
+    /// its number when there are several).
+    MovePaneToTab,
+    /// `move_pane_to_window`: the focused pane goes to another session of
+    /// the same daemon as a tab (asks for its name).
+    MovePaneToWindow,
+    /// `move_tab_to_window`: the active tab goes to another session of the
+    /// same daemon (asks for its name).
+    MoveTabToWindow,
     /// `paste`, `copy` and others that have no meaning in the terminal
     /// client: a message, nothing else.
     Unavailable(String),
@@ -183,6 +197,11 @@ pub fn parse(action: &str) -> Option<Action> {
         "session_end_all" => Action::EndAllSessions,
         "detach_pane" => Action::DetachPane,
         "history" => Action::History,
+        "pane_to_tab" => Action::PaneToTab,
+        "swap_pane" => Action::SwapPane(dir()?),
+        "move_pane_to_tab" => Action::MovePaneToTab,
+        "move_pane_to_window" => Action::MovePaneToWindow,
+        "move_tab_to_window" => Action::MoveTabToWindow,
         other if crabitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
             Action::Unavailable(other.to_owned())
         }
@@ -229,6 +248,14 @@ pub const PALETTE_IDS: &[&str] = &[
     "detach_pane",
     "session_end_all",
     "history",
+    "pane_to_tab",
+    "move_pane_to_tab",
+    "move_pane_to_window",
+    "move_tab_to_window",
+    "swap_pane:left",
+    "swap_pane:right",
+    "swap_pane:up",
+    "swap_pane:down",
 ];
 
 /// Palette entries matching `query`: every character of the query in order
@@ -345,6 +372,36 @@ mod tests {
                 "{id} is in the palette but the key list offers no key for it"
             );
         }
+    }
+
+    /// Broken, this shows the actions that move panes and tabs unknown
+    /// to the terminal client, called unavailable, or swapping without its
+    /// direction taken as something else.
+    #[test]
+    fn the_moving_actions_parse() {
+        assert_eq!(parse("pane_to_tab"), Some(Action::PaneToTab));
+        assert_eq!(parse("move_pane_to_tab"), Some(Action::MovePaneToTab));
+        assert_eq!(parse("move_pane_to_window"), Some(Action::MovePaneToWindow));
+        assert_eq!(parse("move_tab_to_window"), Some(Action::MoveTabToWindow));
+        assert_eq!(parse("swap_pane:up"), Some(Action::SwapPane(Direction::Up)));
+        assert_eq!(parse("swap_pane"), None);
+        assert_eq!(parse("swap_pane:sideways"), None);
+        for id in [
+            "pane_to_tab",
+            "move_pane_to_tab",
+            "move_pane_to_window",
+            "move_tab_to_window",
+            "swap_pane:left",
+            "swap_pane:down",
+        ] {
+            assert!(PALETTE_IDS.contains(&id), "{id}");
+        }
+        // The prefix key for a pane to a tab of its own.
+        assert!(
+            crate::input::DEFAULT_PREFIX_KEYS
+                .iter()
+                .any(|(k, a)| *k == "!" && *a == "pane_to_tab")
+        );
     }
 
     #[test]

@@ -560,7 +560,11 @@ fn client_titles() {
         );
     }
     for id in CLIENT_WINDOW_IDS {
-        assert!(builtin(id).is_some(), "{id}");
+        // An action that needs an argument is listed with it
+        // (`swap_pane:left`).
+        let base = id.split_once(':').map_or(*id, |(i, _)| i);
+        assert!(builtin(base).is_some(), "{id}");
+        assert!(crate::help::action_exists(id), "{id}");
     }
     assert_eq!(
         replace_question("Ctrl+Shift+C", "Copy", "Paste"),

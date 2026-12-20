@@ -633,6 +633,33 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::None,
         &[],
     ),
+    // Moving panes and tabs: inside the window, and to another open
+    // window. No program ends and no pane changes its id. No default key:
+    // no chord free on every system fits, and an action with a direction
+    // has none (`swap_pane`, as `focus_pane`).
+    a("pane_to_tab", "Move Pane to New Tab", C::Pane, K::None, &[]),
+    a(
+        "move_pane_to_tab",
+        "Move Pane to Tab\u{2026}",
+        C::Pane,
+        K::None,
+        &[],
+    ),
+    a(
+        "move_pane_to_window",
+        "Move Pane to Window\u{2026}",
+        C::Pane,
+        K::None,
+        &[],
+    ),
+    a(
+        "move_tab_to_window",
+        "Move Tab to Window\u{2026}",
+        C::Tab,
+        K::None,
+        &[],
+    ),
+    a("swap_pane", "Swap Pane", C::Pane, K::Direction, &[]),
 ];
 
 /// The spec of a built-in id.
@@ -1360,6 +1387,68 @@ mod tests {
         } else {
             assert_eq!(bound, ["open_help"]);
         }
+    }
+
+    /// Broken, this shows one of the actions that move panes and tabs
+    /// missing from the registry or the palette, titled otherwise than the
+    /// menus name it, in the wrong group, or given a key nobody chose; or
+    /// swapping without its four directions in the palette.
+    #[test]
+    fn the_moving_actions_and_their_titles() {
+        for (id, title, category) in [
+            ("pane_to_tab", "Move Pane to New Tab", Category::Pane),
+            (
+                "move_pane_to_tab",
+                "Move Pane to Tab\u{2026}",
+                Category::Pane,
+            ),
+            (
+                "move_pane_to_window",
+                "Move Pane to Window\u{2026}",
+                Category::Pane,
+            ),
+            (
+                "move_tab_to_window",
+                "Move Tab to Window\u{2026}",
+                Category::Tab,
+            ),
+        ] {
+            let spec = builtin(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(spec.title, title, "{id}");
+            assert_eq!(spec.category, category, "{id}");
+            assert_eq!(spec.arg, ArgKind::None, "{id}");
+            assert!(spec.default_chords.is_empty(), "{id}");
+            assert!(
+                ActionRegistry::builtin_entries()
+                    .iter()
+                    .any(|e| e.action.as_str() == id && e.title == title),
+                "{id} is not in the palette"
+            );
+        }
+        let swap = builtin("swap_pane").expect("swap_pane");
+        assert_eq!(swap.arg, ArgKind::Direction);
+        assert!(swap.default_chords.is_empty());
+        let entries = ActionRegistry::builtin_entries();
+        for (d, title) in [
+            ("left", "Swap Pane Left"),
+            ("right", "Swap Pane Right"),
+            ("up", "Swap Pane Up"),
+            ("down", "Swap Pane Down"),
+        ] {
+            let id = format!("swap_pane:{d}");
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.action.as_str() == id && e.title == title),
+                "{id}"
+            );
+        }
+        let reg = ActionRegistry::new();
+        assert!(reg.check(&ActionRef::parse("swap_pane").unwrap()).is_err());
+        assert!(
+            reg.check(&ActionRef::parse("pane_to_tab:x").unwrap())
+                .is_err()
+        );
     }
 
     /// The `[keybinds]` section of the shipped example, with the binding

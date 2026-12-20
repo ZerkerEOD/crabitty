@@ -355,6 +355,13 @@ const CLIENT_WINDOW_IDS: &[&str] = &[
     "job_background",
     "detach_pane",
     "session_end_all",
+    "move_pane_to_tab",
+    "move_pane_to_window",
+    "move_tab_to_window",
+    "swap_pane:left",
+    "swap_pane:right",
+    "swap_pane:up",
+    "swap_pane:down",
 ];
 
 /// Longest title shown, in characters (a plugin's title is its own text).

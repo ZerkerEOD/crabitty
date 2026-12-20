@@ -162,6 +162,7 @@ enum Cmd {
     BreakTab(CoreTabId, Option<String>),
     MoveIn {
         call: u32,
+        into: MoveInto,
         what: MoveWhat,
         select: bool,
         confirmed: bool,
@@ -721,6 +722,30 @@ impl AttachedSession {
         *lock(&self.shared.started) = started.into_iter().collect();
     }
 
+    /// Sends a `MoveIn` (`SessionLink::move_in` into this session,
+    /// `SessionLink::move_to` into another one of the same daemon).
+    fn move_call(
+        &self,
+        into: MoveInto,
+        what: MoveWhat,
+        select: bool,
+        confirmed: bool,
+    ) -> Result<u32, CallRefused> {
+        self.shared.may_call(features::MOVE_IN, true)?;
+        let call = self.shared.call();
+        if self.shared.cmd(Cmd::MoveIn {
+            call,
+            into,
+            what,
+            select,
+            confirmed,
+        }) {
+            Ok(call)
+        } else {
+            Err(CallRefused::NotConnected)
+        }
+    }
+
     /// The wire id of a pane of this process (`None`: not this session's).
     #[must_use]
     pub fn wire_pane(&self, pane: CorePaneId) -> Option<PaneId> {
@@ -776,10 +801,24 @@ impl SessionLink for AttachedSession {
 
     fn send_intent(&self, i: Intent) -> IntentId {
         let id = self.shared.next_intent.fetch_add(1, Ordering::Relaxed);
-        if lock(&self.shared.st).closed {
+        let (closed, bits) = {
+            let st = lock(&self.shared.st);
+            (st.closed, st.features)
+        };
+        let pane_move = matches!(
+            i,
+            Intent::PaneToTab { .. } | Intent::JoinPane { .. } | Intent::SwapPane { .. }
+        );
+        if closed {
             self.shared.update(SessionUpdate::IntentResult {
                 id: IntentId(id),
                 outcome: IntentOutcome::Failed("the session link is closed".into()),
+            });
+        } else if pane_move && bits & features::PANE_MOVES == 0 {
+            // Never sent to a daemon that does not know it.
+            self.shared.update(SessionUpdate::IntentResult {
+                id: IntentId(id),
+                outcome: IntentOutcome::Failed(crabitty_core::session::pane_moves_older()),
             });
         } else {
             self.shared.cmd(Cmd::Intent(id, i));
@@ -913,18 +952,39 @@ impl SessionLink for AttachedSession {
     /// Who may move what is the daemon's to decide: a read-only
     /// attachment's request is sent and refused there.
     fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {
-        self.shared.may_call(features::MOVE_IN, true)?;
-        let call = self.shared.call();
-        if self.shared.cmd(Cmd::MoveIn {
-            call,
-            what,
-            select,
-            confirmed,
-        }) {
-            Ok(call)
-        } else {
-            Err(CallRefused::NotConnected)
+        self.move_call(MoveInto::Attached, what, select, confirmed)
+    }
+
+    /// Into another session of the same daemon, by its id; every id in
+    /// `what` is the daemon's. A pane that arrives as a tab needs a daemon
+    /// with pane moves.
+    fn move_to(
+        &self,
+        into: SessionId,
+        what: MoveWhat,
+        select: bool,
+        confirmed: bool,
+    ) -> Result<u32, CallRefused> {
+        if matches!(what, MoveWhat::PaneAsTab { .. }) {
+            self.shared.may_call(features::PANE_MOVES, true)?;
         }
+        self.move_call(MoveInto::Session(into), what, select, confirmed)
+    }
+
+    fn pane_moves(&self) -> bool {
+        AttachedSession::features(self) & features::PANE_MOVES != 0
+    }
+
+    fn daemon_session(&self) -> Option<SessionId> {
+        Some(lock(&self.shared.st).session)
+    }
+
+    fn daemon_tab(&self, tab: CoreTabId) -> Option<crabitty_session_proto::ids::TabId> {
+        lock(&self.ids).wire_tab_of(tab)
+    }
+
+    fn daemon_pane(&self, pane: CorePaneId) -> Option<PaneId> {
+        lock(&self.ids).wire_pane_of(pane)
     }
 
     fn break_pane(
@@ -2953,36 +3013,40 @@ impl Link {
             }
             Cmd::MoveIn {
                 call,
+                into,
                 what,
                 select,
                 confirmed,
             } => {
-                // `beside` is this process's id of a pane of this session.
+                // Into this session, `beside` is this process's id of a pane
+                // of it; into another session, the daemon's already.
                 let what = match what {
                     MoveWhat::Pane {
                         session,
                         pane,
                         beside: Some(b),
                         axis,
-                    } => match lock(&self.ids).wire_pane_of(CorePaneId(b.0)) {
-                        Some(w) => MoveWhat::Pane {
-                            session,
-                            pane,
-                            beside: Some(w),
-                            axis,
-                        },
-                        None => {
-                            self.move_refused(call, ErrorCode::NotFound, MOVE_NO_BESIDE);
-                            return;
+                    } if into == MoveInto::Attached => {
+                        match lock(&self.ids).wire_pane_of(CorePaneId(b.0)) {
+                            Some(w) => MoveWhat::Pane {
+                                session,
+                                pane,
+                                beside: Some(w),
+                                axis,
+                            },
+                            None => {
+                                self.move_refused(call, ErrorCode::NotFound, MOVE_NO_BESIDE);
+                                return;
+                            }
                         }
-                    },
+                    }
                     w => w,
                 };
                 self.send_move(
                     call,
                     ControlMsg::MoveIn {
                         call,
-                        into: MoveInto::Attached,
+                        into,
                         what,
                         select,
                         confirmed,

@@ -3126,6 +3126,38 @@ impl SessionLink for PendingLink {
         })
     }
 
+    fn move_to(
+        &self,
+        into: crabitty_session_proto::ids::SessionId,
+        what: MoveWhat,
+        select: bool,
+        confirmed: bool,
+    ) -> Result<u32, CallRefused> {
+        // Nothing to ask before the connection is made.
+        self.with(|s| match &s.link {
+            Some(l) => l.move_to(into, what, select, confirmed),
+            None => Err(CallRefused::NotConnected),
+        })
+    }
+
+    /// Not before the connection is made: whether the daemon can is not
+    /// known until its hello.
+    fn pane_moves(&self) -> bool {
+        self.with(|s| s.link.as_ref().is_some_and(|l| l.pane_moves()))
+    }
+
+    fn daemon_session(&self) -> Option<crabitty_session_proto::ids::SessionId> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.daemon_session()))
+    }
+
+    fn daemon_tab(&self, tab: TabId) -> Option<crabitty_session_proto::ids::TabId> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.daemon_tab(tab)))
+    }
+
+    fn daemon_pane(&self, pane: PaneId) -> Option<crabitty_session_proto::ids::PaneId> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.daemon_pane(pane)))
+    }
+
     /// Kept for the real link before the connection is made; another
     /// account's session is never told.
     fn client_place(&self, window: u64, raise: bool) -> Result<(), CallRefused> {

@@ -955,8 +955,9 @@ pub trait SessionLink: Send {
     /// window. In `what`, the session, tab and pane are the daemon's ids;
     /// a pane's `beside` is the daemon's id of a pane of the target, or
     /// `None`. The answer arrives as [`SessionUpdate::MovedIn`] with the
-    /// returned number.
-    // r9c: W fills this (the connector and the client's link)
+    /// returned number. `Err` as [`SessionLink::move_in`]; also
+    /// `Unsupported` for [`MoveWhat::PaneAsTab`] from a daemon without
+    /// pane moves ([`SessionLink::pane_moves`]).
     fn move_to(
         &self,
         into: crabitty_session_proto::ids::SessionId,
@@ -972,9 +973,30 @@ pub trait SessionLink: Send {
     /// to a tab, into another tab, swapped with a neighbour, or into
     /// another session as a tab). `false`: the window greys those actions
     /// and says why.
-    // r9c: W fills this (the connector and the client's link)
     fn pane_moves(&self) -> bool {
         false
+    }
+
+    /// The daemon's id of the attached session, once the link knows it
+    /// (what [`SessionLink::move_to`] names as the source, and what
+    /// another window of the same daemon names as the target). `None`
+    /// before the attach, and for a link of another kind.
+    fn daemon_session(&self) -> Option<crabitty_session_proto::ids::SessionId> {
+        None
+    }
+
+    /// The daemon's id of `tab`, a tab of this process in the attached
+    /// session; `None` for a tab it does not have.
+    fn daemon_tab(&self, tab: TabId) -> Option<crabitty_session_proto::ids::TabId> {
+        let _ = tab;
+        None
+    }
+
+    /// The daemon's id of `pane`, a pane of this process in the attached
+    /// session (shown or parked); `None` for a pane it does not have.
+    fn daemon_pane(&self, pane: PaneId) -> Option<crabitty_session_proto::ids::PaneId> {
+        let _ = pane;
+        None
     }
 
     /// Asks the daemon to make `pane` (this process's id) a session of its
@@ -1286,6 +1308,16 @@ pub const OVERVIEW_NOT_RUNNING: &str = "The session daemon is not running.";
 pub fn move_in_older() -> String {
     format!(
         "The session daemon is older and cannot move tabs or panes between sessions. {}",
+        update_daemon_advice()
+    )
+}
+
+/// What a window or the terminal client says when the daemon is too old
+/// to move panes: to a tab of their own, into another tab, swapped with a
+/// neighbour or into another window (no `PANE_MOVES`).
+pub fn pane_moves_older() -> String {
+    format!(
+        "The session daemon is older and cannot move panes. {}",
         update_daemon_advice()
     )
 }

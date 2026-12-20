@@ -161,6 +161,11 @@ impl TerminalWindow {
             }
             _ => {}
         }
+        // Moving panes and tabs (`moves`): the same in a plain window and a
+        // session window, which sends what it applies to its daemon.
+        if let Some(r) = self.move_perform(host, action.id(), &arg) {
+            return r;
+        }
         // A session window sends layout actions to its daemon
         // (remote-sessions 5.6, 10.1).
         if let Some(r) = self.session_perform(host, action.id(), &arg) {
@@ -568,7 +573,8 @@ impl TerminalWindow {
 
     /// The user answered a [`Host::confirm`] question.
     pub fn answer_prompt(&mut self, host: &mut dyn Host, id: PromptId, yes: bool) {
-        if self.overview_prompt_answered(host, id, yes) {
+        if self.overview_prompt_answered(host, id, yes) || self.move_prompt_answered(host, id, yes)
+        {
             return;
         }
         match self.closes.remove(&id) {

@@ -63,6 +63,14 @@ struct Daemons {
     /// Sessions ended and renamed through the connector.
     ended: Vec<(Option<String>, SessionId)>,
     renamed: Vec<(Option<String>, SessionId, String)>,
+    /// Moves asked through the connector (put it back): host, into, what,
+    /// confirmed.
+    moved: Vec<(
+        Option<String>,
+        SessionId,
+        crabitty_session_proto::move_in::MoveWhat,
+        bool,
+    )>,
 }
 
 /// A raise the overview asked for: session, view, token, tab and pane.
@@ -118,6 +126,25 @@ impl SessionConnector for Fake {
     }
     fn known_daemons(&self) -> Result<Vec<KnownDaemon>, String> {
         Ok(self.with(|d| d.known.clone()))
+    }
+    fn move_in(
+        &self,
+        host: Option<&str>,
+        into: SessionId,
+        what: crabitty_session_proto::move_in::MoveWhat,
+        confirmed: bool,
+    ) -> Result<crabitty_session_proto::move_in::MoveOutcome, String> {
+        self.with(|d| {
+            d.moved
+                .push((host.map(str::to_owned), into, what, confirmed));
+        });
+        Ok(crabitty_session_proto::move_in::MoveOutcome::Done {
+            session: into,
+            name: "build".into(),
+            tabs: Vec::new(),
+            panes: Vec::new(),
+            source_ended: false,
+        })
     }
     fn overview(
         &self,
@@ -1074,6 +1101,9 @@ impl SessionLink for BringLink {
         self.with(|b| b.places.push((window, raise)));
         Ok(())
     }
+    fn pane_moves(&self) -> bool {
+        self.with(|b| b.features & crabitty_session_proto::features::PANE_MOVES != 0)
+    }
 }
 
 /// A shell that hands out an activation token and keeps the menus'
@@ -1791,4 +1821,190 @@ fn the_wheel_in_the_overview_follows_wheel_acceleration() {
     assert_eq!(moved(4.0, slow), 30);
     let accelerated = moved(4.0, fast);
     assert!(accelerated > 30, "{accelerated}");
+}
+
+/// The rows of the overview's last menu: label, enabled and tooltip.
+fn menu_items(host: &TokenHost) -> Vec<(String, bool, Option<String>, ActionRef)> {
+    let menu = host.inner.menus.last().cloned().expect("a menu");
+    let tips = host.tips.last().cloned().expect("tips");
+    menu.iter()
+        .zip(tips)
+        .filter_map(|(m, t)| match m {
+            MenuItem::Action {
+                label,
+                enabled,
+                action,
+                ..
+            } => Some((label.clone(), *enabled, t, action.clone())),
+            MenuItem::Separator => None,
+        })
+        .collect()
+}
+
+/// Two sessions of the local daemon in one tree: `build` (3) with tab 7
+/// and pane 8, and `work` (1) with tab 70 and pane 9.
+fn build_and_work() -> OverviewTree {
+    let mut sessions = Vec::new();
+    for t in [tree(3, "build", 7, 8), tree(1, "work", 70, 9)] {
+        if let OverviewTree::Tree { sessions: s, .. } = t {
+            sessions.extend(s);
+        }
+    }
+    OverviewTree::Tree {
+        sessions,
+        truncated: false,
+    }
+}
+
+#[test]
+fn bring_here_as_a_tab_comes_after_bring_here_on_a_panes_row_only() {
+    // Broken, this shows "Bring Here as a Tab" missing from a pane's row,
+    // out of place, offered on a session's row, offered to a daemon that
+    // cannot move panes (or greyed without the reason), or bringing the
+    // pane as a split.
+    let fake = Fake::default();
+    fake.with(|d| {
+        d.trees
+            .insert(OverviewTarget::Local, Ok(tree(3, "build", 7, 9)));
+    });
+    fake.install();
+    let link = BringLink::named("work");
+    let (mut w, _) = bring_window(&link);
+    let mut host = TokenHost::default();
+    w.on_wake(&mut host, Instant::now());
+    open_overview(&mut w, &mut host);
+    let rows = w.overview().unwrap().rows().to_vec();
+    let pane_row = rows
+        .iter()
+        .position(|r| {
+            matches!(&r.kind, NodeKind::Pane { source: PaneSource::Remote { pane, .. }, .. }
+                if *pane == WirePane(9))
+        })
+        .unwrap_or_else(|| panic!("{rows:#?}"));
+    w.overview_test_menu(&mut host, pane_row);
+    let items = menu_items(&host);
+    let labels: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
+    let at = labels.iter().position(|l| *l == "Bring Here").unwrap();
+    assert_eq!(labels[at + 1], "Bring Here as a Tab", "{labels:?}");
+    // The daemon gave no pane moves: greyed with the reason.
+    let as_tab = &items[at + 1];
+    assert!(!as_tab.1);
+    assert_eq!(
+        as_tab.2.as_deref(),
+        Some(crate::session::pane_moves_older().as_str())
+    );
+    // A session's row has none.
+    let session_row = rows
+        .iter()
+        .position(|r| matches!(&r.kind, NodeKind::Session { name, .. } if name == "build"))
+        .unwrap();
+    w.overview_test_menu(&mut host, session_row);
+    assert!(
+        !menu_items(&host)
+            .iter()
+            .any(|i| i.0 == "Bring Here as a Tab")
+    );
+    // A daemon that can: chosen, the pane comes as a tab of its own.
+    link.with(|b| b.features |= crabitty_session_proto::features::PANE_MOVES);
+    w.overview_test_menu(&mut host, pane_row);
+    let items = menu_items(&host);
+    let as_tab = items
+        .iter()
+        .find(|i| i.0 == "Bring Here as a Tab")
+        .cloned()
+        .unwrap();
+    assert!(as_tab.1, "{:?}", as_tab.2);
+    w.menu_selected(&mut host, &as_tab.3);
+    assert_eq!(
+        link.with(|b| b.moves.clone()),
+        [(
+            MoveWhat::PaneAsTab {
+                session: SessionId(3),
+                pane: WirePane(9)
+            },
+            true,
+            false
+        )]
+    );
+}
+
+#[test]
+fn a_pane_brought_as_a_tab_is_put_back_as_a_pane() {
+    // Broken, this shows "Put It Back" missing after a pane came as a tab,
+    // or sending the whole tab back (the pane would become a tab of the
+    // session it came from instead of a pane beside its focused pane).
+    let fake = Fake::default();
+    fake.install();
+    let link = BringLink::named("work");
+    link.with(|b| b.features |= crabitty_session_proto::features::PANE_MOVES);
+    let (mut w, _) = bring_window(&link);
+    let mut host = TokenHost::default();
+    w.on_wake(&mut host, Instant::now());
+    let target = BringTarget {
+        what: MoveWhat::Pane {
+            session: SessionId(3),
+            pane: WirePane(9),
+            beside: None,
+            axis: None,
+        },
+        label: "vim".into(),
+        single_tab: false,
+        ..tab_target()
+    };
+    let as_tab = super::overview::as_tab_target(&target).expect("a pane's row");
+    assert_eq!(
+        as_tab.what,
+        MoveWhat::PaneAsTab {
+            session: SessionId(3),
+            pane: WirePane(9)
+        }
+    );
+    w.overview_bring(&mut host, as_tab);
+    link.inner.push(SessionUpdate::MovedIn {
+        call: 1,
+        outcome: MoveOutcome::Done {
+            session: SessionId(1),
+            name: "work".into(),
+            tabs: vec![WireTab(70)],
+            panes: vec![WirePane(9)],
+            source_ended: false,
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.toast(), Some(brought("vim", true).as_str()));
+    // Put it back from the tab's row.
+    fake.with(|d| {
+        d.trees.insert(OverviewTarget::Local, Ok(build_and_work()));
+    });
+    open_overview(&mut w, &mut host);
+    let rows = w.overview().unwrap().rows().to_vec();
+    let tab_row = rows
+        .iter()
+        .position(|r| matches!(&r.kind, NodeKind::Tab) && r.id.0.ends_with("/t70"))
+        .unwrap_or_else(|| panic!("{rows:#?}"));
+    w.overview_test_menu(&mut host, tab_row);
+    let back = menu_items(&host)
+        .into_iter()
+        .find(|i| i.0 == "Put It Back")
+        .expect("Put It Back is offered");
+    w.menu_selected(&mut host, &back.3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fake.with(|d| d.moved.is_empty()) {
+        assert!(Instant::now() < deadline, "the pane is put back");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fake.with(|d| d.moved.clone()),
+        [(
+            None,
+            SessionId(3),
+            MoveWhat::Pane {
+                session: SessionId(1),
+                pane: WirePane(9),
+                beside: None,
+                axis: None
+            },
+            false
+        )]
+    );
 }

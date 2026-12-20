@@ -1879,6 +1879,17 @@ fn intent(c: Cmd) -> Intent {
             activity,
             silence_s,
         },
+        Cmd::PaneToTab { pane } => Intent::PaneToTab { pane: wp(pane) },
+        Cmd::JoinPane { pane, tab } => Intent::JoinPane {
+            pane: wp(pane),
+            tab: wt(tab),
+            beside: None,
+            axis: None,
+        },
+        Cmd::SwapPane { pane, dir: d } => Intent::SwapPane {
+            pane: wp(pane),
+            dir: dir(d),
+        },
     }
 }
 

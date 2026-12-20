@@ -89,7 +89,12 @@
         "detach_pane",
         "detach_tab",
         "open_help",
-        "send_right_click"
+        "send_right_click",
+        "pane_to_tab",
+        "move_pane_to_tab",
+        "move_pane_to_window",
+        "move_tab_to_window",
+        "swap_pane"
       ]
     },
     "Backdrop": {
@@ -469,7 +474,12 @@
         "detach_pane",
         "detach_tab",
         "open_help",
-        "send_right_click"
+        "send_right_click",
+        "pane_to_tab",
+        "move_pane_to_tab",
+        "move_pane_to_window",
+        "move_tab_to_window",
+        "swap_pane"
       ],
       "x-client-actions": [
         "detach",
