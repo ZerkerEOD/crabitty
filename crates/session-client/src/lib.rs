@@ -243,9 +243,9 @@ pub const NO_MOVE_IN: &str =
     "the session daemon is older and cannot move tabs or panes between sessions";
 
 /// Why [`Connection::move_in`] does not ask a daemon without
-/// `PANE_MOVES` to take a pane in as a tab of its own.
-pub const NO_PANE_MOVES: &str =
-    "the session daemon is older and cannot take a pane in as a tab of its own";
+/// `PANE_MOVES` to take a pane in as a tab of its own, or a tab in at a
+/// place among its tabs.
+pub const NO_PANE_MOVES: &str = "the session daemon is older and cannot take a pane in as a tab of its own, or a tab in at a place among its tabs";
 
 /// Why [`Connection::raise_view`] does not ask a daemon without `SHOWN`.
 pub const NO_SHOWN: &str =
@@ -712,8 +712,9 @@ impl Connection {
     /// [`ClientError::Unsupported`] with [`NO_MOVE_IN`] from a daemon
     /// without the feature (nothing is sent; a peer from another account
     /// never has it), and with [`NO_PANE_MOVES`] for a pane that arrives
-    /// as a tab (`MoveWhat::PaneAsTab`) from a daemon without
-    /// `PANE_MOVES`; what [`Connection::control`] returns otherwise.
+    /// as a tab (`MoveWhat::PaneAsTab`) or a tab that lands at a place
+    /// (`MoveWhat::TabAt`) from a daemon without `PANE_MOVES`; what
+    /// [`Connection::control`] returns otherwise.
     pub fn move_in(
         &mut self,
         into: MoveInto,
@@ -727,7 +728,7 @@ impl Connection {
         if self.server.features & features::MOVE_IN == 0 {
             return Err(ClientError::Unsupported(NO_MOVE_IN));
         }
-        if matches!(what, MoveWhat::PaneAsTab { .. })
+        if matches!(what, MoveWhat::PaneAsTab { .. } | MoveWhat::TabAt { .. })
             && self.server.features & features::PANE_MOVES == 0
         {
             return Err(ClientError::Unsupported(NO_PANE_MOVES));

@@ -117,8 +117,8 @@ mod tests {
     use super::*;
 
     /// Broken, this shows a variant of the bring-here enums moved: an
-    /// older peer would read a tab as a session or a refusal as a
-    /// confirmation question.
+    /// older peer would read a tab as a session, a tab with its place as
+    /// something else, or a refusal as a confirmation question.
     #[test]
     fn variant_indices_are_the_wire_order() {
         let first = |b: Vec<u8>| b[0];
@@ -151,6 +151,17 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<MoveWhat>(&[3, 1, 2]).unwrap(),
             as_tab
+        );
+        // The place is a varint: 300 takes two bytes.
+        let at = MoveWhat::TabAt {
+            session: SessionId(1),
+            tab: TabId(2),
+            index: 300,
+        };
+        assert_eq!(postcard::to_stdvec(&at).unwrap(), [4, 1, 2, 0xAC, 0x02]);
+        assert_eq!(
+            postcard::from_bytes::<MoveWhat>(&[4, 1, 2, 0xAC, 0x02]).unwrap(),
+            at
         );
         assert_eq!(
             postcard::to_stdvec(&MoveOutcome::NeedsConfirm("x".into())).unwrap(),

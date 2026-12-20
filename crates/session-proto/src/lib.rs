@@ -358,8 +358,9 @@ pub mod features {
     /// `SwapPane` (a pane becomes a tab, joins another tab, or changes
     /// places with a neighbour, all inside one session), and
     /// `MoveWhat::PaneAsTab` (a pane that arrives in another session as a
-    /// tab of its own). A client sends none of them to a daemon without
-    /// the bit.
+    /// tab of its own) and `MoveWhat::TabAt` (a tab that lands at a place
+    /// among the other session's tabs). A client sends none of them to a
+    /// daemon without the bit.
     pub const PANE_MOVES: u64 = 1 << 23;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,

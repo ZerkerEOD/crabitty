@@ -740,6 +740,97 @@ fn a_pane_as_a_tab_is_asked_only_of_a_daemon_with_pane_moves() {
     )));
 }
 
+/// Broken, this shows a window's tab with its place sent into another
+/// session through a daemon that moves between sessions but not to a
+/// place (it would refuse the request as malformed), or not sent, or sent
+/// without its place, through one that does.
+#[test]
+fn a_windows_tab_at_a_place_goes_only_to_a_daemon_with_pane_moves() {
+    let at = MoveWhat::TabAt {
+        session: SessionId(1),
+        tab: TabId(20),
+        index: 2,
+    };
+    let (link, mut d, _w) = attach(
+        features::OFFERED & !features::PANE_MOVES,
+        doc(1, 2),
+        Role::ReadWrite,
+    );
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Layout(_))
+    });
+    assert_eq!(
+        link.move_to(SessionId(9), at, true, false),
+        Err(CallRefused::Unsupported)
+    );
+    assert_eq!(sent(&mut d, is_new_kind), None);
+    let (link, mut d, _w) = attach(features::OFFERED, doc(1, 2), Role::ReadWrite);
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Layout(_))
+    });
+    let call = link.move_to(SessionId(9), at, true, false).expect("sent");
+    let m = d
+        .recv_control(T, |c| matches!(c, ControlMsg::MoveIn { .. }))
+        .expect("a MoveIn");
+    assert_eq!(
+        m,
+        ControlMsg::MoveIn {
+            call,
+            into: MoveInto::Session(SessionId(9)),
+            what: at,
+            select: true,
+            confirmed: false,
+        }
+    );
+}
+
+/// Broken, this shows a tab with its place asked of a daemon that moves
+/// between sessions but does not know that kind of move (it would refuse
+/// the request as malformed), or not asked of one that does, or its place
+/// lost on the way.
+#[test]
+fn a_tab_at_a_place_is_asked_only_of_a_daemon_with_pane_moves() {
+    let at = MoveWhat::TabAt {
+        session: SessionId(2),
+        tab: TabId(5),
+        index: 1,
+    };
+    let (mut c, h) = serving(features::OFFERED & !features::PANE_MOVES, |_| Vec::new());
+    match c.move_in(MoveInto::Session(SessionId(1)), at, true, false) {
+        Err(ClientError::Unsupported(m)) => assert_eq!(m, NO_PANE_MOVES),
+        other => panic!("{other:?}"),
+    }
+    drop(c);
+    assert!(!h.join().unwrap().iter().any(is_new_kind));
+    let (mut c, h) = serving(features::OFFERED, |m| match m {
+        ControlMsg::MoveIn { call, .. } => vec![ControlMsg::MovedIn {
+            call: *call,
+            outcome: MoveOutcome::Done {
+                session: SessionId(1),
+                name: "main".into(),
+                tabs: vec![TabId(5)],
+                panes: vec![PaneId(21)],
+                source_ended: false,
+            },
+        }],
+        _ => Vec::new(),
+    });
+    let o = c
+        .move_in(MoveInto::Session(SessionId(1)), at, true, false)
+        .expect("moved");
+    assert!(matches!(o, MoveOutcome::Done { ref tabs, .. } if *tabs == vec![TabId(5)]));
+    drop(c);
+    assert!(h.join().unwrap().iter().any(|m| matches!(
+        m,
+        ControlMsg::MoveIn {
+            what: MoveWhat::TabAt { index: 1, .. },
+            ..
+        }
+    )));
+}
+
 fn info(id: u64, name: &str) -> SessionInfo {
     SessionInfo {
         id: SessionId(id),
