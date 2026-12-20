@@ -357,6 +357,7 @@ impl Actor {
                 .collect(),
             seed: false,
             on_exit: None,
+            rev: 1,
         });
         self.win.asking = outer;
         self.pane_remotes.clear();

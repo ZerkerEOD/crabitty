@@ -24,7 +24,7 @@ use crabitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, Connection, Dialer, HelloOptions, Timing,
     TransportEvents,
 };
-use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::intent::{Intent, Launch};
 use crabitty_session_proto::msg::{ClientKind, SessionTarget};
 use crabitty_session_transport::{Autostart, Endpoint, Transport, TransportError, connect_local};
 use crabitty_vt_core::Terminal;
@@ -430,6 +430,16 @@ impl Client {
         matches!(self.link.info().state, ConnectionState::Connected { .. })
     }
 
+    /// The tabs of the last layout the link posted.
+    fn tabs(&self) -> usize {
+        self.view.as_ref().map_or(0, |v| v.layout.tabs().len())
+    }
+
+    /// The revision of the last layout the link posted.
+    fn rev(&self) -> u64 {
+        self.view.as_ref().map_or(0, |v| v.rev)
+    }
+
     /// Waits until the screen shows `needle` and returns the text.
     fn wait_text(&mut self, needle: &str) -> String {
         self.wait(&format!("{needle:?} on the screen"), |c| {
@@ -584,6 +594,52 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
         mine, theirs,
         "the resumed mirror equals the daemon's engine"
     );
+    drop((c, fresh));
+    r.finish();
+}
+
+/// A window attached across a take-over still follows the session's
+/// layout. The new daemon keeps the epoch (clients resume), and a client
+/// uses a document only when its revision is above the last one it used
+/// in that epoch, so the taken-over session continues its revisions. A
+/// session that started over at 1 left every attached window with the
+/// layout from before the upgrade: the daemon selected and opened tabs,
+/// the window showed none of it (found 2026-12-20).
+#[test]
+fn a_window_attached_across_a_take_over_still_follows_the_layout() {
+    let Some(bin) = binary() else { return };
+    let mut r = Root::new(bin);
+    r.start();
+    let mut c = Client::attach(&r, true);
+    // Revisions well above a new session's first ones.
+    for n in 2..=4 {
+        let _ = c.link.send_intent(Intent::NewTab(Launch::default()));
+        c.wait("a new tab", |c| c.tabs() == n);
+    }
+    let before = c.rev();
+    assert!(before >= 4, "revision {before}");
+
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
+    let _ = new_daemon_pid(&answer);
+    waited_old(&mut r);
+    c.wait("the client resumed", |c| {
+        c.connected() && c.seen.restored.load(Ordering::Relaxed) > 0
+    });
+
+    let _ = c.link.send_intent(Intent::NewTab(Launch::default()));
+    c.wait("the tab opened after the take-over shows", |c| c.tabs() == 5);
+    // The daemon's own count went on: a window of a build that cannot
+    // start over (every build before this one) follows it too.
+    let after = c.rev();
+    assert!(
+        after > before,
+        "the session's revisions continue: {before} before, {after} after"
+    );
+    // A window attaching now sees the same tabs.
+    let mut fresh = Client::attach(&r, false);
+    fresh.wait("the layout", |c| c.tabs() == 5);
     drop((c, fresh));
     r.finish();
 }

@@ -376,6 +376,47 @@ fn an_upgrade_bye_resumes_at_once() {
     });
 }
 
+/// A daemon that took over (the same epoch) and counts its revisions anew:
+/// the reattach document is below the last one used. It is used, and so is
+/// every document after it. Before, the window kept the layout from before
+/// the upgrade and dropped each of them as stale: no tab could be selected
+/// or opened in it (2026-12-20).
+#[test]
+fn a_reattach_document_below_the_last_one_used_is_the_daemons_word() {
+    let s = setup(0, quick());
+    let mut seen = Vec::new();
+    wait_for(
+        &s.link,
+        &mut seen,
+        T,
+        |u| matches!(u, SessionUpdate::Layout(v) if v.rev == 3),
+    );
+    let mut d = s.d;
+    let mut d2 = next_daemon(&s.dialer);
+    d.control(ControlMsg::Bye {
+        reason: ByeReason::Upgrade,
+    });
+    d2.accept(0);
+    let p = d2.expect_attach();
+    assert!(p.resume.is_some());
+    d2.attached(doc(1, 2), true);
+    seen.clear();
+    wait_for(
+        &s.link,
+        &mut seen,
+        T,
+        |u| matches!(u, SessionUpdate::Layout(v) if v.rev == 1),
+    );
+    d2.control(ControlMsg::LayoutUpdate { doc: doc(2, 2) });
+    seen.clear();
+    wait_for(
+        &s.link,
+        &mut seen,
+        T,
+        |u| matches!(u, SessionUpdate::Layout(v) if v.rev == 2),
+    );
+}
+
 #[test]
 fn a_refused_reconnect_for_version_closes_and_shutting_down_retries() {
     let s = setup(0, quick());

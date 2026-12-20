@@ -1978,6 +1978,18 @@ impl Link {
         self.session = a.session;
         lock(&self.shared.st).session = a.session;
         self.client_id = a.client_id;
+        // A reattach document below the last one used in this daemon epoch:
+        // the daemon counts its revisions anew (a hand-over to a daemon
+        // that starts over keeps the epoch). It is the daemon's word on the
+        // layout now; without this every document after it would be
+        // dropped as stale and the window would stop following the layout.
+        if resumed_link
+            && let Some((e, r)) = self.gate.last()
+            && e == self.server.daemon_epoch
+            && a.layout.rev < r
+        {
+            self.gate = RevisionGate::default();
+        }
         if let Err(e) = self.take_layout(a.layout) {
             if let Some(w) = &mut self.wire {
                 w.violation(&e);

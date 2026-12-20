@@ -70,6 +70,13 @@ pub(super) struct SessionBuild {
     /// Seed each pane's command records from its screen (a live upgrade's
     /// import).
     pub(super) seed: bool,
+    /// The revision its first document carries. A session that comes from a
+    /// saved document continues above that document's revision: a live
+    /// upgrade keeps the daemon epoch, and a client uses a document only
+    /// when its revision is above the last one it used in that epoch
+    /// (`RevisionGate`), so starting over would make every attached window
+    /// ignore the session's layout from then on.
+    pub(super) rev: u64,
     /// What its panes do when their program ends (`None`: the service-wide
     /// setting).
     pub(super) on_exit: Option<crabitty_session_proto::automation::PaneOnExit>,
@@ -1324,6 +1331,7 @@ impl Actor {
             // (session-control spec 2.8).
             seed: !announce,
             on_exit: d.saved.on_exit,
+            rev: doc.rev.saturating_add(1),
         });
         if !announce && let Some(s) = self.sessions.get_mut(&id) {
             // The panes' clocks started at the take-over.
@@ -1376,7 +1384,7 @@ impl Actor {
                 layout,
                 policy: b.policy,
                 size,
-                rev: 1,
+                rev: b.rev.max(1),
                 clients: std::collections::BTreeSet::new(),
                 on_exit: b.on_exit,
             },
