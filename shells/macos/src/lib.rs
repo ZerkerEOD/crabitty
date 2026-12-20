@@ -28,6 +28,8 @@ pub mod bundle;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod dialog;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod drag;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod drop;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod form;
@@ -65,8 +67,9 @@ mod mac;
 #[doc(hidden)]
 pub mod testing {
     pub use crate::mac::testing::{
-        WindowFacts, alert_open, click, close_window, command_key, finish, label_point, later,
-        on_main, press, run, run_serving, surface, type_line, type_text, windows,
+        WindowFacts, alert_open, click, close_window, command_key, drag_to, finish, label_point,
+        later, on_main, press, press_at, release_at, run, run_serving, surface, type_line,
+        type_text, windows,
     };
 }
 
@@ -77,11 +80,13 @@ pub mod testing {
 pub mod testing_windows {
     pub use crate::mac::testing_windows::{
         HelpFacts, SettingsRowShown, cursor_drawn, files_opened, frame_of, help_click_close,
-        help_facts, help_press_escape, help_type_filter, look_of, menu_bar, move_window,
-        offer_bars, offer_click, open_help, open_settings, open_themes, project_bar,
-        restore_question, select_theme, settings_all_paths, settings_choose, settings_click,
-        settings_number, settings_open_config_file, settings_page, settings_post_key, settings_row,
-        settings_rows, settings_search, settings_texts, theme_sample, themes_listed,
+        help_facts, help_press_escape, help_type_filter, look_of, menu_bar, menu_bar_states,
+        move_window, offer_bars, offer_click, open_help, open_settings, open_themes, project_bar,
+        restore_question, script_tab_drags, select_theme, settings_all_paths, settings_choose,
+        settings_click, settings_number, settings_open_config_file, settings_page,
+        settings_post_key, settings_row, settings_rows, settings_search, settings_texts,
+        tab_drag_end, tab_drag_exit, tab_drag_over, tab_drag_token, tab_drags_begun, tab_drop,
+        tab_point, theme_sample, themes_listed,
     };
 }
 

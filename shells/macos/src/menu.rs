@@ -172,6 +172,10 @@ pub(crate) fn main_menu(keymap: &Keymap) -> Vec<Menu> {
                 action(k, "split_right"),
                 action(k, "split_down"),
                 Entry::Separator,
+                action(k, "pane_to_tab"),
+                action(k, "move_pane_to_tab"),
+                action(k, "move_pane_to_window"),
+                Entry::Separator,
                 action(k, "close_pane"),
                 action(k, "close_tab"),
                 action(k, "close_window"),
@@ -182,6 +186,7 @@ pub(crate) fn main_menu(keymap: &Keymap) -> Vec<Menu> {
                 action(k, "session_end_all"),
                 Entry::Separator,
                 action(k, "move_tab_to_new_window"),
+                action(k, "move_tab_to_window"),
                 action(k, "rename_tab"),
                 Entry::Separator,
                 action(k, "pair_device"),
@@ -256,6 +261,58 @@ pub(crate) fn panel_selector(action: &str) -> Option<&'static str> {
         "paste" => Some("paste:"),
         "select_all" => Some("selectAll:"),
         "close_pane" | "close_tab" | "close_window" => Some("performClose:"),
+        _ => None,
+    }
+}
+
+/// The menu bar's items that move a pane or a tab (the swaps are in the
+/// command palette and the key editor only).
+pub(crate) const MOVE_ITEMS: [&str; 4] = [
+    "pane_to_tab",
+    "move_pane_to_tab",
+    "move_pane_to_window",
+    "move_tab_to_window",
+];
+
+/// What the menu bar knows of the window with the keyboard when it greys a
+/// moving item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MoveFacts {
+    /// Panes of the selected tab.
+    pub panes_in_tab: usize,
+    /// Tabs of the window (a plugin's page shown as a tab is not one).
+    pub tabs: usize,
+    /// The selected tab is a plugin's page.
+    pub view_tab: bool,
+    /// Other terminal windows of this process.
+    pub other_windows: usize,
+}
+
+/// The sentences of the core's own refusals (the window moves of the
+/// core) for the cases the menu bar can tell from the window's tabs and
+/// panes. Every other refusal (a read-only or ended session, the other
+/// window cannot take it) greys nothing here: the action says why when it
+/// is chosen, with the core's sentence.
+const ONLY_PANE: &str = "This pane is the only one in its tab, so it is a tab of its own already.";
+const NO_OTHER_TAB: &str = "This window has no other tab to move the pane into.";
+const NO_OTHER_WINDOW: &str = "No other window is open.";
+const VIEW_TAB: &str = "A plugin's page stays in its window and cannot be moved.";
+
+/// Why the moving item `id` is greyed in the menu bar, in one sentence;
+/// `None` when it can be chosen (or `id` is not a moving item).
+pub(crate) fn move_refusal(id: &str, f: MoveFacts) -> Option<&'static str> {
+    if !MOVE_ITEMS.contains(&id) {
+        return None;
+    }
+    if f.view_tab {
+        return Some(VIEW_TAB);
+    }
+    match id {
+        "pane_to_tab" if f.panes_in_tab < 2 => Some(ONLY_PANE),
+        "move_pane_to_tab" if f.tabs < 2 => Some(NO_OTHER_TAB),
+        "move_pane_to_window" | "move_tab_to_window" if f.other_windows == 0 => {
+            Some(NO_OTHER_WINDOW)
+        }
         _ => None,
     }
 }
@@ -395,6 +452,97 @@ mod tests {
         assert_eq!(clear.mods, flag::SHIFT | flag::OPTION | flag::COMMAND);
         // AppKit's own items keep the system's keys.
         assert_eq!(find(&menus, "Minimise").key, "m");
+    }
+
+    // Broken, this shows the moving items missing from the Shell menu, out
+    // of their places beside the pane and tab items, or the swaps in the
+    // menu bar (they belong to the palette and the key editor).
+    #[test]
+    fn the_shell_menu_moves_panes_and_tabs() {
+        let menus = main_menu();
+        let shell = menus
+            .iter()
+            .find(|m| m.title == "Shell")
+            .expect("the Shell menu");
+        let ids: Vec<&str> = shell
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::Item(Item {
+                    command: Command::Action(id),
+                    ..
+                }) => *id,
+                Entry::Item(_) => "appkit",
+                Entry::Separator => "-",
+            })
+            .collect();
+        let at = |id: &str| {
+            ids.iter()
+                .position(|x| *x == id)
+                .unwrap_or_else(|| panic!("no {id} in {ids:?}"))
+        };
+        for id in MOVE_ITEMS {
+            at(id);
+        }
+        assert_eq!(at("pane_to_tab"), at("split_down") + 2);
+        assert_eq!(at("move_pane_to_tab"), at("pane_to_tab") + 1);
+        assert_eq!(at("move_pane_to_window"), at("move_pane_to_tab") + 1);
+        assert_eq!(at("move_tab_to_window"), at("move_tab_to_new_window") + 1);
+        let find = |title: &str| items(&menus).find(|i| i.title == title).cloned();
+        for title in [
+            "Move Pane to New Tab",
+            "Move Pane to Tab\u{2026}",
+            "Move Pane to Window\u{2026}",
+            "Move Tab to Window\u{2026}",
+        ] {
+            assert!(find(title).is_some(), "no item {title}");
+        }
+        assert!(
+            items(&menus).all(|i| i.command != Command::Action("swap_pane")),
+            "the swaps stay out of the menu bar"
+        );
+    }
+
+    // Broken, this shows a moving item offered where it cannot run (one
+    // pane, one tab, no other window, a plugin's page) or greyed where it
+    // can, or greyed without its reason.
+    #[test]
+    fn a_moving_item_is_greyed_with_its_reason() {
+        let alone = MoveFacts {
+            panes_in_tab: 1,
+            tabs: 1,
+            view_tab: false,
+            other_windows: 0,
+        };
+        for id in MOVE_ITEMS {
+            let why = move_refusal(id, alone).unwrap_or_else(|| panic!("{id} not greyed"));
+            assert!(why.ends_with('.') && !why.contains('_'), "{why}");
+        }
+        let roomy = MoveFacts {
+            panes_in_tab: 2,
+            tabs: 2,
+            view_tab: false,
+            other_windows: 1,
+        };
+        for id in MOVE_ITEMS {
+            assert_eq!(move_refusal(id, roomy), None, "{id}");
+        }
+        assert_eq!(
+            move_refusal("move_tab_to_window", MoveFacts { tabs: 1, ..roomy }),
+            None,
+            "a window's only tab moves as the whole window"
+        );
+        assert_eq!(
+            move_refusal(
+                "pane_to_tab",
+                MoveFacts {
+                    view_tab: true,
+                    ..roomy
+                }
+            ),
+            Some(VIEW_TAB)
+        );
+        assert_eq!(move_refusal("new_tab", alone), None);
     }
 
     // Broken, this shows the Help menu missing (no search field from

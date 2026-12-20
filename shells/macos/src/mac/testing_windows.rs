@@ -2,7 +2,7 @@
 //! (`tests/windows.rs`) reads and drives. The app never calls any of it.
 //! Every function runs on the main thread (`testing::on_main`).
 
-use super::{help, look, place, project, restore, settings, sys, themes, window};
+use super::{help, look, place, project, restore, settings, sys, tab_drag, themes, window};
 
 /// Opens the settings window as Settings… does.
 pub fn open_settings() {
@@ -266,6 +266,85 @@ pub fn cursor_drawn(key: u64) -> Option<(String, String, String, bool)> {
                 c.shape_chosen,
             )
         })
+    })
+    .flatten()
+}
+
+/// The menu bar after AppKit validated its items, as a person opening each
+/// menu sees it: each menu's title and its items as (title, whether it can
+/// be chosen, its tooltip).
+pub fn menu_bar_states() -> Vec<(String, Vec<super::menu::ItemState>)> {
+    super::menu::shown_bar_states()
+}
+
+/// A tab drag begins without AppKit's dragging session while `on` (a test
+/// cannot post the mouse events a session tracks); the rest of the drag,
+/// from the views' dragging methods on, is driven by the calls below.
+pub fn script_tab_drags(on: bool) {
+    tab_drag::script(on);
+}
+
+/// The tab drags begun so far: the key of the window each began in and
+/// its picture's title.
+pub fn tab_drags_begun() -> Vec<(u64, String)> {
+    tab_drag::begun()
+}
+
+/// The token the tab drag that runs now carries.
+pub fn tab_drag_token() -> Option<String> {
+    tab_drag::token_now()
+}
+
+/// Physical pixels of window `key` in points of its view.
+fn view_points(key: u64, x: f64, y: f64) -> (f64, f64) {
+    let scale = window::cell(key).map_or(1.0, |c| {
+        crate::geometry::scale(sys::backing_scale(&c.window))
+    });
+    (
+        crate::geometry::points(x, scale),
+        crate::geometry::points(y, scale),
+    )
+}
+
+/// A drag carrying `token` (`ours`: from this process) is over window `key`
+/// at (`x`, `y`) physical pixels, as the view's `draggingUpdated:` hands it
+/// on: the operation answered (16 a move, 0 nothing).
+pub fn tab_drag_over(key: u64, token: &str, ours: bool, x: f64, y: f64) -> usize {
+    let (x, y) = view_points(key, x, y);
+    tab_drag::over(key, ours, token, x, y)
+}
+
+/// The drag left window `key`, as the view's `draggingExited:` hands it on.
+pub fn tab_drag_exit(key: u64, token: &str, ours: bool) {
+    tab_drag::exited(key, ours, token);
+}
+
+/// The drag was dropped on window `key` at (`x`, `y`) physical pixels, as
+/// the view's `performDragOperation:` hands it on: whether it was taken.
+pub fn tab_drop(key: u64, token: &str, ours: bool, x: f64, y: f64) -> bool {
+    let (x, y) = view_points(key, x, y);
+    tab_drag::dropped(key, ours, token, x, y)
+}
+
+/// The dragging session ended with `operation` (16 after a drop that was
+/// taken, 0 otherwise), on Escape or not, released outside every window or
+/// over one of this process, as the source's
+/// `draggingSession:endedAtPoint:operation:` hands it on.
+pub fn tab_drag_end(operation: usize, escape: bool, outside: bool) {
+    tab_drag::end_as(operation, escape, outside);
+}
+
+/// The centre of the `index`th tab of window `key`'s strip, in physical
+/// pixels; `None` when the strip does not show it.
+pub fn tab_point(key: u64, index: usize) -> Option<(f64, f64)> {
+    window::with_shell(key, |s| {
+        let t = s.terminal()?;
+        let strip = t.strip_layout();
+        let (_, r, _) = strip.tabs.get(index)?;
+        Some((
+            f64::from(r[0]) + f64::from(r[2]) / 2.0,
+            f64::from(r[1]) + f64::from(r[3]) / 2.0,
+        ))
     })
     .flatten()
 }

@@ -344,6 +344,78 @@ pub fn click(key: u64, x: f64, y: f64, control: bool) -> Option<isize> {
     }
 }
 
+/// `NSEventTypeLeftMouseDragged`.
+const LEFT_DRAGGED: usize = 6;
+
+/// One left-button event of `ty` at (`x`, `y`) physical pixels of window
+/// `key`'s surface, made as AppKit makes it and handed to the view as AppKit
+/// hands it one (`mouseDown:`, `mouseDragged:` or `mouseUp:`). Whether it
+/// was handed over.
+fn left_mouse(key: u64, ty: usize, x: f64, y: f64) -> bool {
+    let Some(c) = window::cell(key) else {
+        return false;
+    };
+    let scale = crate::geometry::scale(sys::backing_scale(&c.window));
+    let local = NSPoint::new(
+        crate::geometry::points(x, scale),
+        crate::geometry::points(y, scale),
+    );
+    let number = sys::window_number(&c.window);
+    // SAFETY: as in `click`; NSResponder.h `-mouseDragged:` takes the event
+    // too (the view defines it).
+    unsafe {
+        let at: NSPoint =
+            msg_send![&*c.view, convertPoint: local, toView: Option::<&AnyObject>::None];
+        let pressure: f32 = if ty == LEFT_UP { 0.0 } else { 1.0 };
+        let e: Option<Retained<AnyObject>> = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: ty,
+            location: at,
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: number,
+            context: Option::<&AnyObject>::None,
+            eventNumber: 0isize,
+            clickCount: 1isize,
+            pressure: pressure
+        ];
+        let Some(e) = e else {
+            return false;
+        };
+        match ty {
+            LEFT_DOWN => {
+                let _: () = msg_send![&*c.view, mouseDown: &*e];
+            }
+            LEFT_UP => {
+                let _: () = msg_send![&*c.view, mouseUp: &*e];
+            }
+            _ => {
+                let _: () = msg_send![&*c.view, mouseDragged: &*e];
+            }
+        }
+        true
+    }
+}
+
+/// Presses the left button at (`x`, `y`) physical pixels of window `key`
+/// and holds it (no release): the start of a drag. Call on the main
+/// thread.
+pub fn press_at(key: u64, x: f64, y: f64) -> bool {
+    left_mouse(key, LEFT_DOWN, x, y)
+}
+
+/// Moves the held left button to (`x`, `y`) physical pixels of window
+/// `key` (`mouseDragged:`). Call on the main thread.
+pub fn drag_to(key: u64, x: f64, y: f64) -> bool {
+    left_mouse(key, LEFT_DRAGGED, x, y)
+}
+
+/// Releases the left button at (`x`, `y`) physical pixels of window `key`.
+/// Call on the main thread.
+pub fn release_at(key: u64, x: f64, y: f64) -> bool {
+    left_mouse(key, LEFT_UP, x, y)
+}
+
 /// What window `key`'s surface holds (tests): its size in physical
 /// pixels, the rows of its grid, and whether a point of its top or its
 /// bottom 120 pixels is a segment of the status bar.

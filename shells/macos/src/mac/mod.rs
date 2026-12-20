@@ -21,6 +21,7 @@
 //! | `layouts.rs` | layout files: apply and save |
 //! | `project.rs` | a project's layout file, offered in a bar |
 //! | `plugin_windows.rs` | the plugins' calls about windows: opening, placing, restoring, layouts |
+//! | `tab_drag.rs` | a tab dragged between windows: the dragging session, the views' drops, how it ended |
 //!
 //! `unsafe` is allowed in this module tree only: every Objective-C message
 //! is `unsafe` to send, and each block says which declaration it follows.
@@ -61,6 +62,7 @@ mod restore;
 pub(crate) mod scripted;
 mod settings;
 mod sys;
+mod tab_drag;
 pub(crate) mod testing;
 pub(crate) mod testing_plugin_windows;
 pub(crate) mod testing_windows;

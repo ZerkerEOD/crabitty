@@ -144,6 +144,28 @@ pub(crate) fn rebuild(keybinds: &std::collections::BTreeMap<String, crabitty_con
     super::sys::set_main_menu(&app, &bar);
 }
 
+/// `validateMenuItem:` of the menu bar's target: a moving item
+/// (`crate::menu::MOVE_ITEMS`) is greyed when the window with the keyboard
+/// cannot run it, and its tooltip says why; every other item can be chosen.
+pub(crate) fn validate(item: &AnyObject) -> bool {
+    // SAFETY: NSMenuItem.h `tag` is NSInteger.
+    let tag: isize = unsafe { msg_send![item, tag] };
+    let Some(id) = action_of(tag) else {
+        return true;
+    };
+    if !crate::menu::MOVE_ITEMS.contains(&id) {
+        return true;
+    }
+    let why = super::window::key_move_facts().and_then(|f| crate::menu::move_refusal(id, f));
+    let tip = why.map(ns_string);
+    // SAFETY: NSMenuItem.h `toolTip` is a copied, nullable NSString
+    // property.
+    unsafe {
+        let _: () = msg_send![item, setToolTip: tip.as_deref()];
+    }
+    why.is_none()
+}
+
 /// Shows a context menu of `items` at (`x`, `y`) points of `view`; the
 /// chosen item's index comes back through the delegate's
 /// `runContextItem:` (see `window::context_item`). Runs a modal tracking
@@ -257,6 +279,54 @@ pub(crate) fn shown_items(menu: &AnyObject) -> Vec<(String, bool)> {
                     let t: Retained<NSString> = msg_send![&*item, title];
                     (t.to_string(), enabled)
                 }
+            })
+            .collect()
+    }
+}
+
+/// One item of a menu as shown: its title, whether it can be chosen, its
+/// tooltip.
+pub type ItemState = (String, bool, String);
+
+/// The menu bar after AppKit validated its items, as a person opening each
+/// menu sees it: each menu's title and its items' titles, whether each can
+/// be chosen, and each one's tooltip (tests).
+pub(crate) fn shown_bar_states() -> Vec<(String, Vec<ItemState>)> {
+    // SAFETY: as in `shown_bar`; NSMenu.h `-update` takes nothing and
+    // validates the items of a menu that enables them itself (the menu
+    // bar's do); NSMenuItem.h `toolTip` is a nullable NSString.
+    unsafe {
+        let bar: Option<Retained<AnyObject>> = msg_send![&*super::sys::app(), mainMenu];
+        let Some(bar) = bar else {
+            return Vec::new();
+        };
+        let n: isize = msg_send![&*bar, numberOfItems];
+        (0..n.max(0))
+            .filter_map(|i| {
+                let top: Retained<AnyObject> = msg_send![&*bar, itemAtIndex: i];
+                let sub: Option<Retained<AnyObject>> = msg_send![&*top, submenu];
+                let sub = sub?;
+                let _: () = msg_send![&*sub, update];
+                let t: Retained<NSString> = msg_send![&*sub, title];
+                let count: isize = msg_send![&*sub, numberOfItems];
+                let items = (0..count.max(0))
+                    .map(|j| {
+                        let item: Retained<AnyObject> = msg_send![&*sub, itemAtIndex: j];
+                        let sep: bool = msg_send![&*item, isSeparatorItem];
+                        if sep {
+                            return ("-".to_owned(), false, String::new());
+                        }
+                        let title: Retained<NSString> = msg_send![&*item, title];
+                        let enabled: bool = msg_send![&*item, isEnabled];
+                        let tip: Option<Retained<NSString>> = msg_send![&*item, toolTip];
+                        (
+                            title.to_string(),
+                            enabled,
+                            tip.map(|t| t.to_string()).unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                Some((t.to_string(), items))
             })
             .collect()
     }

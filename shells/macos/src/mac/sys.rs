@@ -32,6 +32,10 @@ unsafe extern "C" {
     static NSModalPanelRunLoopMode: &'static NSString;
     /// The run loop mode of a menu's or a control's tracking loop.
     static NSEventTrackingRunLoopMode: &'static NSString;
+    /// The text attributes of the picture a tab drag shows
+    /// (NSAttributedString.h, AppKit's additions).
+    static NSFontAttributeName: &'static NSString;
+    static NSForegroundColorAttributeName: &'static NSString;
 }
 
 /// `NSWindowStyleMask`: titled, closable, miniaturizable, resizable.
@@ -947,11 +951,13 @@ pub(crate) fn set_tooltip(view: &AnyObject, text: Option<&str>) {
     }
 }
 
-/// Lets `view` take dropped files and text.
+/// Lets `view` take dropped files and text, and the tab drags of this
+/// process (`crate::drag`).
 pub(crate) fn accept_drops(view: &AnyObject) {
     let types = [
         ns_string("public.file-url"),
         ns_string("public.utf8-plain-text"),
+        ns_string(&crate::drag::pasteboard_type()),
     ];
     let ptrs: Vec<*const AnyObject> = types
         .iter()
@@ -1012,6 +1018,230 @@ pub(crate) fn dragged(info: &AnyObject) -> (Vec<String>, Option<String>) {
             None
         };
         (paths, text)
+    }
+}
+
+/// What a drag over a view carries of a tab drag: `None` when it has no
+/// item of the private type (files, text); else whether it comes from this
+/// process (AppKit names no source for another application's drag) and the
+/// token (empty when it is too long to be ours).
+pub(crate) fn tab_drag_payload(info: &AnyObject) -> Option<(bool, String)> {
+    let ty = ns_string(&crate::drag::pasteboard_type());
+    // SAFETY: NSDragging.h (NSDraggingInfo, which AppKit passes to the
+    // destination's methods): `draggingSource` is a nullable object, nil
+    // for a drag of another application; `draggingPasteboard` an
+    // NSPasteboard. NSPasteboard.h `-stringForType:` takes an NSString and
+    // returns an NSString or nil. NSString.h `length` is NSUInteger.
+    unsafe {
+        let pb: Retained<AnyObject> = msg_send![info, draggingPasteboard];
+        let s: Option<Retained<NSString>> = msg_send![&*pb, stringForType: &*ty];
+        let s = s?;
+        let source: Option<Retained<AnyObject>> = msg_send![info, draggingSource];
+        let len: usize = msg_send![&*s, length];
+        let token = if len > crate::drag::TOKEN_MAX {
+            String::new()
+        } else {
+            s.to_string()
+        };
+        Some((source.is_some(), token))
+    }
+}
+
+/// Where a drag is over `view` (points, flipped).
+pub(crate) fn dragging_location(view: &AnyObject, info: &AnyObject) -> (f64, f64) {
+    // SAFETY: NSDragging.h `draggingLocation` is an NSPoint in the window's
+    // base coordinates; NSView.h `-convertPoint:fromView:` as in
+    // `event_location`.
+    unsafe {
+        let p: NSPoint = msg_send![info, draggingLocation];
+        let v: NSPoint = msg_send![view, convertPoint: p, fromView: Option::<&AnyObject>::None];
+        (v.x, v.y)
+    }
+}
+
+/// Begins a dragging session from `view` for the mouse `event` under way
+/// (the press or the drag that left the tab strip), with one item of the
+/// private type `ty` that holds `token` only, and a picture of the tab
+/// titled `title` centred at (`x`, `y`) points of the view. `view` is the
+/// session's source (it conforms to `NSDraggingSource`, `view.rs`).
+/// Returns whether AppKit began it.
+pub(crate) fn begin_tab_drag(
+    view: &AnyObject,
+    event: &AnyObject,
+    ty: &str,
+    token: &str,
+    title: &str,
+    at: (f64, f64),
+) -> bool {
+    let picture = tab_picture(title);
+    let (w, h) = picture
+        .as_ref()
+        .map_or((120.0, 24.0), |(_, s)| (s.width, s.height));
+    let frame = NSRect::new(
+        NSPoint::new(at.0 - w / 2.0, at.1 - h / 2.0),
+        NSSize::new(w, h),
+    );
+    // SAFETY: NSPasteboardItem.h `-init` returns an item (`init` family),
+    // `-setString:forType:` takes two NSStrings and returns BOOL.
+    // NSDraggingItem.h `-initWithPasteboardWriter:` takes an object that
+    // conforms to NSPasteboardWriting (an NSPasteboardItem does) and returns
+    // the item (`init` family); `-setDraggingFrame:contents:` takes NSRect
+    // (the view's coordinates) and a nullable object (an NSImage). NSArray.h
+    // `+arrayWithObject:` takes an object. NSView.h
+    // `-beginDraggingSessionWithItems:event:source:` takes an NSArray of
+    // NSDraggingItem, the mouse event that began the drag and the source,
+    // and returns the NSDraggingSession; NSDraggingSession.h
+    // `animatesToStartingPositionsOnCancelOrFail` is a BOOL property.
+    unsafe {
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSPasteboardItem), alloc];
+        let item: Option<Retained<AnyObject>> = msg_send![alloc, init];
+        let Some(item) = item else {
+            return false;
+        };
+        let set: bool = msg_send![&*item, setString: &*ns_string(token), forType: &*ns_string(ty)];
+        if !set {
+            return false;
+        }
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSDraggingItem), alloc];
+        let dragging: Option<Retained<AnyObject>> =
+            msg_send![alloc, initWithPasteboardWriter: &*item];
+        let Some(dragging) = dragging else {
+            return false;
+        };
+        let contents: Option<&AnyObject> = picture.as_ref().map(|(i, _)| &**i);
+        let _: () = msg_send![&*dragging, setDraggingFrame: frame, contents: contents];
+        let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*dragging];
+        let session: Option<Retained<AnyObject>> = msg_send![
+            view,
+            beginDraggingSessionWithItems: &*items,
+            event: event,
+            source: view
+        ];
+        let Some(session) = session else {
+            return false;
+        };
+        // A tab released outside every window becomes a window there; its
+        // picture does not slide back first.
+        let _: () = msg_send![&*session, setAnimatesToStartingPositionsOnCancelOrFail: false];
+        true
+    }
+}
+
+/// The picture a tab drag shows: `title` in white on a small rounded
+/// rectangle of the system's accent colour, and its size in points.
+fn tab_picture(title: &str) -> Option<(Retained<AnyObject>, NSSize)> {
+    const PAD_X: f64 = 10.0;
+    const PAD_Y: f64 = 4.0;
+    const MAX_W: f64 = 320.0;
+    let text = ns_string(title);
+    // SAFETY: NSFont.h `+systemFontOfSize:` takes CGFloat and returns a
+    // nullable font. NSColor.h `+whiteColor`, `+controlAccentColor` (macOS
+    // 10.14) return colours, `-colorWithAlphaComponent:` takes CGFloat and
+    // returns a colour, `-setFill` takes nothing. NSDictionary.h
+    // `+dictionaryWithObjects:forKeys:count:` takes two C arrays of `count`
+    // objects (alive for the call; the dictionary retains them); the keys
+    // are AppKit's attribute name constants. NSStringDrawing.h (AppKit)
+    // `-sizeWithAttributes:` takes a dictionary and returns NSSize,
+    // `-drawAtPoint:withAttributes:` takes NSPoint and a dictionary.
+    // NSImage.h `-initWithSize:` takes NSSize and returns the image (`init`
+    // family); `-lockFocus` and `-unlockFocus` take nothing and make the
+    // image the place drawn into between them (on this thread). NSBezierPath.h
+    // `+bezierPathWithRoundedRect:xRadius:yRadius:` takes NSRect and two
+    // CGFloat and returns a path, `-fill` takes nothing.
+    unsafe {
+        let font: Option<Retained<AnyObject>> =
+            msg_send![class!(NSFont), systemFontOfSize: 12.0f64];
+        let font = font?;
+        let white: Retained<AnyObject> = msg_send![class!(NSColor), whiteColor];
+        let font_key: &NSString = NSFontAttributeName;
+        let color_key: &NSString = NSForegroundColorAttributeName;
+        let keys: [*const AnyObject; 2] = [
+            (font_key as *const NSString).cast::<AnyObject>(),
+            (color_key as *const NSString).cast::<AnyObject>(),
+        ];
+        let values: [*const AnyObject; 2] = [Retained::as_ptr(&font), Retained::as_ptr(&white)];
+        let attrs: Option<Retained<AnyObject>> = msg_send![
+            class!(NSDictionary),
+            dictionaryWithObjects: values.as_ptr(),
+            forKeys: keys.as_ptr(),
+            count: 2usize
+        ];
+        let attrs = attrs?;
+        let size: NSSize = msg_send![&*text, sizeWithAttributes: &*attrs];
+        let w = (size.width + 2.0 * PAD_X).clamp(24.0, MAX_W).ceil();
+        let h = (size.height + 2.0 * PAD_Y).ceil();
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+        let image: Option<Retained<AnyObject>> = msg_send![alloc, initWithSize: NSSize::new(w, h)];
+        let image = image?;
+        let accent: Retained<AnyObject> = msg_send![class!(NSColor), controlAccentColor];
+        let fill: Retained<AnyObject> = msg_send![&*accent, colorWithAlphaComponent: 0.92f64];
+        let _: () = msg_send![&*image, lockFocus];
+        let path: Retained<AnyObject> = msg_send![
+            class!(NSBezierPath),
+            bezierPathWithRoundedRect: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
+            xRadius: 6.0f64,
+            yRadius: 6.0f64
+        ];
+        let _: () = msg_send![&*fill, setFill];
+        let _: () = msg_send![&*path, fill];
+        let _: () = msg_send![
+            &*text,
+            drawAtPoint: NSPoint::new(PAD_X, PAD_Y),
+            withAttributes: &*attrs
+        ];
+        let _: () = msg_send![&*image, unlockFocus];
+        Some((image, NSSize::new(w, h)))
+    }
+}
+
+/// Whether the event AppKit handles now is the Escape key pressed
+/// (`kVK_Escape`, 0x35).
+pub(crate) fn escape_now() -> bool {
+    // SAFETY: NSApplication.h `currentEvent` is a nullable NSEvent; NSEvent.h
+    // `type` is NSEventType (NSUInteger; 10 is a key press), `keyCode`
+    // unsigned short, read only for a key press. `type` is a Rust keyword,
+    // so its selector is registered by name.
+    unsafe {
+        let e: Option<Retained<AnyObject>> = msg_send![&*app(), currentEvent];
+        let Some(e) = e else {
+            return false;
+        };
+        let ty: usize =
+            objc2::runtime::MessageReceiver::send_message(&*e, Sel::register(c"type"), ());
+        if ty != 10 {
+            return false;
+        }
+        let code: u16 = msg_send![&*e, keyCode];
+        code == 0x35
+    }
+}
+
+/// Whether the left mouse button is held now.
+pub(crate) fn left_button_held() -> bool {
+    // SAFETY: NSEvent.h `+pressedMouseButtons` (macOS 10.6) is NSUInteger,
+    // bit 0 the left button.
+    let b: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+    b & 1 != 0
+}
+
+/// Whether the frontmost window at `point` (screen coordinates) is one of
+/// this application's.
+pub(crate) fn own_window_at(point: NSPoint) -> bool {
+    // SAFETY: NSWindow.h `+windowNumberAtPoint:belowWindowWithWindowNumber:`
+    // takes NSPoint (screen) and NSInteger (0: every window) and returns
+    // NSInteger; NSApplication.h `-windowWithWindowNumber:` takes NSInteger
+    // and returns this application's window with that number, or nil.
+    unsafe {
+        let n: isize = msg_send![
+            class!(NSWindow),
+            windowNumberAtPoint: point,
+            belowWindowWithWindowNumber: 0isize
+        ];
+        if n <= 0 {
+            return false;
+        }
+        let w: Option<Retained<AnyObject>> = msg_send![&*app(), windowWithWindowNumber: n];
+        w.is_some()
     }
 }
 

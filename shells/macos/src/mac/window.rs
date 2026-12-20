@@ -23,7 +23,8 @@ use crabitty_core::render::BackendError;
 use crabitty_core::{
     ClipboardKind, ClipboardToken, CloseAllPrompt, CloseChoice, ClosePrompt, CloseState,
     ConfirmRequest, DetachedTab, ExitAfter, ExitStatus, FilePurpose, Host, InputEvent, MenuItem,
-    MouseInput, MouseInputKind, PointerShape, PromptId, QuitPlan, TerminalWindow, Waker, trace,
+    MouseInput, MouseInputKind, PointerShape, PromptId, QuitPlan, TabDrag, TabDragEnd,
+    TerminalWindow, Waker, trace,
 };
 use crabitty_render_wgpu::{GpuContext, SurfaceTarget, WgpuBackend, WgpuTarget};
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -110,6 +111,9 @@ pub(crate) enum Deferred {
     OpenFile(std::path::PathBuf),
     /// Bring the window to the front.
     Present,
+    /// Begin the dragging session of a tab that left the strip
+    /// (`Host::begin_tab_drag`, `mac::tab_drag`).
+    TabDrag(TabDrag),
 }
 
 /// What the [`Host`] calls change, apart from the terminal so both can be
@@ -412,6 +416,27 @@ impl Host for MacHost<'_> {
     fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {
         app::send(AppEvent::Detached(Box::new(tab)));
         Ok(())
+    }
+
+    /// The tab goes to the other window at once, so that the core has its
+    /// answer (`adopt_elsewhere`).
+    fn move_tab_to_window(
+        &mut self,
+        window: WindowId,
+        tab: DetachedTab,
+    ) -> Result<(), DetachedTab> {
+        adopt_elsewhere(self.key, window, tab)
+    }
+
+    /// A dragging session from the view, begun after the borrow for the
+    /// mouse event being handled (`mac::tab_drag`). `false` when this
+    /// window handles no mouse event now or a drag runs already.
+    fn begin_tab_drag(&mut self, drag: &TabDrag) -> bool {
+        if !super::tab_drag::can_begin(self.key) {
+            return false;
+        }
+        self.deferred.push(Deferred::TabDrag(drag.clone()));
+        true
     }
 
     /// A plugin's call about windows (`mac::plugin_windows`), from a fresh
@@ -837,6 +862,21 @@ pub(crate) fn mouse(key: u64, view: &TerminalView, event: &AnyObject, kind: Mous
         MouseKind::Down | MouseKind::Up => sys::mouse_facts(event),
         _ => (0, 0),
     };
+    // A tab drag that leaves the strip in this event begins for it.
+    super::tab_drag::holding_event(key, event, || {
+        mouse_at(key, kind, (x, y), flags, (number, count))
+    });
+}
+
+/// [`mouse`] for the event's facts: its kind, place (points of the view),
+/// modifier flags, button number and click count.
+fn mouse_at(
+    key: u64,
+    kind: MouseKind,
+    (x, y): (f64, f64),
+    flags: u64,
+    (number, count): (isize, isize),
+) {
     with_shell(key, |s| {
         let (px, py) = geometry::to_pixels(x, y, s.scale);
         let mods = keys::modifiers(flags);
@@ -974,6 +1014,115 @@ pub(crate) fn drop_text(key: u64, text: &str) {
     with_shell(key, |s| {
         s.with_terminal(|t, h| t.drop_text(h, text));
     });
+}
+
+/// Hands `tab`, which window `from` gave up, to the window `to` of this
+/// process (`Host::move_tab_to_window`): its `adopt_tab` answers, and that
+/// answer is the result. Window `from` is borrowed while this runs (the
+/// core asks from inside its handling), so the other window's state is
+/// borrowed beside it for this one call: a different window, whose own
+/// work for AppKit (alerts, its frame, coming to the front) waits for a
+/// fresh turn of the main queue as every window's deferred work does, so
+/// nothing calls back into either window meanwhile. `Err` gives the tab
+/// back untouched: no such window, it is closing, has no terminal, or is
+/// busy (borrowed already).
+fn adopt_elsewhere(from: u64, to: WindowId, tab: DetachedTab) -> Result<(), DetachedTab> {
+    let target = cells().into_iter().find(|c| {
+        c.key != from
+            && c.shell
+                .try_borrow()
+                .is_ok_and(|s| s.id == Some(to) && !s.closing)
+    });
+    let Some(c) = target else {
+        return Err(tab);
+    };
+    let answer = {
+        let Ok(mut s) = c.shell.try_borrow_mut() else {
+            return Err(tab);
+        };
+        let (t, mut host) = s.host_parts();
+        let Some(t) = t else {
+            return Err(tab);
+        };
+        t.adopt_tab(&mut host, tab)
+    };
+    if answer.is_ok() {
+        // Its frame, its deferred work and a wake for the panes it took,
+        // once this turn is over.
+        let key = c.key;
+        super::controls::defer(move || {
+            with_shell(key, |_| ());
+            wake(key);
+            schedule_draw(key);
+        });
+    }
+    answer
+}
+
+/// A tab drag is over window `key` at (`x`, `y`) points of its view:
+/// whether a drop there would be taken (the window shows where).
+pub(crate) fn tab_drag_over(key: u64, x: f64, y: f64) -> bool {
+    with_shell(key, |s| {
+        let (px, py) = geometry::to_pixels(x, y, s.scale);
+        s.with_terminal(|t, h| t.tab_drag_over(h, px, py))
+    })
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// The tab drag left window `key`: its mark goes.
+pub(crate) fn tab_drag_left(key: u64) {
+    with_shell(key, |s| {
+        s.with_terminal(|t, h| t.tab_drag_left(h));
+    });
+}
+
+/// The tab drag was dropped on window `key` at (`x`, `y`) points: the
+/// window's id and where among its tabs, its mark taken away; `None` when
+/// the window is gone or busy.
+pub(crate) fn tab_drop(key: u64, x: f64, y: f64) -> Option<(WindowId, Option<usize>)> {
+    with_shell(key, |s| {
+        let (px, py) = geometry::to_pixels(x, y, s.scale);
+        let at = s.terminal().map(|t| (t.id(), t.tab_drop_index(px, py)))?;
+        s.with_terminal(|t, h| t.tab_drag_left(h));
+        Some(at)
+    })
+    .flatten()
+}
+
+/// The tab drag that began in window `key` ended as `end`. AppKit kept the
+/// release of the button for its session: the window holds no button any
+/// more.
+pub(crate) fn tab_drag_ended(key: u64, end: TabDragEnd) {
+    with_shell(key, |s| {
+        s.buttons = 0;
+        s.with_terminal(|t, h| t.tab_drag_ended(h, end));
+    });
+}
+
+/// What the menu bar knows of the window with the keyboard for its moving
+/// items: the panes of its selected tab, its tabs, whether a plugin's page
+/// is shown, and how many other terminal windows are open.
+pub(crate) fn key_move_facts() -> Option<crate::menu::MoveFacts> {
+    let c = key_cell()?;
+    let other_windows = cells()
+        .iter()
+        .filter(|o| {
+            o.key != c.key
+                && o.shell
+                    .try_borrow()
+                    .map_or(true, |s| !s.closing && s.terminal.is_some())
+        })
+        .count();
+    let s = c.shell.try_borrow().ok()?;
+    let t = s.terminal()?;
+    let strip = t.chrome_model();
+    Some(crate::menu::MoveFacts {
+        panes_in_tab: t.tab_panes(t.active_tab()).len(),
+        tabs: t.tabs().len(),
+        view_tab: strip.tabs.get(strip.active).is_some_and(|x| x.view),
+        other_windows,
+    })
 }
 
 /// A wake of window `key`.
@@ -1168,6 +1317,13 @@ fn run_deferred(c: &Rc<WinCell>, op: Deferred) {
         }
         Deferred::OpenFile(p) => {
             let _ = sys::open_file(&p);
+        }
+        Deferred::TabDrag(drag) => {
+            let scale = geometry::scale(sys::backing_scale(&c.window));
+            if !super::tab_drag::begin(c, &drag, scale) {
+                // Nothing began: the core hears it as cancelled.
+                tab_drag_ended(key, TabDragEnd::Cancelled);
+            }
         }
         Deferred::Present => {
             if !sys::present(&c.window) {
