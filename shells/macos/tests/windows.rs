@@ -11,7 +11,10 @@
 //! configuration file, and (`rows`) the rows of the real Settings window
 //! as this system has them: no row of another system, the notes of a
 //! glass window, why a Reset is off, Open Config File filling a short
-//! file, and a cursor shape chosen in Settings drawn by the window.
+//! file, and a cursor shape chosen in Settings drawn by the window, and
+//! (`moves_plain`, `moves_sessions`, `drag`) tabs moved between two windows
+//! by the menu bar's action and by a drag, with the menu bar's moving items
+//! greyed where they cannot run.
 //!
 //! Built as `tests/app.rs` is: a test of its own `main` (AppKit needs the
 //! main thread), each step a child process of this executable with a
@@ -84,6 +87,9 @@ mod mac {
                 "older" => older(),
                 "parts" => parts(),
                 "rows" => rows(),
+                "moves_plain" => moves(false),
+                "moves_sessions" => moves(true),
+                "drag" => drag(),
                 other => say("unknown_step", other),
             }
             say("exiting", "");
@@ -793,6 +799,268 @@ mod mac {
         });
         say("bar_removed", format!("{clicked} {written} {fewer}"));
         say("bar_config", config_text());
+        close_all();
+    }
+
+    // ----------------------------------------------------------- moves
+
+    /// The titles of the menu bar's moving items.
+    const MOVE_TITLES: [&str; 4] = [
+        "Move Pane to New Tab",
+        "Move Pane to Tab\u{2026}",
+        "Move Pane to Window\u{2026}",
+        "Move Tab to Window\u{2026}",
+    ];
+
+    /// The Shell menu's moving items as AppKit shows them after validating
+    /// them: `title=enabled:tooltip`, joined by `|`.
+    fn shell_moves() -> String {
+        let bar = testing::on_main(tw::menu_bar_states);
+        let Some((_, items)) = bar.iter().find(|(t, _)| t == "Shell") else {
+            return "no Shell menu".to_owned();
+        };
+        MOVE_TITLES
+            .iter()
+            .map(|want| {
+                items.iter().find(|(t, _, _)| t == want).map_or_else(
+                    || format!("{want}=missing"),
+                    |(t, enabled, tip)| format!("{t}={enabled}:{tip}"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    /// Whether process `pid` runs.
+    fn alive(pid: Option<u32>) -> bool {
+        pid.is_some_and(|p| {
+            Command::new("kill")
+                .args(["-0", &p.to_string()])
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
+    /// The window `key`, as read now.
+    fn window_of(key: u64) -> Option<WindowFacts> {
+        windows().into_iter().find(|w| w.key == key)
+    }
+
+    /// Ready means at a prompt, and laid out for a session window.
+    fn settled(w: &WindowFacts) -> bool {
+        (!w.session || w.laid_out) && at_prompt(w)
+    }
+
+    /// A second tab in window `key`, then a second window: their keys, or
+    /// `None` with what went wrong said.
+    fn two_windows(key: u64, name: &str) -> Option<u64> {
+        testing::on_main(move || pt::perform(key, "new_tab"));
+        let tabs = wait(Duration::from_secs(30), || {
+            window_of(key).is_some_and(|w| w.tabs == 2 && settled(&w))
+        });
+        testing::on_main(move || pt::perform(key, "new_window"));
+        let second = wait(Duration::from_secs(60), || {
+            let w = windows();
+            w.len() == 2 && w.iter().all(settled)
+        });
+        let other = windows().into_iter().find(|w| w.key != key).map(|w| w.key);
+        say(
+            &format!("{name}_setup"),
+            format!("tabs={tabs} second={second} other={other:?}"),
+        );
+        other
+    }
+
+    /// Moving a tab to another window by the menu bar's action, between two
+    /// ordinary windows (`sessions` false) or two session windows: the
+    /// menu bar's items greyed while the window is alone, the tab moved with
+    /// its pane running, then a window's only tab taking the whole window
+    /// along.
+    ///
+    /// Broken, this shows the moving items missing from the menu bar or
+    /// offered where they cannot run, a tab that stays where it was or
+    /// arrives without its running program (the shell's hand-over to the
+    /// other window failing), or an emptied window left open.
+    fn moves(sessions: bool) {
+        let name = if sessions { "mvs" } else { "mvp" };
+        let Some(a) = ready() else {
+            say(name, "no window");
+            return;
+        };
+        let ak = a.key;
+        say(&format!("{name}_kind"), format!("session={}", a.session));
+        // One window of one tab and one pane: every moving item greyed,
+        // each with its reason.
+        say(&format!("{name}_alone"), shell_moves());
+        let Some(bk) = two_windows(ak, name) else {
+            return;
+        };
+        // The window with the keyboard (the new one, one tab and one pane)
+        // can go to the other window, but has no pane or tab to spare.
+        say(&format!("{name}_two"), shell_moves());
+        let before = window_of(ak).unwrap_or_default();
+        let b_before = window_of(bk).unwrap_or_default();
+        testing::on_main(move || pt::perform(ak, "move_tab_to_window"));
+        let moved = wait(Duration::from_secs(30), || {
+            window_of(ak).is_some_and(|w| w.tabs == 1)
+                && window_of(bk).is_some_and(|w| w.tabs == 2 && settled(&w))
+        });
+        let a_now = window_of(ak).unwrap_or_default();
+        let b_now = window_of(bk).unwrap_or_default();
+        say(
+            &format!("{name}_moved"),
+            format!(
+                "moved={moved} a_tabs={} b_tabs={} panes={}->{} same_pane={} alive={} prompt={} banner={:?}",
+                a_now.tabs,
+                b_now.tabs,
+                before.panes + b_before.panes,
+                a_now.panes + b_now.panes,
+                sessions || (b_now.pid.is_some() && b_now.pid == before.pid),
+                sessions || alive(before.pid),
+                at_prompt(&b_now),
+                a_now.banner,
+            ),
+        );
+        // The first window's only tab: the whole window goes, and it
+        // closes.
+        testing::on_main(move || pt::perform(ak, "move_tab_to_window"));
+        let whole = wait(Duration::from_secs(30), || {
+            let w = windows();
+            w.len() == 1 && w.first().is_some_and(|b| b.key == bk && b.tabs == 3)
+        });
+        let left = windows();
+        say(
+            &format!("{name}_whole"),
+            format!(
+                "whole={whole} windows={} b_tabs={}",
+                left.len(),
+                left.iter().find(|w| w.key == bk).map_or(0, |w| w.tabs)
+            ),
+        );
+        close_all();
+    }
+
+    /// A tab dragged out of its strip and dropped on another window, then
+    /// one cancelled with Escape, then one released outside every window,
+    /// driven through the functions the views' dragging methods call (a
+    /// test cannot post the mouse events an AppKit dragging session
+    /// tracks; the drags begin from real presses and moves in the strip).
+    ///
+    /// Broken, this shows no drag beginning when a tab leaves its strip, a
+    /// drag of another process taken, a drop that moves nothing or loses
+    /// the program, Escape changing something, or a release outside every
+    /// window that does not make a window.
+    fn drag() {
+        let Some(a) = ready() else {
+            say("drag", "no window");
+            return;
+        };
+        let ak = a.key;
+        let Some(bk) = two_windows(ak, "drag") else {
+            return;
+        };
+        testing::on_main(|| tw::script_tab_drags(true));
+        let moved_pid = window_of(ak).and_then(|w| w.pid);
+
+        // Presses the `index`th tab of window `key` and moves the button
+        // to the middle of the window, far below the strip: whether a drag
+        // began.
+        let drag_out = |key: u64, index: usize, name: &str| -> bool {
+            let n = testing::on_main(tw::tab_drags_begun).len();
+            let point = testing::on_main(move || tw::tab_point(key, index));
+            let size = testing::on_main(move || testing::surface(key));
+            say(&format!("{name}_point"), format!("{point:?} {size:?}"));
+            let (Some((x, y)), Some((_, h, ..))) = (point, size) else {
+                return false;
+            };
+            let low = f64::from(h) / 2.0;
+            testing::on_main(move || {
+                testing::press_at(key, x, y);
+                testing::drag_to(key, x, y + 4.0);
+                testing::drag_to(key, x, low);
+            });
+            wait(Duration::from_secs(10), || {
+                testing::on_main(tw::tab_drags_begun).len() > n
+            })
+        };
+        let centre = |key: u64| {
+            testing::on_main(move || testing::surface(key)).map_or((200.0, 200.0), |(w, h, ..)| {
+                (f64::from(w) / 2.0, f64::from(h) / 2.0)
+            })
+        };
+
+        // ---- onto the other window's panes.
+        let begun = drag_out(ak, 1, "drag_onto");
+        let token = testing::on_main(tw::tab_drag_token).unwrap_or_default();
+        say(
+            "drag_begun",
+            format!("{begun} {:?}", testing::on_main(tw::tab_drags_begun)),
+        );
+        let (cx, cy) = centre(bk);
+        let t = token.clone();
+        let refused = testing::on_main(move || {
+            format!(
+                "foreign={} wrong={} foreign_drop={}",
+                tw::tab_drag_over(bk, &t, false, cx, cy),
+                tw::tab_drag_over(bk, "1.1.1", true, cx, cy),
+                tw::tab_drop(bk, &t, false, cx, cy),
+            )
+        });
+        say("drag_refused", refused);
+        let t = token.clone();
+        let (op, taken) = testing::on_main(move || {
+            let op = tw::tab_drag_over(bk, &t, true, cx, cy);
+            let taken = tw::tab_drop(bk, &t, true, cx, cy);
+            tw::tab_drag_end(if taken { 16 } else { 0 }, false, false);
+            (op, taken)
+        });
+        let moved = wait(Duration::from_secs(30), || {
+            window_of(ak).is_some_and(|w| w.tabs == 1) && window_of(bk).is_some_and(|w| w.tabs == 2)
+        });
+        let b_now = window_of(bk).unwrap_or_default();
+        say(
+            "drag_onto",
+            format!(
+                "op={op} taken={taken} moved={moved} a_tabs={} b_tabs={} same_pane={} alive={}",
+                window_of(ak).map_or(0, |w| w.tabs),
+                b_now.tabs,
+                b_now.pid.is_some() && b_now.pid == moved_pid,
+                alive(moved_pid),
+            ),
+        );
+
+        // ---- the other window's second tab dragged out, then Escape.
+        let begun = drag_out(bk, 1, "drag_escape");
+        testing::on_main(|| tw::tab_drag_end(0, true, false));
+        std::thread::sleep(Duration::from_secs(1));
+        let (rx, ry) = centre(bk);
+        testing::on_main(move || testing::release_at(bk, rx, ry));
+        std::thread::sleep(Duration::from_millis(500));
+        say(
+            "drag_escape",
+            format!(
+                "begun={begun} b_tabs={} windows={}",
+                window_of(bk).map_or(0, |w| w.tabs),
+                windows().len()
+            ),
+        );
+
+        // ---- the same tab released outside every window: a window of
+        // its own.
+        let begun = drag_out(bk, 1, "drag_outside");
+        testing::on_main(|| tw::tab_drag_end(0, false, true));
+        let apart = wait(Duration::from_secs(30), || {
+            windows().len() == 3 && window_of(bk).is_some_and(|w| w.tabs == 1)
+        });
+        say(
+            "drag_outside",
+            format!(
+                "begun={begun} apart={apart} windows={} b_tabs={}",
+                windows().len(),
+                window_of(bk).map_or(0, |w| w.tabs)
+            ),
+        );
+        testing::on_main(|| tw::script_tab_drags(false));
         close_all();
     }
 
@@ -1568,6 +1836,82 @@ mod mac {
         }
     }
 
+    /// The `moves_plain` and `moves_sessions` steps judged (`name`: the
+    /// step's prefix, `what`: the kind of window in the checks' words).
+    fn moves_checks(checks: &mut Checks, l: &[(String, String)], name: &str, what: &str) {
+        let g = |k: &str| get(l, &format!("{name}_{k}"));
+        let alone = g("alone");
+        checks.check(
+            &format!("in {what} alone with one tab and one pane, the menu bar greys the four moving items, each with its reason"),
+            MOVE_TITLES.iter().all(|t| {
+                alone
+                    .split('|')
+                    .any(|i| i.starts_with(&format!("{t}=false:")) && i.len() > t.len() + 8)
+            }),
+            &format!("{} {alone}", g("kind")),
+        );
+        let two = g("two");
+        checks.check(
+            &format!("with two {what}s, a window of one tab and one pane offers the moves to the other window only"),
+            two.contains("Move Pane to New Tab=false:")
+                && two.contains("Move Pane to Tab\u{2026}=false:")
+                && two.contains("Move Pane to Window\u{2026}=true:")
+                && two.contains("Move Tab to Window\u{2026}=true:"),
+            &format!("{} {two}", g("setup")),
+        );
+        let moved = g("moved");
+        checks.check(
+            &format!("Move Tab to Window moves a tab between two {what}s with its pane running"),
+            moved.starts_with("moved=true a_tabs=1 b_tabs=2 ")
+                && moved.contains(" same_pane=true alive=true prompt=true ")
+                && {
+                    // No pane ended and none was made.
+                    let p = moved
+                        .split_whitespace()
+                        .find_map(|w| w.strip_prefix("panes="))
+                        .unwrap_or("");
+                    p.split_once("->").is_some_and(|(a, b)| a == b && a != "0")
+                },
+            moved,
+        );
+        checks.check(
+            &format!("a {what}'s only tab moves as the whole window, and the empty window closes"),
+            g("whole") == "whole=true windows=1 b_tabs=3",
+            g("whole"),
+        );
+    }
+
+    /// The `drag` step judged.
+    fn drag_checks(checks: &mut Checks, l: &[(String, String)]) {
+        let g = |k: &str| get(l, k);
+        checks.check(
+            "pressing a tab and moving far below the strip begins a tab drag between windows",
+            g("drag_begun").starts_with("true "),
+            &format!("{} point={}", g("drag_begun"), g("drag_onto_point")),
+        );
+        checks.check(
+            "a tab drag of another process, or with a token that is not this drag's, is refused",
+            g("drag_refused") == "foreign=0 wrong=0 foreign_drop=false",
+            g("drag_refused"),
+        );
+        checks.check(
+            "a tab dropped on another window's panes moves there with its pane running",
+            g("drag_onto")
+                == "op=16 taken=true moved=true a_tabs=1 b_tabs=2 same_pane=true alive=true",
+            g("drag_onto"),
+        );
+        checks.check(
+            "a tab drag cancelled with Escape changes nothing",
+            g("drag_escape") == "begun=true b_tabs=2 windows=2",
+            &format!("{} point={}", g("drag_escape"), g("drag_escape_point")),
+        );
+        checks.check(
+            "a tab released outside every window becomes a window of its own",
+            g("drag_outside").starts_with("begun=true apart=true windows=3 b_tabs=1"),
+            &format!("{} point={}", g("drag_outside"), g("drag_outside_point")),
+        );
+    }
+
     fn parent() -> ExitCode {
         let bins = match bins() {
             Ok(b) => b,
@@ -1809,6 +2153,23 @@ mod mac {
         );
         if let Some(l) = out.first() {
             rows_checks(&mut checks, l);
+        }
+
+        // Moving tabs between windows: by the menu bar's action between two
+        // ordinary windows and between two session windows, and by a drag
+        // between two ordinary windows.
+        let ordinary = "[sessiond]\ndefault_persistent = false\nexit_when_idle = \"0s\"\n";
+        let out = scenario(&bins, &mut checks, "mvp", ordinary, &["moves_plain"]);
+        if let Some(l) = out.first() {
+            moves_checks(&mut checks, l, "mvp", "ordinary window");
+        }
+        let out = scenario(&bins, &mut checks, "mvs", "", &["moves_sessions"]);
+        if let Some(l) = out.first() {
+            moves_checks(&mut checks, l, "mvs", "session window");
+        }
+        let out = scenario(&bins, &mut checks, "drag", ordinary, &["drag"]);
+        if let Some(l) = out.first() {
+            drag_checks(&mut checks, l);
         }
 
         if checks.failed.is_empty() {

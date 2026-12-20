@@ -29,7 +29,7 @@ use objc2::{
 };
 use objc2_foundation::{NSArray, NSAttributedString, NSPoint, NSRange, NSRect, NSSize};
 
-use super::{app, sys, window};
+use super::{app, sys, tab_drag, window};
 use crate::keys::{self, RawKey};
 use crabitty_core::{ImeEvent, InputEvent};
 
@@ -61,6 +61,20 @@ extern_protocol!(
     // makes.
     #[allow(clippy::missing_safety_doc)]
     pub(crate) unsafe trait NSTextInputClient: NSObjectProtocol {}
+);
+
+extern_protocol!(
+    /// AppKit's `NSDraggingSource` protocol (NSDragging.h): the view is the
+    /// source of a tab's dragging session; its methods are defined by
+    /// [`TerminalView`].
+    ///
+    /// # Safety
+    ///
+    /// The name is AppKit's protocol, which inherits from `NSObject`.
+    #[name = "NSDraggingSource"]
+    // As for `NSTextInputClient`.
+    #[allow(clippy::missing_safety_doc)]
+    pub(crate) unsafe trait NSDraggingSource: NSObjectProtocol {}
 );
 
 /// A key being interpreted by the text system.
@@ -223,23 +237,28 @@ define_class!(
         }
 
         #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _sender: &AnyObject) -> usize {
-            // NSDragOperationCopy: the drop types a copy of what was
-            // dragged.
-            1
+        fn dragging_entered(&self, sender: &AnyObject) -> usize {
+            // Files and text: NSDragOperationCopy, the drop types a copy of
+            // what was dragged. A tab of this process: whether the window
+            // would take it here (`tab_drag`).
+            tab_drag::dragging_at(self.ivars().key, self, sender)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, sender: &AnyObject) -> usize {
+            tab_drag::dragging_at(self.ivars().key, self, sender)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, sender: Option<&AnyObject>) {
+            tab_drag::dragging_exited(self.ivars().key, sender);
         }
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag_operation(&self, sender: &AnyObject) -> bool {
-            let (paths, text) = sys::dragged(sender);
-            let typed = crate::drop::paths_text(&paths).or(text);
-            match typed {
-                Some(t) if !t.is_empty() => {
-                    window::drop_text(self.ivars().key, &t);
-                    true
-                }
-                _ => false,
-            }
+            // A tab of this process: whether its window took it.
+            tab_drag::perform(self.ivars().key, self, sender)
+                .unwrap_or_else(|| Self::drop_files_or_text(self.ivars().key, sender))
         }
 
         #[unsafe(method(updateTrackingAreas))]
@@ -254,6 +273,19 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for TerminalView {}
+
+    // The source of a tab's dragging session (`tab_drag::begin`).
+    unsafe impl NSDraggingSource for TerminalView {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn source_operation_mask(&self, _session: &AnyObject, context: isize) -> usize {
+            tab_drag::source_operations(context)
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn session_ended(&self, _session: &AnyObject, point: NSPoint, operation: usize) {
+            tab_drag::session_ended(point, operation);
+        }
+    }
 
     unsafe impl NSTextInputClient for TerminalView {
         #[unsafe(method(insertText:replacementRange:))]
@@ -425,6 +457,20 @@ impl TerminalView {
         view
     }
 
+    /// Files or text dropped on window `key`'s view: their text typed.
+    /// Whether anything was dropped.
+    fn drop_files_or_text(key: u64, sender: &AnyObject) -> bool {
+        let (paths, text) = sys::dragged(sender);
+        let typed = crate::drop::paths_text(&paths).or(text);
+        match typed {
+            Some(t) if !t.is_empty() => {
+                window::drop_text(key, &t);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a composition is going on.
     pub(crate) fn composing(&self) -> bool {
         !self.ivars().marked.borrow().is_empty()
@@ -584,8 +630,9 @@ impl WindowDelegate {
 
 define_class!(
     // SAFETY: NSObject may be subclassed; no `Drop`. The methods are those
-    // of NSApplicationDelegate (NSApplication.h) with its signatures, and
-    // the menu items' action (`-(void)action:(id)sender`).
+    // of NSApplicationDelegate (NSApplication.h) with its signatures, the
+    // menu items' action (`-(void)action:(id)sender`), and NSMenuItem.h's
+    // `-(BOOL)validateMenuItem:(NSMenuItem *)menuItem`.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     pub(crate) struct AppDelegate;
@@ -615,6 +662,14 @@ define_class!(
             // SAFETY: as above.
             let tag: isize = unsafe { msg_send![sender, tag] };
             window::context_item(tag);
+        }
+
+        /// A moving item of the menu bar is greyed, with its reason as its
+        /// tooltip, when the window with the keyboard cannot run it
+        /// (`menu::validate`); every other item stays as AppKit has it.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &AnyObject) -> bool {
+            super::menu::validate(item)
         }
 
         #[unsafe(method(showPlugins:))]
