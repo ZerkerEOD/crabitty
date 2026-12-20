@@ -493,6 +493,8 @@ crabitty detach-pane -t %12 -n logs    # pane 12 out into a session of its own, 
 | `join` | `crabitty join SRC [-t DST] [-H HOST] [-y] [--json]` |
 | `move-tab` | `crabitty move-tab -s SRC[:TAB] -t DST [-H HOST] [-y] [--json]` |
 | `move-pane` (`join-pane`) | `crabitty move-pane -s PANE -t DST[:PANE] [-h \| -v] [-H HOST] [-y] [--json]` |
+| `move-pane --new-tab` (`break-pane`) | `crabitty move-pane -s PANE --new-tab [-t SESSION] [-H HOST] [-y] [--json]` |
+| `swap-pane` | `crabitty swap-pane [-s PANE] --left\|--right\|--up\|--down [-H HOST] [--json]` |
 | `detach-pane` | `crabitty detach-pane [-t PANE] [-n NAME] [-H HOST] [--json]` |
 
 - **`join`** adds every tab of the session `SRC` after the tabs of `DST`, with the parked panes
@@ -504,6 +506,14 @@ crabitty detach-pane -t %12 -n logs    # pane 12 out into a session of its own, 
 - **`move-pane`** moves one pane, shown or parked, and splits it beside the focused pane of
   `DST`, or beside the pane `-t DST:PANE` names: `-h` puts it to the side, `-v` below, and with
   neither it goes along the longer side. `join-pane` is the same command under tmux's name.
+- **`move-pane` inside one session.** When `-t` names a pane or a tab of the pane's own session
+  (`-t %7`, `-t @3`), the pane moves into that tab, beside the pane named or the tab's focused
+  pane. `-t` with only the pane's own session is refused and says what to name.
+- **`move-pane --new-tab`** makes the pane a tab of its own, where new tabs open: in its own
+  session without `-t`, in another session with `-t SESSION`. `break-pane` is the same command
+  under tmux's name.
+- **`swap-pane`** changes the pane's place with its neighbour on the side you name; each takes
+  the other's size. Without `-s` it is the pane the command runs in.
 - **`detach-pane`** makes the pane a session of its own with one tab and prints the new
   session's name. `-n` names it; without `-n` the daemon chooses a name.
 

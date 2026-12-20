@@ -27,7 +27,7 @@ prints one line, answered from a table built into the command, without connectin
 | `v` | integer | always 1 |
 | `version` | string | the version of this command line |
 | `build` | string | the commit it was built from (with `-dirty` when the source had changes), what a distribution build set, or `unknown` |
-| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream`, `kill.all`, `join`, `move_tab`, `move_pane`, `detach_pane` |
+| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream`, `kill.all`, `join`, `move_tab`, `move_pane`, `detach_pane`, `move_pane.new_tab`, `move_pane.in_session`, `swap_pane` |
 
 `features` tells what the command line can do. Whether the daemon that runs now can do it is
 what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A daemon of an older
@@ -98,7 +98,9 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 | `kill-session` for every session | `crabitty kill --all -y --json` | one call; the daemon keeps running, while `kill-server` also stops it |
 | `join-pane -s %ID -t %DST` | `crabitty move-pane -s %ID -t =NAME:%DST -y --json` (or `join-pane`) | `-h` or `-v` as in tmux; the pane keeps its id |
 | `move-window -s SRC:N -t DST` | `crabitty move-tab -s SRC:N -t DST -y --json` | the tab keeps its id and goes after the last tab |
-| `break-pane -d -s %ID -n NAME` | `crabitty detach-pane -t %ID -n NAME --json` | the pane becomes a session of its own, not a window of the same session |
+| `break-pane -s %ID` | `crabitty move-pane -s %ID --new-tab --json` (or `break-pane`) | the pane becomes a tab of its own in its session; the pane keeps its id |
+| `break-pane -d -s %ID -n NAME` | `crabitty detach-pane -t %ID -n NAME --json` | the pane becomes a session of its own, without a window |
+| `swap-pane -s %ID -U` | `crabitty swap-pane -s %ID --up --json` | by direction (`--left`, `--right`, `--up`, `--down`), not by pane number; sizes stay |
 | `list-sessions` to see whether a server runs | `crabitty ls --json` | exit status 4 when the daemon is not running |
 | a capture every 250 ms | `crabitty stream --json -t %ID …` | one process for many panes; see "Following panes cheaply" |
 | `tmux new-session -s NAME -c DIR -- PROGRAM` in a terminal | `crabitty new -s NAME -c DIR -- PROGRAM` | attaches in that terminal (not covered by the test) |
@@ -346,6 +348,9 @@ closes and the exit status is 1. The answer:
 crabitty join old -t =agent-1 -y --json
 crabitty move-tab -s @7 -t =agent-1 -y --json
 crabitty move-pane -s %13 -t =agent-1:%12 -h -y --json
+crabitty move-pane -s %13 --new-tab --json
+crabitty move-pane -s %13 -t @7 --json
+crabitty swap-pane -s %13 --left --json
 crabitty detach-pane -t %13 -n logs --json
 ```
 
@@ -364,6 +369,22 @@ session used most recently. The answer of the three moves (`move-schema.json`):
 | `tabs` | array of integers | the tabs that moved, in their new order; for a pane, the tab it went into |
 | `panes` | array of integers | the panes that moved, shown ones first, then parked ones |
 | `source_ended` | boolean | the session they came from was left empty and went away (no program ended) |
+
+A pane also moves inside its own session, with the same answer:
+
+- `move-pane -s PANE --new-tab` (also spelled `break-pane`) makes the pane a tab of its own,
+  where new tabs open. With `-t SESSION` it arrives in that session as a tab of its own.
+- `move-pane -s PANE -t TARGET`, where the target is a pane (`%ID`) or a tab (`@ID`) of the
+  pane's own session, puts it into that tab, beside the pane named or the tab's focused pane;
+  `-h` or `-v` chooses the side. A target that names only the pane's own session is refused
+  with what to name.
+- `swap-pane [-s PANE] --left|--right|--up|--down` changes the pane's place with its neighbour
+  on that side; both keep the other's size. Without `-s` it is the pane the command runs in.
+  The answer (`swap-pane-schema.json`) names the session, the tab and the pane.
+
+These three need a session daemon that knows them (`move_pane.new_tab`, `move_pane.in_session`
+and `swap_pane` in `crabitty features`); an older one answers that it is older and names
+`crabitty sessiond --upgrade`. A tmux session refuses them: use tmux's own commands there.
 
 `detach-pane` answers `session` (`id`, `name`), `tab` and `pane` (`detach-pane-schema.json`).
 A session that went away raises `session.exited` with `data.reason` `merged`.
