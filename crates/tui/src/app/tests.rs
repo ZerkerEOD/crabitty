@@ -95,7 +95,24 @@ impl H {
 
     /// [`H::session`] in an outer terminal of these capabilities.
     fn session_in(caps: OuterCaps) -> Self {
-        let mut h = Self::with(AppConfig::default(), caps, 80, 24);
+        Self::session_with(AppConfig::default(), caps)
+    }
+
+    /// [`H::session`] with focus following the pointer
+    /// (`client.focus_follows_mouse`).
+    fn session_following() -> Self {
+        Self::session_with(
+            AppConfig {
+                focus_follows_mouse: true,
+                ..AppConfig::default()
+            },
+            caps(),
+        )
+    }
+
+    /// [`H::session`] with these settings and capabilities.
+    fn session_with(cfg: AppConfig, caps: OuterCaps) -> Self {
+        let mut h = Self::with(cfg, caps, 80, 24);
         h.push(Update::Size { cols: 80, rows: 23 });
         let t1 = fake::split_tab(1, 1, 2, 80, 23);
         let l = t1.tree.layout([0, 0, 80, 23], &CELL_PARAMS);
@@ -886,14 +903,55 @@ fn sgr(b: u8, col: u16, row: u16, press: bool) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The two panes of tab 1 in [`H::session`]: pane 1 left, pane 2 right,
+/// as `[x, y, cols, rows]`.
+fn split_rects() -> ([u32; 4], [u32; 4]) {
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
+    let r1 = l.panes.iter().find(|(p, _)| *p == PaneId(1)).unwrap().1;
+    let r2 = l.panes.iter().find(|(p, _)| *p == PaneId(2)).unwrap().1;
+    (r1, r2)
+}
+
+/// The daemon's document after the focus moved to `pane` in tab 1.
+fn focus_on(h: &mut H, pane: u64) {
+    let mut t1 = fake::split_tab(1, 1, 2, 80, 23);
+    t1.tree.focus(PaneId(pane)).expect("a pane of tab 1");
+    h.push(fake::layout("work", vec![t1, fake::tab(2, 3)], 0));
+    h.poll();
+    h.frame();
+}
+
+/// How many focus changes were sent for `pane`.
+fn focus_sent(h: &H, pane: u64) -> usize {
+    h.sent()
+        .iter()
+        .filter(|c| **c == Cmd::FocusPane { pane: PaneId(pane) })
+        .count()
+}
+
+/// A move of the pointer with no button held (SGR, any-event tracking).
+fn motion(col: u16, row: u16) -> Vec<u8> {
+    sgr(35, col, row, true)
+}
+
 #[test]
 fn mouse_focuses_forwards_switches_tabs_and_drags_dividers() {
+    // Broken, this shows the press that focuses a pane swallowed (the
+    // program never sees it or its release), more than one focus change
+    // for one press, or the status line and dividers no longer reached.
     let mut h = H::session();
-    // A press in pane 1 (not focused) focuses it and is not forwarded.
+    // A press in pane 1 (not focused) focuses it and reaches its program,
+    // and so does its release.
     h.panes[&1].feed(b"\x1b[?1000h\x1b[?1006h");
     h.type_bytes(&sgr(0, 2, 2, true));
     assert_eq!(h.last_sent(), Some(Cmd::FocusPane { pane: PaneId(1) }));
-    assert!(h.panes[&1].take_written().is_empty());
+    assert_eq!(h.panes[&1].take_written(), b"\x1b[<0;3;3M");
+    h.type_bytes(&sgr(0, 2, 2, false));
+    assert_eq!(h.panes[&1].take_written(), b"\x1b[<0;3;3m");
+    assert_eq!(focus_sent(&h, 1), 1);
+    assert!(h.panes[&2].take_written().is_empty());
     // A press in the focused pane that asked for mouse reports is
     // forwarded with pane-relative coordinates.
     h.panes[&2].feed(b"\x1b[?1000h\x1b[?1006h");
@@ -903,12 +961,15 @@ fn mouse_focuses_forwards_switches_tabs_and_drags_dividers() {
     let r2 = l.panes[1].1;
     h.type_bytes(&sgr(0, r2[0] as u16 + 3, 4, true));
     assert_eq!(h.panes[&2].take_written(), b"\x1b[<0;4;5M");
+    h.type_bytes(&sgr(0, r2[0] as u16 + 3, 4, false));
+    assert_eq!(h.panes[&2].take_written(), b"\x1b[<0;4;5m");
     // A click on the second tab in the status line.
     h.frame();
     let status = h.row(23);
     let col = status.find("2:").unwrap() as u16;
     h.type_bytes(&sgr(0, col, 23, true));
     assert_eq!(h.last_sent(), Some(Cmd::GotoTab { tab: TabId(2) }));
+    h.type_bytes(&sgr(0, col, 23, false));
     // Dragging the divider.
     let div = l.dividers[0].1;
     h.type_bytes(&sgr(0, div[0] as u16, 5, true));
@@ -965,6 +1026,357 @@ fn mouse_drag_selects_and_copies_on_release() {
         .drain_events()
         .any(|e| matches!(e, Event::ClipboardWrite { .. }));
     assert!(copied);
+}
+
+/// What the client wrote to the outer terminal in `out`, as text.
+fn text(out: &[u8]) -> String {
+    String::from_utf8_lossy(out).into_owned()
+}
+
+#[test]
+fn a_drag_in_another_pane_selects_there_at_once() {
+    // Broken, this shows the first press in a pane without the focus only
+    // focusing it (a second drag needed to select), the selection made in
+    // the focused pane instead, more than one focus change for the drag,
+    // or the release copying nothing because the document with the new
+    // focus arrived in between.
+    for document_first in [false, true] {
+        let mut h = H::session();
+        h.panes[&1].feed(b"hello world");
+        h.panes[&2].feed(b"other side");
+        h.type_bytes(&sgr(0, 0, 0, true));
+        assert_eq!(focus_sent(&h, 1), 1);
+        assert!(h.app.in_copy_mode(), "the press selects at once");
+        h.type_bytes(&sgr(32, 4, 0, true));
+        if document_first {
+            focus_on(&mut h, 1);
+            assert!(h.app.in_copy_mode(), "copy mode survives the focus");
+        }
+        h.type_bytes(&sgr(0, 4, 0, false));
+        assert!(!h.app.in_copy_mode());
+        let out = text(&h.frame());
+        assert!(out.contains("\x1b]52;c;aGVsbG8=\x1b\\"), "{out:?}");
+        assert_eq!(focus_sent(&h, 1), 1, "one focus change for the drag");
+        assert!(h.panes[&1].take_written().is_empty());
+        assert!(h.panes[&2].take_written().is_empty());
+    }
+}
+
+#[test]
+fn a_press_in_another_pane_replaces_copy_mode_of_the_focused_pane() {
+    // Broken, this shows copy mode of the focused pane kept while the
+    // press in another pane writes that pane's coordinates into it: the
+    // selection and the copy come from the wrong pane, or nothing is
+    // selected at all.
+    let mut h = H::session();
+    h.panes[&1].feed(b"left text");
+    for i in 0..40 {
+        h.panes[&2].feed(format!("row {i}\r\n").as_bytes());
+    }
+    h.type_bytes(b"\x02[");
+    assert!(h.app.in_copy_mode());
+    h.type_bytes(&sgr(0, 0, 0, true));
+    h.type_bytes(&sgr(32, 3, 0, true));
+    h.type_bytes(&sgr(0, 3, 0, false));
+    let out = text(&h.frame());
+    // "left" in base64.
+    assert!(out.contains("\x1b]52;c;bGVmdA==\x1b\\"), "{out:?}");
+    assert_eq!(focus_sent(&h, 1), 1);
+    assert!(h.panes[&1].take_written().is_empty());
+    assert!(h.panes[&2].take_written().is_empty());
+}
+
+#[test]
+fn the_release_copies_from_the_pane_the_drag_began_in() {
+    // Broken, this shows the release over another pane (or over the
+    // status line) reading that pane's text with the first pane's
+    // selection, or a selection that never ends because its release was
+    // not in a pane.
+    let (_, r2) = split_rects();
+    let x = r2[0] as u16;
+    for (col, row) in [(2, 0), (x + 4, 23)] {
+        let mut h = H::session();
+        h.panes[&2].feed(b"hello world");
+        h.panes[&1].feed(b"other text");
+        h.type_bytes(&sgr(0, x, 0, true));
+        h.type_bytes(&sgr(32, x + 4, 0, true));
+        h.type_bytes(&sgr(0, col, row, false));
+        assert!(!h.app.in_copy_mode(), "released at {col},{row}");
+        let out = text(&h.frame());
+        assert!(out.contains("\x1b]52;c;aGVsbG8=\x1b\\"), "{out:?}");
+        // "other" in base64.
+        assert!(!out.contains("b3RoZXI"), "{out:?}");
+        assert_eq!(focus_sent(&h, 1), 0);
+    }
+}
+
+#[test]
+fn a_press_for_a_program_in_another_pane_reaches_it_with_its_drag_and_release() {
+    // Broken, this shows the program's press swallowed by the focus
+    // change, its drag or release sent to the pane under the pointer (a
+    // program there sees a release it never had a press for), or the
+    // first program never told that its button went up.
+    let (r1, r2) = split_rects();
+    let mut h = H::session();
+    h.panes[&1].feed(b"\x1b[?1002h\x1b[?1006h");
+    h.panes[&2].feed(b"\x1b[?1002h\x1b[?1006h");
+    h.type_bytes(&sgr(0, 3, 3, true));
+    assert_eq!(h.panes[&1].take_written(), b"\x1b[<0;4;4M");
+    assert_eq!(focus_sent(&h, 1), 1);
+    // The drag goes on over pane 2: pane 1 gets it at its edge.
+    let over = r2[0] as u16 + 5;
+    let edge = r1[2];
+    h.type_bytes(&sgr(32, over, 3, true));
+    assert_eq!(
+        text(&h.panes[&1].take_written()),
+        format!("\x1b[<32;{edge};4M")
+    );
+    h.type_bytes(&sgr(0, over, 3, false));
+    assert_eq!(
+        text(&h.panes[&1].take_written()),
+        format!("\x1b[<0;{edge};4m")
+    );
+    assert!(h.panes[&2].take_written().is_empty());
+    // The document with the new focus changes nothing of it.
+    focus_on(&mut h, 1);
+    assert_eq!(focus_sent(&h, 1), 1);
+}
+
+#[test]
+fn motion_is_not_reported_to_a_pane_without_the_focus() {
+    // Broken, this shows a program in a pane without the focus told of
+    // every pointer move over it (or of a release whose press was
+    // elsewhere), as if it had the focus.
+    let (_, r2) = split_rects();
+    let mut h = H::session();
+    h.panes[&1].feed(b"\x1b[?1003h\x1b[?1006h");
+    h.panes[&2].feed(b"\x1b[?1003h\x1b[?1006h");
+    h.frame();
+    h.type_bytes(&motion(2, 2));
+    h.type_bytes(&motion(3, 2));
+    h.type_bytes(&sgr(0, 3, 2, false));
+    assert!(h.panes[&1].take_written().is_empty());
+    assert!(
+        h.sent().is_empty(),
+        "focus does not follow the pointer here"
+    );
+    // The focused pane that asked for every move gets them.
+    let x = r2[0] as u16 + 2;
+    h.type_bytes(&motion(x, 2));
+    assert_eq!(h.panes[&2].take_written(), b"\x1b[<35;3;3M");
+}
+
+#[test]
+fn the_wheel_over_another_pane_on_the_alternate_screen_scrolls_that_pane() {
+    // Broken, this shows the arrows of the wheel over a pane without the
+    // focus sent to the focused pane, whose program then moves instead.
+    let mut h = H::session();
+    h.panes[&1].feed(b"\x1b[?1049h\x1b[?1007h");
+    h.type_bytes(&sgr(64, 3, 3, true));
+    assert_eq!(h.panes[&1].take_written(), b"\x1b[A\x1b[A\x1b[A");
+    assert!(h.panes[&2].take_written().is_empty());
+    assert_eq!(focus_sent(&h, 1), 0, "the wheel does not focus");
+}
+
+#[test]
+fn every_pointer_move_is_asked_for_only_while_focus_follows_it() {
+    // Broken, this shows the outer terminal left reporting every pointer
+    // move when nothing needs it (the setting off, one pane, the outer
+    // terminal without the focus), never asked for it, or not given it
+    // back on leaving.
+    let mut h = H::session_following();
+    assert!(text(&h.out).contains("\x1b[?1003h"), "two panes: asked for");
+    // The second tab has one pane.
+    h.push(fake::layout(
+        "work",
+        vec![fake::split_tab(1, 1, 2, 80, 23), fake::tab(2, 3)],
+        1,
+    ));
+    h.poll();
+    assert!(text(&h.frame()).contains("\x1b[?1003l\x1b[?1002h"));
+    h.push(fake::layout(
+        "work",
+        vec![fake::split_tab(1, 1, 2, 80, 23), fake::tab(2, 3)],
+        0,
+    ));
+    h.poll();
+    assert!(text(&h.frame()).contains("\x1b[?1003h"));
+    // The outer terminal loses the focus, then has it again.
+    h.type_bytes(b"\x1b[O");
+    assert!(text(&h.frame()).contains("\x1b[?1003l\x1b[?1002h"));
+    h.type_bytes(b"\x1b[I");
+    assert!(text(&h.frame()).contains("\x1b[?1003h"));
+    // The History screen covers the panes.
+    h.type_bytes(b"\x02h");
+    assert!(h.app.history_open());
+    assert!(text(&h.frame()).contains("\x1b[?1003l\x1b[?1002h"));
+    h.type_bytes(b"\x02h");
+    assert!(!h.app.history_open());
+    assert!(text(&h.frame()).contains("\x1b[?1003h"));
+    // Turned off in the file: given back at the next frame.
+    h.reload("[client]\nfocus_follows_mouse = false\n");
+    assert!(text(&h.frame()).contains("\x1b[?1003l\x1b[?1002h"));
+    // Turned on again.
+    h.reload("[client]\nfocus_follows_mouse = true\n");
+    assert!(text(&h.frame()).contains("\x1b[?1003h"));
+    // Leaving (detach, exit, a panic) gives every mouse mode back.
+    let leave = text(&super::term::leave_bytes(&caps()));
+    assert!(leave.contains("\x1b[?1003l"), "{leave:?}");
+    // Off, the client never asks for it while no pane does.
+    let mut h = H::session();
+    assert!(!text(&h.out).contains("\x1b[?1003h"));
+    h.frame();
+    assert!(!text(&h.out).contains("\x1b[?1003h"));
+}
+
+#[test]
+fn pointer_focus_needs_a_new_cell_and_no_button() {
+    // Broken, this shows the focus taken by the first report (which only
+    // places the pointer), by a report in the same cell, or during a drag
+    // with a button held, or not taken by a real move.
+    let mut h = H::session_following();
+    h.type_bytes(&motion(2, 2));
+    h.type_bytes(&motion(2, 2));
+    assert_eq!(focus_sent(&h, 1), 0, "the first report only places it");
+    h.type_bytes(&sgr(32, 3, 2, true));
+    assert_eq!(focus_sent(&h, 1), 0, "a button is held");
+    h.type_bytes(&motion(4, 2));
+    assert_eq!(h.last_sent(), Some(Cmd::FocusPane { pane: PaneId(1) }));
+    assert_eq!(focus_sent(&h, 1), 1);
+    assert!(h.panes[&1].take_written().is_empty());
+}
+
+#[test]
+fn a_still_pointer_does_not_undo_a_focus_change_by_key() {
+    // Broken, this shows the pane under a pointer that did not move (or
+    // moved one cell) taking the focus back right after a key moved it,
+    // or a pointer that travelled two cells kept from taking it.
+    let (_, r2) = split_rects();
+    let x = r2[0] as u16 + 5;
+    let mut h = H::session_following();
+    h.type_bytes(&motion(x, 3));
+    h.type_bytes(&motion(x + 1, 3));
+    // A key moves the focus to pane 1 (the daemon's document).
+    h.type_bytes(b"\x02\x1b[D");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::FocusDirection {
+            dir: Direction::Left
+        })
+    );
+    focus_on(&mut h, 1);
+    // The same cell: no.
+    h.type_bytes(&motion(x + 1, 3));
+    // One cell: no.
+    h.type_bytes(&motion(x + 2, 4));
+    h.type_bytes(&motion(x + 1, 4));
+    assert_eq!(focus_sent(&h, 2), 0);
+    // Two cells from where it rested: yes.
+    h.type_bytes(&motion(x + 1, 5));
+    assert_eq!(h.last_sent(), Some(Cmd::FocusPane { pane: PaneId(2) }));
+    assert_eq!(focus_sent(&h, 2), 1);
+}
+
+#[test]
+fn the_pointer_sends_one_focus_change_per_pane() {
+    // Broken, this shows a focus change sent for every pointer report
+    // until the daemon's document arrives, one never sent again after it
+    // was lost, or a refused one that says something.
+    let (_, r2) = split_rects();
+    let mut h = H::session_following();
+    h.type_bytes(&motion(2, 2));
+    h.type_bytes(&motion(3, 2));
+    h.type_bytes(&motion(4, 2));
+    h.type_bytes(&motion(5, 3));
+    assert_eq!(focus_sent(&h, 1), 1);
+    // Over the focused pane and back: still the one.
+    h.type_bytes(&motion(r2[0] as u16 + 2, 3));
+    h.type_bytes(&motion(6, 3));
+    assert_eq!(focus_sent(&h, 1), 1);
+    assert_eq!(focus_sent(&h, 2), 0);
+    // Refused: nothing is said.
+    h.s().reply_last(Outcome::Forbidden);
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("not allowed"), "{:?}", h.row(23));
+    // Not given within a second: asked again at the next move.
+    h.type_bytes(&motion(7, 3));
+    assert_eq!(focus_sent(&h, 1), 2, "the refusal ends the wait");
+    h.now += Duration::from_millis(1100);
+    h.type_bytes(&motion(8, 3));
+    assert_eq!(focus_sent(&h, 1), 3, "a lost change is asked again");
+    // Given: nothing more.
+    focus_on(&mut h, 1);
+    h.type_bytes(&motion(9, 3));
+    h.type_bytes(&motion(10, 4));
+    assert_eq!(focus_sent(&h, 1), 3);
+}
+
+#[test]
+fn pointer_focus_waits_while_something_else_takes_the_pointer_or_the_keys() {
+    // Broken, this shows the focus moved under copy mode, a prompt or the
+    // key help, the History screen, a pending prefix, or while the outer
+    // terminal has no focus, where the person is busy with something
+    // else.
+    let blocked: [(&str, &[u8], &[u8]); 5] = [
+        ("copy mode", b"\x02[", b"q"),
+        ("the key help", b"\x02?", b"\x1b"),
+        ("the History screen", b"\x02h", b"\x02h"),
+        ("a pending prefix", b"\x02", b"\x1b"),
+        ("no outer focus", b"\x1b[O", b"\x1b[I"),
+    ];
+    for (what, open, close) in blocked {
+        let mut h = H::session_following();
+        h.type_bytes(&motion(2, 2));
+        h.type_bytes(open);
+        h.type_bytes(&motion(3, 2));
+        h.type_bytes(&motion(4, 2));
+        assert_eq!(focus_sent(&h, 1), 0, "{what}");
+        h.type_bytes(close);
+        h.type_bytes(&motion(5, 2));
+        h.type_bytes(&motion(6, 2));
+        assert_eq!(focus_sent(&h, 1), 1, "after {what}");
+    }
+    // One pane in the tab: nothing to move to.
+    let mut h = H::session_following();
+    h.push(fake::layout(
+        "work",
+        vec![fake::split_tab(1, 1, 2, 80, 23), fake::tab(2, 3)],
+        1,
+    ));
+    h.poll();
+    h.frame();
+    h.type_bytes(&motion(2, 2));
+    h.type_bytes(&motion(3, 2));
+    assert!(h.sent().is_empty());
+}
+
+#[test]
+fn a_program_on_button_event_mode_sees_no_motion_without_a_button() {
+    // Broken, this shows a program that asked only for presses and drags
+    // told of every pointer move because focus following the pointer
+    // asked the outer terminal for all of them.
+    let (_, r2) = split_rects();
+    let x = r2[0] as u16 + 2;
+    let mut h = H::session_following();
+    h.panes[&2].feed(b"\x1b[?1002h\x1b[?1006h");
+    h.frame();
+    assert!(text(&h.out).contains("\x1b[?1003h"));
+    h.type_bytes(&motion(x, 2));
+    h.type_bytes(&motion(x + 1, 2));
+    assert!(h.panes[&2].take_written().is_empty());
+    // Its drags still reach it.
+    h.type_bytes(&sgr(0, x + 1, 2, true));
+    h.type_bytes(&sgr(32, x + 2, 2, true));
+    h.type_bytes(&sgr(0, x + 2, 2, false));
+    assert_eq!(
+        h.panes[&2].take_written(),
+        b"\x1b[<0;4;3M\x1b[<32;5;3M\x1b[<0;5;3m"
+    );
+    // A program on normal tracking likewise.
+    h.panes[&2].feed(b"\x1b[?1000h");
+    h.type_bytes(&motion(x + 3, 2));
+    assert!(h.panes[&2].take_written().is_empty());
 }
 
 // ---------------------------------------------------------------- copy mode
