@@ -139,6 +139,10 @@ pub struct AppConfig {
     pub bar: BarSpec,
     /// Copy when a mouse selection ends.
     pub copy_on_select: bool,
+    /// The pane under the pointer takes the focus when the pointer moves
+    /// (`client.focus_follows_mouse`); the outer terminal is then asked for
+    /// every pointer move while it matters.
+    pub focus_follows_mouse: bool,
     /// Ring the outer terminal's bell for a pane's bell.
     pub bell_forward: bool,
     /// Show deliveries as outer-terminal notifications.
@@ -164,6 +168,7 @@ impl Default for AppConfig {
             status: StatusPosition::Bottom,
             bar: BarSpec::for_terminal_client(&crabitty_config::status_bar::StatusBar::default()),
             copy_on_select: true,
+            focus_follows_mouse: false,
             bell_forward: true,
             desktop_notifications: false,
             osc52_write: true,
@@ -233,6 +238,7 @@ impl AppConfig {
             status: client.status,
             bar: BarSpec::for_terminal_client(&c.status_bar),
             copy_on_select: client.copy_on_select,
+            focus_follows_mouse: client.focus_follows_mouse,
             bell_forward: client.bell == crabitty_config::remote::Bell::Forward,
             desktop_notifications: client.desktop_notifications,
             osc52_write: c.clipboard.osc52_write == crabitty_config::model::Osc52Write::Allow,
@@ -399,6 +405,121 @@ struct MouseSelect {
     moved: bool,
 }
 
+/// How long a focus change the pointer asked for is waited for before the
+/// pointer may ask for the same pane again.
+pub const POINTER_FOCUS_WAIT: Duration = Duration::from_secs(1);
+
+/// How far (in cells, the larger of the column and row distance) the
+/// pointer travels from where it rested before it takes the focus again
+/// after a focus change that did not come from it.
+pub const POINTER_REST_CELLS: u16 = 2;
+
+/// Focus that follows the pointer (`client.focus_follows_mouse`), and the
+/// guard that keeps a pointer that did not move from undoing a focus
+/// change made by a key or a command.
+#[derive(Clone, Debug, Default)]
+struct PointerFocus {
+    /// The outer cell of the last pointer event; none before the first
+    /// one and after the outer terminal lost the focus (the next event
+    /// only places the pointer).
+    last: Option<(u16, u16)>,
+    /// This event is in another cell than the last one.
+    moved: bool,
+    /// The focus as the pointer last saw it.
+    seen: Option<PaneId>,
+    /// The pane the pointer gave the focus to, until the focus is seen
+    /// there: that change is the pointer's own.
+    made: Option<PaneId>,
+    /// Where the pointer rested when the focus changed without it; while
+    /// set, the pointer takes the focus only after it travelled
+    /// [`POINTER_REST_CELLS`] from there.
+    rest: Option<(u16, u16)>,
+    /// The focus change the pointer asked for and waits for: the pane, its
+    /// intent and when it was sent.
+    asked: Option<(PaneId, IntentId, Instant)>,
+    /// The pointer's intents whose answer is still to come, with their
+    /// panes: a refusal of one says nothing.
+    quiet: VecDeque<(IntentId, PaneId)>,
+}
+
+/// At most this many of the pointer's intents are remembered as quiet.
+const QUIET_INTENTS: usize = 16;
+
+impl PointerFocus {
+    /// Notes a pointer event at `cell` while the focus is `focus`: the
+    /// lazy check that a focus change without the pointer leaves it at
+    /// rest, and how far it moved.
+    fn note(&mut self, cell: (u16, u16), focus: Option<PaneId>, now: Instant) {
+        if self
+            .asked
+            .is_some_and(|(_, _, at)| now.saturating_duration_since(at) >= POINTER_FOCUS_WAIT)
+        {
+            // Not given in time: the pointer may ask again.
+            self.asked = None;
+            self.made = None;
+        }
+        if focus != self.seen {
+            if focus.is_some() && focus == self.made {
+                // The pointer's own change arrived.
+                self.made = None;
+                self.seen = focus;
+            } else if self.asked.is_none() {
+                // A key, a command or another client moved the focus: the
+                // pointer rests where it was until it really travels.
+                if self.seen.is_some() {
+                    self.rest = self.last;
+                }
+                self.seen = focus;
+            }
+        }
+        if self
+            .rest
+            .is_some_and(|r| cells_apart(r, cell) >= POINTER_REST_CELLS)
+        {
+            self.rest = None;
+        }
+        self.moved = self.last.is_some_and(|l| l != cell);
+        self.last = Some(cell);
+    }
+
+    /// The answer to intent `id` came (`refused`: it was not applied):
+    /// whether it was the pointer's, whose refusal says nothing.
+    fn answered(&mut self, id: IntentId, refused: bool) -> bool {
+        if self.asked.is_some_and(|(_, asked, _)| asked == id) {
+            self.asked = None;
+        }
+        let Some(i) = self.quiet.iter().position(|(q, _)| *q == id) else {
+            return false;
+        };
+        if let Some((_, pane)) = self.quiet.remove(i)
+            && refused
+            && self.made == Some(pane)
+        {
+            // The focus stays where it is: a later change to that pane
+            // is not the pointer's.
+            self.made = None;
+        }
+        true
+    }
+}
+
+/// The larger of the column and row distance between two cells.
+fn cells_apart(a: (u16, u16), b: (u16, u16)) -> u16 {
+    a.0.abs_diff(b.0).max(a.1.abs_diff(b.1))
+}
+
+fn is_wheel(button: Option<MouseButton>) -> bool {
+    matches!(
+        button,
+        Some(
+            MouseButton::WheelUp
+                | MouseButton::WheelDown
+                | MouseButton::WheelLeft
+                | MouseButton::WheelRight
+        )
+    )
+}
+
 /// The in-terminal client.
 pub struct App {
     cfg: AppConfig,
@@ -438,6 +559,11 @@ pub struct App {
     geo: Geometry,
     drag: Option<Drag>,
     mouse_select: Option<MouseSelect>,
+    /// A press forwarded to a program: its motion and release go to this
+    /// pane wherever the pointer is.
+    program_press: Option<PaneId>,
+    /// Focus that follows the pointer.
+    pointer: PointerFocus,
     extra: Vec<u8>,
     detached: bool,
     /// Who is attached to the session, as the daemon last said.
@@ -551,6 +677,8 @@ impl App {
             geo: Geometry::default(),
             drag: None,
             mouse_select: None,
+            program_press: None,
+            pointer: PointerFocus::default(),
             extra: Vec::new(),
             detached: false,
             roster: Vec::new(),
@@ -633,6 +761,7 @@ impl App {
                 self.copy = None;
                 self.mouse_select = None;
                 self.drag = None;
+                self.program_press = None;
                 self.history = Some(HistoryScreen::open(
                     reader,
                     ShownZone::machine(),
@@ -999,6 +1128,9 @@ impl App {
                 }
                 self.layout = Some(layout);
                 self.keep_independent_focus();
+                // The focus the pointer asked for is in this document, or
+                // was not given.
+                self.pointer.asked = None;
             }
             Update::PaneAdded { pane, handle } => {
                 self.panes.insert(pane, handle);
@@ -1007,6 +1139,12 @@ impl App {
                 self.panes.remove(&pane);
                 if self.copy.as_ref().is_some_and(|c| c.pane == pane) {
                     self.copy = None;
+                }
+                if self.mouse_select.is_some_and(|ms| ms.pane == pane) {
+                    self.mouse_select = None;
+                }
+                if self.program_press == Some(pane) {
+                    self.program_press = None;
                 }
             }
             Update::Size { cols, rows } => self.session_size = Some((cols, rows)),
@@ -1018,6 +1156,15 @@ impl App {
             }
             Update::IntentResult { id, outcome } => {
                 let cmd = self.pending.remove(&id);
+                // A focus change the pointer asked for that is refused says
+                // nothing: the pointer only passed by.
+                let refused = matches!(
+                    outcome,
+                    Outcome::Forbidden | Outcome::Limited | Outcome::Failed(_)
+                );
+                if self.pointer.answered(id, refused) && refused {
+                    return;
+                }
                 match outcome {
                     Outcome::Applied | Outcome::Stale => {}
                     Outcome::NeedsConfirm(text) => {
@@ -1377,6 +1524,9 @@ impl App {
                 self.focused = f;
                 if !f {
                     self.prefix.reset();
+                    // The pointer is elsewhere meanwhile: its next event
+                    // only places it.
+                    self.pointer.last = None;
                 }
             }
             OuterInput::Unknown => {}
@@ -2168,15 +2318,23 @@ impl App {
                     }
                 }
             }
-            Action::CopyMode => self.enter_copy(),
+            Action::CopyMode => {
+                if let Some(pane) = focused {
+                    self.enter_copy(pane);
+                }
+            }
             Action::Search => {
-                self.enter_copy();
+                if let Some(pane) = focused {
+                    self.enter_copy(pane);
+                }
                 if let Some(c) = &mut self.copy {
                     c.open_search(false);
                 }
             }
             Action::Scroll(to) => {
-                self.enter_copy();
+                if let Some(pane) = focused {
+                    self.enter_copy(pane);
+                }
                 self.scroll_copy(to);
             }
             Action::SessionPicker => {
@@ -2270,13 +2428,17 @@ impl App {
         }
     }
 
-    fn enter_copy(&mut self) {
-        if self.copy.is_some() {
-            return;
+    /// Opens copy mode in `pane` (keys open it in the focused pane, a
+    /// press with the mouse in the pane pressed). Copy mode open in
+    /// another pane closes first; open in this one, it stays as it is.
+    fn enter_copy(&mut self, pane: PaneId) {
+        if let Some(c) = &self.copy {
+            if c.pane == pane {
+                return;
+            }
+            self.copy = None;
+            self.mouse_select = None;
         }
-        let Some(pane) = self.focused_pane() else {
-            return;
-        };
         let Some(p) = self.panes.get(&pane) else {
             return;
         };
@@ -2305,6 +2467,17 @@ impl App {
     // ------------------------------------------------------------ mouse
 
     fn mouse(&mut self, m: MouseEvent, now: Instant) {
+        let focus = self.focused_pane();
+        self.pointer.note((m.col, m.row), focus, now);
+        if self.captured(m, now) {
+            return;
+        }
+        if m.kind == MouseEventKind::Press && !is_wheel(m.button) {
+            // A new press: what an earlier one began and whose release was
+            // never seen ends here.
+            self.program_press = None;
+            self.mouse_select = None;
+        }
         if self.overlay.is_some() && !matches!(self.overlay, Some(Overlay::TrayPick { .. })) {
             return;
         }
@@ -2419,22 +2592,179 @@ impl App {
         self.history_outcome(o, now);
     }
 
+    /// The motion and release of a press that a pane took: a press
+    /// forwarded to a program goes on to that program, and a selection
+    /// with the mouse goes on in the pane it began in, wherever the pointer
+    /// is (beyond the pane's edge it counts as at the edge). `true` when
+    /// the event was taken so.
+    fn captured(&mut self, m: MouseEvent, now: Instant) -> bool {
+        let drag = m.kind == MouseEventKind::Motion && m.button.is_some() && !is_wheel(m.button);
+        let release = m.kind == MouseEventKind::Release;
+        if m.kind == MouseEventKind::Motion && m.button.is_none() {
+            // No button is held: the release of a forwarded press was not
+            // seen, and the program gets nothing more of it.
+            self.program_press = None;
+        }
+        if !(drag || release) {
+            return false;
+        }
+        if let Some(pane) = self.program_press {
+            if release {
+                self.program_press = None;
+            }
+            if let (Some(local), Some(p)) = (self.local_in(pane, &m), self.panes.get(&pane)) {
+                let mut b = Vec::new();
+                if lock(p.terminal()).encode_mouse(&local, &mut b) && !b.is_empty() {
+                    p.write(b);
+                }
+            }
+            return true;
+        }
+        let Some(ms) = self.mouse_select else {
+            return false;
+        };
+        let local = self.local_in(ms.pane, &m);
+        let term = self.panes.get(&ms.pane).map(|p| p.terminal().clone());
+        let (Some(local), Some(term)) = (local, term) else {
+            // The pane is no longer shown: the selection ends.
+            self.mouse_select = None;
+            return true;
+        };
+        if release {
+            self.mouse_select = None;
+            self.finish_select(ms, &term, now);
+        } else if m.button == Some(MouseButton::Left)
+            && let Some(c) = self.copy.as_mut().filter(|c| c.pane == ms.pane)
+        {
+            c.point(&lock(&term), local.row, local.col, false);
+            if let Some(ms) = &mut self.mouse_select {
+                ms.moved = true;
+            }
+        }
+        true
+    }
+
+    /// `m` in the cells of `pane` (shown in the active tab), the pointer
+    /// held to the pane's edges; `None` when the pane is not shown.
+    fn local_in(&self, pane: PaneId, m: &MouseEvent) -> Option<MouseEvent> {
+        let g = &self.geo;
+        let (_, rect) = g.panes.iter().find(|(p, _)| *p == pane)?;
+        let shown = g.view.shown;
+        if rect.cols == 0 || rect.rows == 0 || shown.cols == 0 || shown.rows == 0 {
+            return None;
+        }
+        let col = m
+            .col
+            .clamp(g.area.x, g.area.x.saturating_add(shown.cols - 1));
+        let row = m
+            .row
+            .clamp(g.area.y, g.area.y.saturating_add(shown.rows - 1));
+        let x = (col - g.area.x).saturating_add(g.view.origin.0);
+        let y = (row - g.area.y).saturating_add(g.view.origin.1);
+        Some(MouseEvent {
+            col: x.saturating_sub(rect.x).min(rect.cols - 1),
+            row: y.saturating_sub(rect.y).min(rect.rows - 1),
+            ..*m
+        })
+    }
+
+    /// The release of a selection with the mouse: the text selected in
+    /// the pane it began in is copied (`client.copy_on_select`), and a
+    /// click without a drag goes back to the live view.
+    fn finish_select(
+        &mut self,
+        ms: MouseSelect,
+        term: &std::sync::Arc<std::sync::Mutex<Terminal>>,
+        now: Instant,
+    ) {
+        let Some(c) = self.copy.as_ref().filter(|c| c.pane == ms.pane) else {
+            return;
+        };
+        let text = if ms.moved {
+            c.selected_text(&lock(term))
+        } else {
+            None
+        };
+        if let Some(text) = text {
+            if self.cfg.copy_on_select {
+                self.copy_text(&text, now);
+                self.copy = None;
+            }
+        } else {
+            // A click without a drag: back to the live view.
+            self.copy = None;
+        }
+    }
+
+    /// The pointer takes the focus for `pane`: one focus change per pane
+    /// while it is waited for. In an independent view the focus is this
+    /// client's own and changes at once.
+    fn pointer_focus(&mut self, pane: PaneId, now: Instant) {
+        if self.pointer.asked.is_some_and(|(p, _, _)| p == pane) {
+            return;
+        }
+        let c = Cmd::FocusPane { pane };
+        self.pointer.made = Some(pane);
+        if self.independent_nav(&c) {
+            self.pointer.asked = None;
+            return;
+        }
+        let id = self.link.send(c);
+        self.pointer.asked = Some((pane, id, now));
+        self.pointer.quiet.push_back((id, pane));
+        while self.pointer.quiet.len() > QUIET_INTENTS {
+            self.pointer.quiet.pop_front();
+        }
+    }
+
+    /// A move of the pointer with no button over `pane`: it takes the
+    /// focus when focus follows the pointer, the pointer entered another
+    /// cell, the outer terminal has the focus, nothing else takes the
+    /// pointer or the keys (an overlay, the History screen, copy mode, a
+    /// drag, a selection, a pending prefix), the tab shows more than one
+    /// pane, and after a focus change that did not come from the pointer
+    /// it travelled far enough from where it rested.
+    fn hover(&mut self, pane: PaneId, now: Instant) {
+        if !self.cfg.focus_follows_mouse
+            || !self.pointer.moved
+            || !self.focused
+            || self.overlay.is_some()
+            || self.history.is_some()
+            || self.copy.is_some()
+            || self.drag.is_some()
+            || self.mouse_select.is_some()
+            || self.program_press.is_some()
+            || self.prefix.armed()
+            || self.pointer.rest.is_some()
+            || self.geo.panes.len() < 2
+            || self.focused_pane() == Some(pane)
+        {
+            return;
+        }
+        self.pointer_focus(pane, now);
+    }
+
     fn pane_mouse(&mut self, m: MouseEvent, pane: PaneId, rect: CellRect, now: Instant) {
         let focused = self.focused_pane() == Some(pane);
-        let wheel = matches!(
-            m.button,
-            Some(
-                MouseButton::WheelUp
-                    | MouseButton::WheelDown
-                    | MouseButton::WheelLeft
-                    | MouseButton::WheelRight
-            )
-        );
-        if m.kind == MouseEventKind::Press && !wheel && !focused {
-            // A press in another pane focuses it and is not forwarded
-            // (daily-driver 3.2).
-            self.send(Cmd::FocusPane { pane });
+        let wheel = is_wheel(m.button);
+        if m.kind == MouseEventKind::Motion && m.button.is_none() {
+            self.hover(pane, now);
+        }
+        if m.kind != MouseEventKind::Press && !focused {
+            // Motion, and a release whose press was elsewhere, are not
+            // reported to a pane without the focus.
             return;
+        }
+        if m.kind == MouseEventKind::Press && !wheel {
+            // Copy mode of another pane ends at a press here.
+            if self.copy.as_ref().is_some_and(|c| c.pane != pane) {
+                self.copy = None;
+            }
+            if !focused {
+                // The press focuses the pane and acts as in a focused pane
+                // (daily-driver 3.2): nothing of it is swallowed.
+                self.pointer_focus(pane, now);
+            }
         }
         let Some(p) = self.panes.get(&pane) else {
             return;
@@ -2459,6 +2789,10 @@ impl App {
             if lock(&term).encode_mouse(&local, &mut b) && !b.is_empty() {
                 p.write(b);
             }
+            if m.kind == MouseEventKind::Press && !wheel {
+                // Its motion and release follow it here.
+                self.program_press = Some(pane);
+            }
             return;
         }
         if wheel {
@@ -2478,15 +2812,24 @@ impl App {
                     base_layout: None,
                     text: String::new(),
                 };
-                for _ in 0..WHEEL_ROWS {
-                    self.forward_key(&ev);
+                // The arrows go to the program under the pointer, focused
+                // or not.
+                let mut b = Vec::new();
+                {
+                    let t = lock(&term);
+                    for _ in 0..WHEEL_ROWS {
+                        let _ = t.encode_key(&ev, &mut b);
+                    }
+                }
+                if !b.is_empty() {
+                    p.write(b);
                 }
                 return;
             }
             if !focused {
                 return;
             }
-            self.enter_copy();
+            self.enter_copy(pane);
             if let Some(c) = &mut self.copy {
                 let t = lock(&term);
                 c.scroll_by(&t, if up { -WHEEL_ROWS } else { WHEEL_ROWS });
@@ -2497,42 +2840,15 @@ impl App {
             }
             return;
         }
-        // Selection with the mouse (copy mode).
-        match (m.kind, m.button) {
-            (MouseEventKind::Press, Some(MouseButton::Left)) => {
-                self.enter_copy();
-                if let Some(c) = &mut self.copy {
-                    c.point(&lock(&term), local.row, local.col, true);
-                    self.mouse_select = Some(MouseSelect { pane, moved: false });
-                }
+        // Selection with the mouse (copy mode): a left press starts it in
+        // this pane; its motion and release are taken by
+        // [`App::captured`].
+        if m.kind == MouseEventKind::Press && m.button == Some(MouseButton::Left) {
+            self.enter_copy(pane);
+            if let Some(c) = self.copy.as_mut().filter(|c| c.pane == pane) {
+                c.point(&lock(&term), local.row, local.col, true);
+                self.mouse_select = Some(MouseSelect { pane, moved: false });
             }
-            (MouseEventKind::Motion, Some(MouseButton::Left)) => {
-                if let (Some(c), Some(ms)) = (&mut self.copy, &mut self.mouse_select)
-                    && ms.pane == pane
-                {
-                    c.point(&lock(&term), local.row, local.col, false);
-                    ms.moved = true;
-                }
-            }
-            (MouseEventKind::Release, _) => {
-                if let Some(ms) = self.mouse_select.take() {
-                    let text = self
-                        .copy
-                        .as_ref()
-                        .filter(|_| ms.moved)
-                        .and_then(|c| c.selected_text(&lock(&term)));
-                    if let Some(text) = text {
-                        if self.cfg.copy_on_select {
-                            self.copy_text(&text, now);
-                            self.copy = None;
-                        }
-                    } else {
-                        // A click without a drag: back to the live view.
-                        self.copy = None;
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -2675,13 +2991,17 @@ impl App {
             encode::title(&title, out);
             self.title = title;
         }
-        // Mouse: any-motion tracking while the focused pane asked for it.
-        let any = self
+        // Mouse: any-motion tracking while the focused pane asked for it,
+        // or while focus follows the pointer and there is a pane to move
+        // to (the outer terminal has the focus and the tab shows more than
+        // one pane). Otherwise the outer terminal gets it back.
+        let asked = self
             .focused_pane()
             .and_then(|p| self.panes.get(&p))
             .is_some_and(|p| {
                 lock(p.terminal()).input_modes().mouse_tracking == MouseTracking::AnyEvent
             });
+        let any = asked || (self.cfg.focus_follows_mouse && self.focused && g.panes.len() > 1);
         if any != self.any_motion {
             encode::mouse_any_motion(any, out);
             self.any_motion = any;

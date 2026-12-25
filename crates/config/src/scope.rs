@@ -473,6 +473,7 @@ pub const SETTINGS: &[Setting] = &[
     s("client.status", Live).client(),
     s("client.direct_bindings", Live).client(),
     s("client.copy_on_select", Live).client(),
+    s("client.focus_follows_mouse", Live).client(),
     s("client.bell", Live).client(),
     s("client.desktop_notifications", Live).client(),
     s("client.prefix_keys", Live).client(),

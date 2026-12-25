@@ -364,6 +364,11 @@
           "description": "Let your key bindings work without the prefix key when the outer\nterminal reports keys precisely (Kitty keyboard protocol).",
           "type": "boolean"
         },
+        "focus_follows_mouse": {
+          "default": false,
+          "description": "Give the focus to the pane under the pointer when the pointer moves.\nWhile this is on, the outer terminal reports every move of the\npointer.",
+          "type": "boolean"
+        },
         "prefix": {
           "default": "ctrl+b",
           "description": "The key you press before a command key, such as \"ctrl+b\", or \"none\"\nfor no prefix. Press it twice to send it to the program.",
@@ -2604,8 +2609,8 @@
           "type": "integer"
         },
         "focus_follows_mouse": {
-          "default": false,
-          "description": "Give focus to the pane under the mouse pointer without clicking.",
+          "default": true,
+          "description": "Give the focus to the pane under the pointer when the pointer moves.\nAfter the focus moved by a key or a command, the pane under a pointer\nthat did not move does not take it back.",
           "type": "boolean"
         },
         "inactive_dim": {
@@ -2996,6 +3001,7 @@
         "copy_on_select": true,
         "desktop_notifications": false,
         "direct_bindings": true,
+        "focus_follows_mouse": false,
         "prefix": "ctrl+b",
         "prefix_keys": {},
         "status": "bottom"
@@ -3371,7 +3377,7 @@
       "$ref": "#/$defs/Splits",
       "default": {
         "divider_width": 1,
-        "focus_follows_mouse": false,
+        "focus_follows_mouse": true,
         "inactive_dim": 0.0,
         "working_directory": "inherit"
       },

@@ -470,6 +470,8 @@ fn a_phase5_config_loads_unchanged() {
     then.parking.ctrl_z = false;
     // New windows were ordinary windows then.
     then.sessiond.default_persistent = false;
+    // Focus did not follow the pointer then.
+    then.splits.focus_follows_mouse = false;
     let l = parse_str(old, Layer::User).expect("the old file loads");
     assert_eq!(l.warnings.len(), 1, "{:#?}", l.warnings);
     assert!(

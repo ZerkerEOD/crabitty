@@ -16,6 +16,9 @@ pub const FOLLOWED: &[&str] = &[
     "client.status",
     "client.direct_bindings",
     "client.copy_on_select",
+    // Focus follows the pointer: the outer terminal's all-motion report is
+    // asked for or given back at the next frame.
+    "client.focus_follows_mouse",
     "client.bell",
     "client.desktop_notifications",
     "client.prefix_keys",
@@ -126,6 +129,11 @@ mod tests {
             "client.copy_on_select",
             "",
             "[client]\ncopy_on_select = false\n",
+        ),
+        (
+            "client.focus_follows_mouse",
+            "",
+            "[client]\nfocus_follows_mouse = true\n",
         ),
         ("client.bell", "", "[client]\nbell = \"ignore\"\n"),
         (

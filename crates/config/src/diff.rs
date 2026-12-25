@@ -342,6 +342,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "client.status" => field!(client.status),
         "client.direct_bindings" => field!(client.direct_bindings),
         "client.copy_on_select" => field!(client.copy_on_select),
+        "client.focus_follows_mouse" => field!(client.focus_follows_mouse),
         "client.bell" => field!(client.bell),
         "client.desktop_notifications" => field!(client.desktop_notifications),
         "client.prefix_keys" => field!(client.prefix_keys),

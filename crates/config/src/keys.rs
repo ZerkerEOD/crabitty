@@ -537,6 +537,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("client.status", Kind::Enum(&["top", "bottom", "off"])),
     ("client.direct_bindings", Bool),
     ("client.copy_on_select", Bool),
+    ("client.focus_follows_mouse", Bool),
     ("client.bell", Kind::Enum(&["forward", "ignore"])),
     ("client.desktop_notifications", Bool),
     ("client.prefix_keys", Kind::PrefixKeys),

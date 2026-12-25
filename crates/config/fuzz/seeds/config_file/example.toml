@@ -246,8 +246,8 @@ status_pills = "icons"
 divider_width = 1
 # Dim inactive panes, 0 to 0.8. (live)
 inactive_dim = 0.0
-# Focus the pane under the pointer. (live)
-focus_follows_mouse = false
+# Focus the pane the pointer moves into, never one under a still pointer. (live)
+focus_follows_mouse = true
 # Directory of a new split: "inherit", "home" or "profile". (live)
 working_directory = "inherit"
 
@@ -616,6 +616,9 @@ status = "bottom"
 direct_bindings = true
 # Copy to the clipboard when a selection ends. (live)
 copy_on_select = true
+# Focus the pane the pointer moves into. While on, the outer terminal
+# reports every move of the pointer. (live)
+focus_follows_mouse = false
 # A bell in a pane: "forward" rings the outer terminal, "ignore". (live)
 bell = "forward"
 # Desktop notifications through the outer terminal when no window is

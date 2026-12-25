@@ -1203,7 +1203,9 @@ pub struct Splits {
     /// to 0.8.
     #[schemars(range(min = 0.0, max = 0.8))]
     pub inactive_dim: f32,
-    /// Give focus to the pane under the mouse pointer without clicking.
+    /// Give the focus to the pane under the pointer when the pointer moves.
+    /// After the focus moved by a key or a command, the pane under a pointer
+    /// that did not move does not take it back.
     pub focus_follows_mouse: bool,
     /// The directory a new split pane starts in. When the current pane's
     /// directory is not known, the profile's start directory is used.
@@ -1215,7 +1217,7 @@ impl Default for Splits {
         Self {
             divider_width: 1,
             inactive_dim: 0.0,
-            focus_follows_mouse: false,
+            focus_follows_mouse: true,
             working_directory: NewWorkingDirectory::Inherit,
         }
     }
