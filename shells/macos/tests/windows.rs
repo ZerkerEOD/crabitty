@@ -1189,7 +1189,8 @@ mod mac {
 
         // 6. The setting off; one press over the right pane's text, a
         // drag, the release.
-        let off = config_text().replace("focus_follows_mouse = true", "focus_follows_mouse = false");
+        let off =
+            config_text().replace("focus_follows_mouse = true", "focus_follows_mouse = false");
         reconfigure(key, &off);
         let reloaded = wait(Duration::from_secs(15), || {
             window_of(key).is_some_and(|w| !w.focus_follows_mouse)
@@ -1198,7 +1199,10 @@ mod mac {
         let span = testing::on_main(move || testing::text_span(key, right, RIGHT_TEXT));
         let Some((from, to)) = span else {
             let rows = testing::on_main(move || testing::pane_rows(key, right));
-            say("pointer_step6", format!("no text in the right pane: {rows:?}"));
+            say(
+                "pointer_step6",
+                format!("no text in the right pane: {rows:?}"),
+            );
             close_all();
             return;
         };
@@ -1251,8 +1255,16 @@ mod mac {
             (1, "left", "two moves into the left pane give it the focus"),
             (2, "right", "the key of focus_pane:right moves the focus"),
             (3, "right", "a move to the same place is not a move"),
-            (4, "right", "a move of two points does not undo the key's focus"),
-            (5, "left", "a move of 40 points gives the left pane the focus"),
+            (
+                4,
+                "right",
+                "a move of two points does not undo the key's focus",
+            ),
+            (
+                5,
+                "left",
+                "a move of 40 points gives the left pane the focus",
+            ),
         ] {
             let k = format!("pointer_step{n}");
             checks.check(what, g(&k) == format!("focused={want}"), &g(&k));

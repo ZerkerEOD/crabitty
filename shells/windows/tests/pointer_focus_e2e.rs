@@ -273,7 +273,8 @@ impl Report {
                 "follows" => r.follows = v == "true",
                 "focused" => r.focused = v.parse().ok(),
                 "pane" if f.len() == 9 => {
-                    if let (Ok(id), Some(b), Some(c)) = (f[0].parse(), four(&f[1..5]), four(&f[5..]))
+                    if let (Ok(id), Some(b), Some(c)) =
+                        (f[0].parse(), four(&f[1..5]), four(&f[5..]))
                     {
                         r.shown.push((id, b, c));
                     }
@@ -485,7 +486,10 @@ fn the_pane_under_the_pointer_takes_the_focus_and_the_first_press_selects() {
         "the split focuses the new pane, on the right: {}",
         r.line()
     );
-    println!("OBSERVED: keyboard {} (the window has the keyboard)", r.keyboard);
+    println!(
+        "OBSERVED: keyboard {} (the window has the keyboard)",
+        r.keyboard
+    );
 
     // Client pixels; the distances are logical pixels times the scale.
     let s = if r.scale > 0.0 { r.scale } else { 1.0 };
@@ -494,9 +498,8 @@ fn the_pane_under_the_pointer_takes_the_focus_and_the_first_press_selects() {
     let p2 = (p1.0 + px(30.0), p1.1);
     let p4 = (p2.0 + px(2.0), p2.1 + px(2.0));
     let p5 = (p2.0 + px(40.0), p2.1);
-    let inside = |p: (i32, i32)| {
-        p.0 > lb[0] && p.0 < lb[0] + lb[2] && p.1 > lb[1] && p.1 < lb[1] + lb[3]
-    };
+    let inside =
+        |p: (i32, i32)| p.0 > lb[0] && p.0 < lb[0] + lb[2] && p.1 > lb[1] && p.1 < lb[1] + lb[3];
     assert!(
         [p1, p2, p4, p5].into_iter().all(inside),
         "every place of steps 1 to 5 is in the left pane {lb:?}: {:?}",

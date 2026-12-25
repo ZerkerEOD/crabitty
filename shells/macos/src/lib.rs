@@ -68,8 +68,8 @@ mod mac;
 pub mod testing {
     pub use crate::mac::testing::{
         WindowFacts, alert_open, click, close_window, command_key, drag_to, finish, label_point,
-        later, on_main, press, press_at, release_at, run, run_serving, surface, type_line,
-        type_text, windows,
+        later, make_key, mouse_moved, on_main, pane_rows, press, press_at, release_at, run,
+        run_serving, surface, text_span, type_line, type_text, windows,
     };
 }
 

@@ -1056,10 +1056,7 @@ impl TerminalWindow {
             self.mouse.hover.overtaken = None;
             return;
         };
-        if before != after
-            && after != p.pane
-            && self.mouse.hover.overtaken.take() == Some(after)
-        {
+        if before != after && after != p.pane && self.mouse.hover.overtaken.take() == Some(after) {
             // The document of the pointer's earlier change; the later one
             // is still on its way.
             return;

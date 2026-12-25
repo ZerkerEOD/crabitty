@@ -87,7 +87,11 @@ fn three_clients_share_one_session() {
     gui.pump();
     tui.pump();
     assert_eq!(gui.view().rev, g_rev, "a repeated focus reached the GUI");
-    assert_eq!(tui.view().rev, t_rev, "a repeated focus came back as a document");
+    assert_eq!(
+        tui.view().rev,
+        t_rev,
+        "a repeated focus came back as a document"
+    );
     // Zoom by the GUI appears for the TUI and the read-only client.
     let tab = gui.view().layout.active_tab().expect("a tab");
     let o = gui.intent(Intent::ToggleZoom { tab: TabId(tab.0) });

@@ -93,10 +93,7 @@ async fn move_to(shell: &Rc<Shell>, plan: &Plan, x11: Option<&str>, (x, y): (f64
     match (plan.wayland, x11) {
         (false, Some(id)) => {
             let o = area_origin(shell);
-            let (wx, wy) = (
-                (o.0 + x).round().to_string(),
-                (o.1 + y).round().to_string(),
-            );
+            let (wx, wy) = ((o.0 + x).round().to_string(), (o.1 + y).round().to_string());
             let _ = tool("xdotool", &["mousemove", "--window", id, &wx, &wy]).await;
         }
         _ => {
@@ -166,10 +163,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
 
     // ---- a left and a right pane, each with its known text
     type_line(&shell, &plan, "clear; echo pf-left-$((30+1))").await;
-    let left_text = wait(patient(5), || {
-        grid(&shell).iter().any(|r| r == LEFT_TEXT)
-    })
-    .await;
+    let left_text = wait(patient(5), || grid(&shell).iter().any(|r| r == LEFT_TEXT)).await;
     keys(&shell, &plan, "ctrl+shift+d", Key::Char('d'), ctrl_shift()).await;
     let split = wait(patient(5), || {
         shell
@@ -184,14 +178,10 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     })
     .await;
     type_line(&shell, &plan, "clear; echo pf-right-$((40+2))").await;
-    let right_text = wait(patient(5), || {
-        grid(&shell).iter().any(|r| r == RIGHT_TEXT)
-    })
-    .await;
+    let right_text = wait(patient(5), || grid(&shell).iter().any(|r| r == RIGHT_TEXT)).await;
     settle(&shell, Duration::from_millis(200), Duration::from_secs(3)).await;
-    let mut laid: Vec<(PaneId, [u32; 4])> = shell
-        .with_term(|t, _| t.layout().panes)
-        .unwrap_or_default();
+    let mut laid: Vec<(PaneId, [u32; 4])> =
+        shell.with_term(|t, _| t.layout().panes).unwrap_or_default();
     laid.sort_by_key(|(_, r)| r[0]);
     let (Some(&(left, _)), Some(&(right, _))) = (laid.first(), laid.get(1)) else {
         say(&lines, "pointer_error", format!("no split: {laid:?}"));
@@ -219,9 +209,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     let p2 = (p1.0 + 30.0, p1.1);
     let p4 = (p2.0 + 2.0, p2.1 + 2.0);
     let p5 = (p2.0 + 40.0, p2.1);
-    let inside = |p: (f64, f64)| {
-        p.0 > l[0] && p.0 < l[0] + l[2] && p.1 > l[1] && p.1 < l[1] + l[3]
-    };
+    let inside = |p: (f64, f64)| p.0 > l[0] && p.0 < l[0] + l[2] && p.1 > l[1] && p.1 < l[1] + l[3];
     say(
         &lines,
         "pointer_places",
@@ -319,11 +307,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
             button(&shell, false, to);
         }
     }
-    let selected = |shell: &Rc<Shell>| {
-        shell
-            .with_term(|t, _| t.selection_text())
-            .flatten()
-    };
+    let selected = |shell: &Rc<Shell>| shell.with_term(|t, _| t.selection_text()).flatten();
     let _ = wait(patient(2), || {
         focused(&shell) == Some(right) && selected(&shell).as_deref() == Some(RIGHT_TEXT)
     })

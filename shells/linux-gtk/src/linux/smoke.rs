@@ -62,10 +62,6 @@ mod images;
 /// Parked panes and the tray (docs/specs/background-tasks.md).
 #[path = "smoke_park.rs"]
 mod park;
-/// Focus that follows the pointer, and the first press in a pane that has
-/// no focus.
-#[path = "smoke_pointer.rs"]
-mod pointer;
 /// The Phase 4 end-to-end scenario with the real plugin host.
 #[path = "smoke_plugin_e2e.rs"]
 mod plugin_e2e;
@@ -73,6 +69,10 @@ mod plugin_e2e;
 /// consent, the Plugins page) against a fake bridge.
 #[path = "smoke_plugins.rs"]
 mod plugins;
+/// Focus that follows the pointer, and the first press in a pane that has
+/// no focus.
+#[path = "smoke_pointer.rs"]
+mod pointer;
 /// A project's layout file offered in a bar, the dialog before an
 /// untrusted file opens, and the answers.
 #[path = "smoke_project.rs"]

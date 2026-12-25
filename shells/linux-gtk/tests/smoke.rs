@@ -1056,8 +1056,16 @@ fn check_pointer(run: &Run) {
         (1, "left", "two moves into the left pane give it the focus"),
         (2, "right", "the key of focus_pane:right moves the focus"),
         (3, "right", "a motion event at the same place is not a move"),
-        (4, "right", "a move of two pixels does not undo the key's focus"),
-        (5, "left", "a move of 40 pixels gives the left pane the focus"),
+        (
+            4,
+            "right",
+            "a move of two pixels does not undo the key's focus",
+        ),
+        (
+            5,
+            "left",
+            "a move of 40 pixels gives the left pane the focus",
+        ),
     ] {
         assert_eq!(
             run.want(&format!("pointer_step{n}")),

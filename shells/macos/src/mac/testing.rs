@@ -502,7 +502,10 @@ pub fn text_span(key: u64, pane: u64, text: &str) -> Option<((f64, f64), (f64, f
         let last = u16::try_from(text.chars().count().checked_sub(1)?).ok()?;
         let (a, b) = (g.cell_rect(0, row), g.cell_rect(last, row));
         Some((
-            (f64::from(a[0]) + 1.0, f64::from(a[1]) + f64::from(a[3]) / 2.0),
+            (
+                f64::from(a[0]) + 1.0,
+                f64::from(a[1]) + f64::from(a[3]) / 2.0,
+            ),
             (
                 f64::from(b[0] + b[2]) - 1.0,
                 f64::from(b[1]) + f64::from(b[3]) / 2.0,
