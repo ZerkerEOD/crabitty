@@ -2,7 +2,8 @@
 //! private socket with three real clients (`session-client`): a read-write
 //! GUI-kind client 120×40, a read-write TUI-kind client 80×24 and a
 //! read-only client. The session size follows `smallest`, then `active`;
-//! focus and zoom changes by one appear for the other; the read-only
+//! focus and zoom changes by one appear for the other, and a focus asked
+//! again sends the other no document; the read-only
 //! client's input and intents are refused (by its own link and, through an
 //! in-process read-only attachment, by the daemon); an independent view
 //! navigates without changing the session; focus reports reach the program
@@ -70,6 +71,23 @@ fn three_clients_share_one_session() {
     gui.wait("the TUI's focus", |c| {
         c.view.as_ref().and_then(|v| v.layout.focused_pane()) == Some(gc1)
     });
+    // The same focus asked again, as a window that follows the pointer
+    // does: applied at the revision the session has, and the other client
+    // gets no new document. Broken, the GUI's revision climbs by one for
+    // each repeat.
+    let g_rev = gui.view().rev;
+    let t_rev = tui.view().rev;
+    for _ in 0..3 {
+        let o = tui.intent(Intent::FocusPane {
+            pane: PaneId(tc1.0),
+        });
+        assert_eq!(o, IntentOutcome::Applied { rev: t_rev });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    gui.pump();
+    tui.pump();
+    assert_eq!(gui.view().rev, g_rev, "a repeated focus reached the GUI");
+    assert_eq!(tui.view().rev, t_rev, "a repeated focus came back as a document");
     // Zoom by the GUI appears for the TUI and the read-only client.
     let tab = gui.view().layout.active_tab().expect("a tab");
     let o = gui.intent(Intent::ToggleZoom { tab: TabId(tab.0) });
