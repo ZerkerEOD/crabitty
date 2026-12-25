@@ -174,39 +174,64 @@ fn keys_go_to_the_focused_pane_and_focus_reports_follow() {
     assert!(taken(&spawned, 0).is_empty());
 }
 
+/// Broken, the press that focuses a pane would be kept from a program that
+/// reports the mouse (it used to be), its release would be lost, or the
+/// report would use the other pane's cells.
 #[test]
-fn mouse_focuses_without_passing_the_click_and_reports_pane_cells() {
-    let (mut h, spawned) = spawning(80, 24, config());
+fn the_press_that_focuses_a_pane_reaches_its_program_in_pane_cells() {
+    let mut c = config();
+    c.splits.focus_follows_mouse = false;
+    let (mut h, spawned) = spawning(80, 24, c);
     let first = h.window.focused_pane();
     act(&mut h, "split_right").unwrap();
     let second = h.window.focused_pane();
     h.render();
     h.output(b"\x1b[?1000h\x1b[?1006h");
-    // A press in the first pane focuses it and is not reported.
-    click(&mut h, MouseButton::Left, 50.0, 50.0, 1);
-    assert_eq!(h.window.focused_pane(), first);
-    assert!(h.written().is_empty());
-    // Now it is reported, in the first pane's own cells.
-    click(&mut h, MouseButton::Left, 2.0 + 35.0, 2.0 + 20.0, 1);
-    assert_eq!(h.written(), b"\x1b[<0;4;2M\x1b[<0;4;2m");
-    // The second pane reports relative to its own origin (403, 2).
     feed(&spawned, 0, b"\x1b[?1000h\x1b[?1006h");
-    click(&mut h, MouseButton::Left, 500.0, 50.0, 1);
+    h.wake();
+    // A press in the first pane focuses it and is reported there, in the
+    // first pane's own cells, with its release.
+    click(&mut h, MouseButton::Left, 2.0 + 35.0, 2.0 + 20.0, 1);
+    assert_eq!(h.window.focused_pane(), first);
+    assert_eq!(h.written(), b"\x1b[<0;4;2M\x1b[<0;4;2m");
+    assert!(taken(&spawned, 0).is_empty());
+    // The second pane reports relative to its own origin (403, 2).
+    click(&mut h, MouseButton::Left, 403.0 + 15.0, 2.0 + 5.0, 1);
     assert_eq!(h.window.focused_pane(), second);
-    assert!(taken(&spawned, 0).is_empty(), "the focusing click");
+    assert_eq!(taken(&spawned, 0), b"\x1b[<0;2;1M\x1b[<0;2;1m");
+    assert!(h.written().is_empty());
+    // A press in the focused pane is reported as before.
     click(&mut h, MouseButton::Left, 403.0 + 15.0, 2.0 + 5.0, 1);
     assert_eq!(taken(&spawned, 0), b"\x1b[<0;2;1M\x1b[<0;2;1m");
 }
 
+/// Broken, one pointer event after the pane changed under a still pointer
+/// (or the first one in the window) would take the focus: the pointer
+/// must really move.
 #[test]
-fn focus_follows_mouse_when_enabled() {
+fn focus_follows_mouse_needs_a_real_move() {
     let mut c = config();
     c.splits.focus_follows_mouse = true;
     let (mut h, _s) = spawning(80, 24, c);
     let first = h.window.focused_pane();
     act(&mut h, "split_right").unwrap();
+    let second = h.window.focused_pane();
     mouse(&mut h, MouseInputKind::Motion, 50.0, 50.0);
+    assert_eq!(h.window.focused_pane(), second, "the first event places it");
+    mouse(&mut h, MouseInputKind::Motion, 50.0, 50.0);
+    assert_eq!(h.window.focused_pane(), second, "the same place again");
+    mouse(&mut h, MouseInputKind::Motion, 52.0, 50.0);
     assert_eq!(h.window.focused_pane(), first);
+    // Off: the pointer never takes the focus.
+    let mut c = config();
+    c.splits.focus_follows_mouse = false;
+    let (mut h, _s) = spawning(80, 24, c);
+    act(&mut h, "split_right").unwrap();
+    let second = h.window.focused_pane();
+    for x in [50.0, 52.0, 70.0, 90.0] {
+        mouse(&mut h, MouseInputKind::Motion, x, 50.0);
+    }
+    assert_eq!(h.window.focused_pane(), second);
 }
 
 #[test]
