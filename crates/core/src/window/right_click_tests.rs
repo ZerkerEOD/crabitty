@@ -550,6 +550,51 @@ fn the_menu_lists_overview_help_and_the_session_items_in_order() {
     assert_eq!(overview.as_deref(), Some("Ctrl+Shift+Space"));
 }
 
+/// Broken, after a Control+click whose release the menu took, the next
+/// ordinary click's release would count as a right release: a drag would
+/// not end and a program would get the wrong button.
+#[test]
+fn a_control_click_whose_release_never_came_ends_at_the_next_plain_press() {
+    let ev = |kind, mods| MouseInput {
+        kind,
+        x: 1.0,
+        y: 1.0,
+        mods,
+        clicks: 1,
+    };
+    let mut active = false;
+    let p = control_click_as_right(
+        ev(MouseInputKind::Press(MouseButton::Left), Modifiers::CTRL),
+        &mut active,
+        true,
+        false,
+    );
+    assert_eq!(p.kind, MouseInputKind::Press(MouseButton::Right));
+    assert!(active);
+    // No release: the menu took it. A plain click follows.
+    let press = ev(MouseInputKind::Press(MouseButton::Left), NONE);
+    let release = ev(MouseInputKind::Release(MouseButton::Left), NONE);
+    assert_eq!(
+        control_click_as_right(press, &mut active, true, false),
+        press
+    );
+    assert!(!active);
+    assert_eq!(
+        control_click_as_right(release, &mut active, true, false),
+        release
+    );
+    // A second Control+click right after the first still is one.
+    active = true;
+    let p = control_click_as_right(
+        ev(MouseInputKind::Press(MouseButton::Left), Modifiers::CTRL),
+        &mut active,
+        true,
+        false,
+    );
+    assert_eq!(p.kind, MouseInputKind::Press(MouseButton::Right));
+    assert!(active);
+}
+
 /// Broken, macOS's Control+click would reach the program as a Control
 /// left press, ignore the setting, or take a link's click away; or other
 /// systems would lose Ctrl+click.

@@ -177,8 +177,9 @@ pub(super) fn right_press_opens_menu(setting: RightClick, shift: bool) -> bool {
 /// macOS takes Control with a click of the main button as a right-click.
 /// With `mac`, a left press with Control held becomes a right press
 /// without Control, and the left release that ends it a right release
-/// (`active` remembers which press it was). A press over a link with its
-/// modifier held (`over_link`) stays a left press: it opens the link.
+/// (`active` remembers which press it was; a later plain press of the main
+/// button ends it when that release never came). A press over a link with
+/// its modifier held (`over_link`) stays a left press: it opens the link.
 /// Everything else, and every event elsewhere, is unchanged.
 pub(super) fn control_click_as_right(
     mut m: MouseInput,
@@ -194,6 +195,12 @@ pub(super) fn control_click_as_right(
             *active = true;
             m.kind = MouseInputKind::Press(MouseButton::Right);
             m.mods = without_control(m.mods);
+        }
+        // A new press of the main button without Control: the release of
+        // the Control+click before it never came (the menu it opened took
+        // it), so this press and its release are an ordinary click.
+        MouseInputKind::Press(MouseButton::Left) if *active => {
+            *active = false;
         }
         MouseInputKind::Release(MouseButton::Left) if *active => {
             *active = false;
@@ -961,7 +968,6 @@ impl TerminalWindow {
             || m.divider.is_some()
             || m.tab_drag.is_some()
             || m.drop_mark.is_some()
-            || m.right.control_click
             || self.tray_ui.pressed.is_some()
         {
             return false;
