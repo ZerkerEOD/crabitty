@@ -107,6 +107,9 @@ enum PendingIntent {
     /// The undo of a Ctrl+Z park: once applied, the Ctrl+Z goes to this
     /// parked pane.
     UndoPark(PaneId),
+    /// A focus change the pointer asked for (`input::PointerFocus`): its
+    /// answer is never shown.
+    Pointer(PaneId),
 }
 
 /// Where a window smaller than its session looks.
@@ -1656,6 +1659,7 @@ impl TerminalWindow {
             }
             return;
         }
+        let rev = view.rev;
         let before = self.focused_pane();
         let before_tab = self.active_tab();
         // A window that has just become this session keeps its panes'
@@ -1742,6 +1746,14 @@ impl TerminalWindow {
             self.send_focus(after, true);
             self.reset_blink(host);
         }
+        // What a focus change does in a plain window (`focus_changed`),
+        // besides the reports above; a selection being dragged stays.
+        if before != after {
+            self.ime_area = None;
+            self.mouse.last_cell = None;
+            self.chrome_update(host);
+        }
+        self.pointer_document(host, rev, before, after);
         // A window that is a session only because new windows are kept
         // running records its tabs and splits, to be built again when its
         // session is gone at the next start: a new layout may change them.
@@ -1791,6 +1803,10 @@ impl TerminalWindow {
     /// An intent's answer: a confirmation asked, a refusal shown.
     fn session_outcome(&mut self, host: &mut dyn Host, id: IntentId, outcome: &IntentOutcome) {
         let pending = self.session.as_mut().and_then(|s| s.pending.remove(&id));
+        if let Some(PendingIntent::Pointer(pane)) = pending {
+            self.pointer_outcome(host, pane, outcome);
+            return;
+        }
         if let Some(PendingIntent::UndoPark(pane)) = pending {
             if matches!(outcome, IntentOutcome::Applied { .. }) {
                 self.suspend_parked(pane);
@@ -1984,6 +2000,37 @@ impl TerminalWindow {
             s.pending.insert(id, p);
         }
         Some(id)
+    }
+
+    /// Whether this is a session window that follows its session's focus
+    /// (not an independent or read-only view) and is still attached.
+    pub(super) fn follows_session(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| !s.independent_view() && s.end.is_none())
+    }
+
+    /// Whether the session daemon reports focus to the programs of this
+    /// window's panes (mode 1004) itself: it does for the windows that
+    /// follow one of its sessions, from the layout's focused pane and
+    /// their presence. A tmux link reaches no session daemon, and an
+    /// independent view's own focus is not the session's.
+    pub(super) fn daemon_reports_focus(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| !s.independent_view() && !s.info.tmux)
+    }
+
+    /// Asks the session daemon to focus `pane` for the pointer; `false`
+    /// when nothing was sent (the link ended).
+    pub(super) fn session_pointer_intent(&mut self, pane: PaneId, now: Instant) -> bool {
+        let Some(id) = self.session_intent(Intent::FocusPane { pane: wp(pane) }, now) else {
+            return false;
+        };
+        if let Some(s) = self.session.as_mut() {
+            s.pending.insert(id, PendingIntent::Pointer(pane));
+        }
+        true
     }
 
     /// Sends the undo of a Ctrl+Z park of `parked`; the Ctrl+Z follows

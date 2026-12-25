@@ -631,3 +631,55 @@ fn a_right_click_in_an_unfocused_pane_focuses_it_and_opens_the_menu() {
             .any(|i| matches!(i, MenuItem::Action { label, .. } if label == "Copy"))
     );
 }
+
+/// Broken, a right press meant for the program of a pane without the
+/// focus would only focus the pane (the program never saw it), or its
+/// release would be lost while the focus moved.
+#[test]
+fn a_right_press_for_the_program_in_an_unfocused_pane_reaches_it_with_its_release() {
+    use super::super::session_tests::{
+        FakeLink, layout_update, split_layout, typed_mirror, window_with,
+    };
+    let link = FakeLink::default();
+    let mut c = config(RightClick::Program);
+    c.splits.focus_follows_mouse = false;
+    let (mut w, mut host) = window_with(c, &link);
+    let (l, a, b) = split_layout();
+    link.push(layout_update(l, 1));
+    link.push(crate::session::SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: crabitty_session_proto::intent::SizePolicy::Smallest,
+    });
+    let (typed, mut input) = typed_mirror(&link, a);
+    w.on_wake(&mut host, Instant::now());
+    input.feed(b"\x1b[?1000h\x1b[?1006h");
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.focused_pane(), b);
+    let g = w.pane_geometry(a).expect("pane a is laid out");
+    let r = g.cell_rect(g.first.0 + 1, g.first.1 + 1);
+    let menus = host.menus.len();
+    for kind in [
+        MouseInputKind::Press(MouseButton::Right),
+        MouseInputKind::Release(MouseButton::Right),
+    ] {
+        w.handle_input(
+            &mut host,
+            InputEvent::Mouse(MouseInput {
+                kind,
+                x: f64::from(r[0]) + 1.0,
+                y: f64::from(r[1]) + 1.0,
+                mods: NONE,
+                clicks: 1,
+            }),
+        );
+    }
+    assert_eq!(typed.take(), b"\x1b[<2;2;2M\x1b[<2;2;2m");
+    assert_eq!(host.menus.len(), menus, "no menu");
+    assert!(
+        link.intents()
+            .iter()
+            .any(|i| matches!(i, crabitty_session_proto::intent::Intent::FocusPane { pane } if pane.0 == a.0)),
+        "the pane is asked to take the focus"
+    );
+}

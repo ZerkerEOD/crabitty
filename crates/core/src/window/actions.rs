@@ -1108,18 +1108,54 @@ impl TerminalWindow {
             self.send_focus(after, true);
         }
         self.mouse.selecting = None;
+        // Motion reports are made once per cell of one pane: the next one
+        // goes to another pane.
+        self.mouse.last_cell = None;
         self.ime_area = None;
         self.reset_blink(host);
         self.chrome_update(host);
     }
 
-    /// Focuses a pane of the selected tab (mouse).
+    /// Focuses a pane of the selected tab (parking, the overview).
     pub(super) fn focus_pane(&mut self, host: &mut dyn Host, id: PaneId) {
         let before = self.focused_pane();
         if self.model.active_tab().tree().contains(id) {
             let _ = self.apply_intent(&Intent::FocusPane { pane: wp(id) }, Instant::now());
             self.focus_changed(host, before, id);
         }
+    }
+
+    /// The pointer focuses `id` of the selected tab: a press in it, or the
+    /// pointer moving into it (`splits.focus_follows_mouse`). A following
+    /// session window asks the session daemon once per pane and changes
+    /// nothing until the document arrives (`session_layout_arrived` does
+    /// what a focus change does then); a plain window, an independent view
+    /// and a read-only one focus at once.
+    pub(super) fn pointer_focus(&mut self, host: &mut dyn Host, id: PaneId) {
+        if !self.model.active_tab().tree().contains(id) {
+            return;
+        }
+        let now = Instant::now();
+        let tab = self.active_tab();
+        if self.follows_session() {
+            if self.mouse.hover.pending.is_some_and(|p| p.pane == id) {
+                return;
+            }
+            if self.mouse.hover.pending.is_none() && self.focused_pane() == id {
+                self.mouse.hover.known = Some((tab, id));
+                return;
+            }
+            if self.session_pointer_intent(id, now) {
+                self.mouse.hover.pending = Some(super::input::PendingFocus::new(id, now));
+                self.mouse.hover.known = Some((tab, id));
+            }
+            return;
+        }
+        let before = self.focused_pane();
+        let _ = self.apply_intent(&Intent::FocusPane { pane: wp(id) }, now);
+        let after = self.focused_pane();
+        self.mouse.hover.known = Some((self.active_tab(), after));
+        self.focus_changed(host, before, after);
     }
 
     // --------------------------------------------------------- closing

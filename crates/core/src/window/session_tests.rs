@@ -34,12 +34,12 @@ impl Waker for NoWake {
 #[derive(Default)]
 pub(super) struct Script {
     updates: Vec<SessionUpdate>,
-    intents: Vec<(IntentId, Intent)>,
+    pub(super) intents: Vec<(IntentId, Intent)>,
     areas: Vec<(u16, u16, (u16, u16))>,
     presence: Vec<Presence>,
     answers: Vec<ClientAnswer>,
     views: Vec<ViewMode>,
-    independent: Vec<(TabId, PaneId)>,
+    pub(super) independent: Vec<(TabId, PaneId)>,
     history: Vec<(PaneId, u64)>,
     detached: bool,
     pub(super) info: Option<SessionInfoView>,
@@ -111,7 +111,7 @@ impl FakeLink {
     pub(super) fn intents(&self) -> Vec<Intent> {
         self.with(|s| s.intents.iter().map(|(_, i)| i.clone()).collect())
     }
-    fn last_id(&self) -> IntentId {
+    pub(super) fn last_id(&self) -> IntentId {
         self.with(|s| s.intents.last().unwrap().0)
     }
     pub(super) fn detached(&self) -> bool {
@@ -297,7 +297,7 @@ pub(super) struct TestHost {
     /// The shell can close every window (`Host::quit`).
     pub(super) can_quit: bool,
     pub(super) quits: u32,
-    clipboard: Vec<(ClipboardKind, String)>,
+    pub(super) clipboard: Vec<(ClipboardKind, String)>,
     pub(super) reads: Vec<(ClipboardKind, ClipboardToken)>,
     pub(super) windows: Vec<crate::instance::WindowRequest>,
     /// The activation tokens the window was brought to the front with.
@@ -457,7 +457,7 @@ fn window(link: &FakeLink) -> (TerminalWindow, TestHost) {
     window_with(c, link)
 }
 
-fn ctx_apply(l: &mut SessionLayout, i: &Intent) -> Vec<Effect> {
+pub(super) fn ctx_apply(l: &mut SessionLayout, i: &Intent) -> Vec<Effect> {
     let running = |_: PaneId| None;
     let jobs = |_: PaneId| None;
     let ctx = IntentCtx {
@@ -1932,10 +1932,10 @@ fn a_guest_whose_access_ended_is_told_in_one_sentence() {
 
 /// What a session pane's program was sent.
 #[derive(Debug, Default)]
-struct Typed(Mutex<Vec<u8>>);
+pub(super) struct Typed(Mutex<Vec<u8>>);
 
 impl Typed {
-    fn take(&self) -> Vec<u8> {
+    pub(super) fn take(&self) -> Vec<u8> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
@@ -1955,7 +1955,7 @@ impl crate::PaneSource for Typed {
 }
 
 /// A mirror of `pane` whose input is recorded, and its feed.
-fn typed_mirror(link: &FakeLink, pane: PaneId) -> (Arc<Typed>, crate::PaneInput) {
+pub(super) fn typed_mirror(link: &FakeLink, pane: PaneId) -> (Arc<Typed>, crate::PaneInput) {
     let c = Config::default();
     let engine = crate::apply::engine_config(&c, crabitty_vt_core::Size::new(40, 24));
     let typed = Arc::new(Typed::default());
