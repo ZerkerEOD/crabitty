@@ -7,7 +7,11 @@
 //! What it exposes, and nothing else: the window's id, whether it is a
 //! session window, how many tabs it has and which is selected, where the
 //! strip and each shown tab are (client pixels), the ids of its panes and
-//! the rows of the focused pane. As with `view_report`, nothing is written
+//! the rows of the focused pane; for the pointer test
+//! (`tests/pointer_focus_e2e.rs`) also whether the window has the
+//! keyboard, the scale, whether focus follows the pointer, which pane has
+//! the focus, where each shown pane and its first cell are, and the
+//! focused pane's selected text. As with `view_report`, nothing is written
 //! without the variable, and only builds with debug assertions (the ones
 //! the tests run) honour it: no installed program can be made to write
 //! its screen into a file through its environment.
@@ -43,6 +47,19 @@ pub(crate) struct Facts {
     pub panes: Vec<u64>,
     /// The focused pane's rows.
     pub rows: Vec<String>,
+    /// The window has the keyboard (the shell's own state).
+    pub keyboard: bool,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    /// `splits.focus_follows_mouse` as the window applies it.
+    pub follows: bool,
+    /// The focused pane.
+    pub focused: Option<u64>,
+    /// Each pane the selected tab shows: its id, its box and the box of
+    /// its first cell (column 0, row 0).
+    pub shown_panes: Vec<(u64, [u32; 4], [u32; 4])>,
+    /// The focused pane's selected text.
+    pub selection: Option<String>,
 }
 
 /// One line's value: no line breaks.
@@ -72,6 +89,18 @@ pub(crate) fn text(f: &Facts) -> String {
     for r in &f.rows {
         out.push_str(&format!("row {}\n", one_line(r)));
     }
+    out.push_str(&format!("keyboard {}\n", f.keyboard));
+    out.push_str(&format!("scale {}\n", f.scale));
+    out.push_str(&format!("follows {}\n", f.follows));
+    if let Some(p) = f.focused {
+        out.push_str(&format!("focused {p}\n"));
+    }
+    for (id, r, c) in &f.shown_panes {
+        out.push_str(&format!("pane {id} {} {}\n", rect(*r), rect(*c)));
+    }
+    if let Some(s) = &f.selection {
+        out.push_str(&format!("selection {}\n", one_line(s)));
+    }
     out.push_str("end\n");
     out
 }
@@ -97,8 +126,9 @@ fn folder() -> Option<&'static PathBuf> {
         .as_ref()
 }
 
-/// The facts of `t` as the report says them.
-pub(crate) fn facts(t: &crabitty_core::TerminalWindow) -> Facts {
+/// The facts of `t` as the report says them; `keyboard`: the window has
+/// the keyboard.
+pub(crate) fn facts(t: &crabitty_core::TerminalWindow, keyboard: bool) -> Facts {
     let tabs = t.tabs();
     let active = t.active_tab();
     let layout = t.strip_layout();
@@ -125,16 +155,36 @@ pub(crate) fn facts(t: &crabitty_core::TerminalWindow) -> Facts {
         shown,
         panes: t.pane_ids().into_iter().map(|p| p.0).collect(),
         rows,
+        keyboard,
+        scale: t.geometry().surface.scale.0,
+        follows: t.config().splits.focus_follows_mouse,
+        focused: Some(t.focused_pane().0),
+        shown_panes: t
+            .layout()
+            .panes
+            .iter()
+            .map(|(p, r)| {
+                let cell = t.pane_geometry(*p).map_or([0; 4], |g| g.cell_rect(0, 0));
+                (p.0, *r, cell)
+            })
+            .collect(),
+        selection: t.selection_text(),
     }
 }
 
 /// After a frame of the window with raw handle `hwnd`: its report, when
-/// the test variable is set and what it says changed since `last`.
-pub(crate) fn after_frame(t: &crabitty_core::TerminalWindow, hwnd: isize, last: &mut String) {
+/// the test variable is set and what it says changed since `last`;
+/// `keyboard`: the window has the keyboard.
+pub(crate) fn after_frame(
+    t: &crabitty_core::TerminalWindow,
+    hwnd: isize,
+    keyboard: bool,
+    last: &mut String,
+) {
     let Some(dir) = folder() else {
         return;
     };
-    let report = text(&facts(t));
+    let report = text(&facts(t, keyboard));
     if *last == report {
         return;
     }
@@ -158,7 +208,9 @@ mod tests {
     fn the_report_says_tabs_places_panes_and_rows_and_ends_with_end() {
         // Broken, the test that moves tabs from outside would count the
         // wrong number of tabs, press beside a tab, lose a pane's id, take
-        // a half-written file as whole, or see a line break in a row.
+        // a half-written file as whole, or see a line break in a row; and
+        // the pointer test would read the wrong pane as focused, move the
+        // pointer beside a pane, or miss the selected text.
         let f = Facts {
             id: 7,
             session: false,
@@ -168,6 +220,15 @@ mod tests {
             shown: vec![(0, 11, [10, 0, 120, 36]), (1, 12, [130, 0, 120, 36])],
             panes: vec![3, 4],
             rows: vec!["PS C:\\> echo\r\nok".into()],
+            keyboard: true,
+            scale: 1.5,
+            follows: true,
+            focused: Some(4),
+            shown_panes: vec![
+                (3, [0, 36, 400, 300], [4, 40, 9, 18]),
+                (4, [402, 36, 398, 300], [406, 40, 9, 18]),
+            ],
+            selection: Some("two\nlines".into()),
         };
         assert_eq!(
             text(&f).lines().collect::<Vec<_>>(),
@@ -181,13 +242,20 @@ mod tests {
                 "tab 1 12 130 0 120 36",
                 "panes 3,4",
                 "row PS C:\\> echo  ok",
+                "keyboard true",
+                "scale 1.5",
+                "follows true",
+                "focused 4",
+                "pane 3 0 36 400 300 4 40 9 18",
+                "pane 4 402 36 398 300 406 40 9 18",
+                "selection two lines",
                 "end",
             ]
         );
         let empty = text(&Facts::default());
         assert_eq!(
             empty,
-            "window 0\nsession false\ntabs 0\nstrip 0 0 0 0\npanes \nend\n"
+            "window 0\nsession false\ntabs 0\nstrip 0 0 0 0\npanes \nkeyboard false\nscale 0\nfollows false\nend\n"
         );
     }
 

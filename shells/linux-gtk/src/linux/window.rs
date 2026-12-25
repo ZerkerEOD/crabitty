@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_config::ReloadEvent;
 use crabitty_core::chrome::{CaptionMode, Edge};
+use crabitty_core::input::Modifiers;
 use crabitty_core::instance::WindowRequest;
 use crabitty_core::layout::WindowId;
 use crabitty_core::render::{BackendError, SurfaceSize};
@@ -157,6 +158,9 @@ pub(crate) struct Shell {
     /// Where that press was in the area, logical pixels (the start of a
     /// tab drag, `tab_drag`).
     press_at: Cell<(f64, f64)>,
+    /// Where the last pointer motion was in the area, logical pixels, as
+    /// GTK reported it (smoke tests send the same place again).
+    moved_at: Cell<(f64, f64)>,
     /// The area's click gesture (a tab drag takes its press over).
     click: RefCell<Option<gtk4::GestureClick>>,
     /// The close was decided by the core (`Host::close`): no question.
@@ -296,6 +300,7 @@ impl Shell {
             caption: Cell::new(CaptionMode::System),
             last_press: RefCell::new(None),
             press_at: Cell::new((0.0, 0.0)),
+            moved_at: Cell::new((0.0, 0.0)),
             click: RefCell::new(None),
             closing: Cell::new(false),
             popover: RefCell::new(None),
@@ -1075,17 +1080,7 @@ impl Shell {
         let weak = Rc::downgrade(self);
         motion.connect_motion(move |c, x, y| {
             let Some(s) = weak.upgrade() else { return };
-            let k = s.scale.get();
-            if let Ok(mut st) = s.state.try_borrow_mut() {
-                st.pointer = (x * k, y * k);
-            }
-            s.input(InputEvent::Mouse(MouseInput {
-                kind: MouseInputKind::Motion,
-                x: x * k,
-                y: y * k,
-                mods: input::pointer_mods(c.current_event_state()),
-                clicks: 0,
-            }));
+            s.pointer_moved(x, y, input::pointer_mods(c.current_event_state()));
         });
         let weak = Rc::downgrade(self);
         motion.connect_leave(move |c| {
@@ -1152,6 +1147,38 @@ impl Shell {
             }
         });
         self.area.add_controller(scroll);
+    }
+
+    /// The pointer moved to (`x`, `y`), logical pixels of the area, as
+    /// GTK's motion controller reports it: remembered (the wheel's place)
+    /// and handed to the core in physical pixels. The smoke tests call it
+    /// too, where the display has no pointer (headless cage).
+    pub(crate) fn pointer_moved(self: &Rc<Self>, x: f64, y: f64, mods: Modifiers) {
+        let k = self.scale.get();
+        self.moved_at.set((x, y));
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            st.pointer = (x * k, y * k);
+        }
+        self.input(InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::Motion,
+            x: x * k,
+            y: y * k,
+            mods,
+            clicks: 0,
+        }));
+    }
+
+    /// The last pointer motion again, at the very same place (smoke tests:
+    /// a motion event that is not a move, as a toolkit may send one).
+    pub(crate) fn pointer_again(self: &Rc<Self>) {
+        let (x, y) = self.moved_at.get();
+        self.pointer_moved(x, y, Modifiers::NONE);
+    }
+
+    /// The scale from the area's logical pixels to the core's physical
+    /// ones (smoke tests).
+    pub(crate) fn pointer_scale(&self) -> f64 {
+        self.scale.get()
     }
 
     fn mouse(self: &Rc<Self>, g: &gtk4::GestureClick, n: i32, x: f64, y: f64, press: bool) {

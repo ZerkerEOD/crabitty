@@ -8,13 +8,15 @@
 //! limit: `Failed` with the reason), then `SessionLayout::apply`, then
 //! `IntentResult { Applied { rev } }`, the new `LayoutUpdate` at that
 //! revision, `PaneMeta` for new panes, and stream changes. The layout
-//! refuses per-session limits itself (its rules carry them).
+//! refuses per-session limits itself (its rules carry them). A navigation
+//! intent that leaves the layout as it was is answered `Applied` at the
+//! current revision, and nothing is published.
 
 use std::time::Instant;
 
 use crabitty_core::jobs::TypingFacts;
 use crabitty_core::layout::PaneId as CorePane;
-use crabitty_core::session_layout::{Effect, IntentCtx, IntentError, LayoutRules};
+use crabitty_core::session_layout::{Effect, IntentCtx, IntentError, LayoutRules, SessionLayout};
 use crabitty_session_proto::ids::{IntentId, PaneId, SessionId};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, RestoreHow};
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, ViewMode};
@@ -197,7 +199,17 @@ impl Actor {
             self.intent_result(conn, id, IntentOutcome::Failed(m));
             return;
         }
+        // A navigation may change nothing (the focused pane focused again,
+        // the active tab chosen again): kept to compare after applying.
+        let before = if is_navigation(intent) {
+            self.sessions.get(&sid).map(|s| s.layout.clone())
+        } else {
+            None
+        };
         match self.apply_layout(sid, intent) {
+            Ok(fx) if fx.is_empty() && self.layout_unchanged(sid, before.as_ref()) => {
+                self.unchanged(conn, id, sid);
+            }
             Ok(fx) => {
                 let new = self.carry_out(sid, fx);
                 if let Intent::SetMonitor { pane, .. } = intent {
@@ -236,6 +248,24 @@ impl Actor {
         let rev = self.sessions.get(&sid).map_or(0, |s| s.rev + 1);
         self.intent_result(conn, id, IntentOutcome::Applied { rev });
         self.after_change(sid, &new);
+    }
+
+    /// Whether the session's layout equals `before` (a copy taken before a
+    /// navigation intent; `None` when none was taken).
+    fn layout_unchanged(&self, sid: SessionId, before: Option<&SessionLayout>) -> bool {
+        match (before, self.sessions.get(&sid)) {
+            (Some(b), Some(s)) => s.layout == *b,
+            _ => false,
+        }
+    }
+
+    /// A navigation that changed nothing: `Applied` at the session's
+    /// current revision, and nothing else. No revision is added, no
+    /// document goes out, nothing is saved and no program gets a focus
+    /// report: a window that follows the pointer sends such intents often.
+    fn unchanged(&self, conn: ConnId, id: IntentId, sid: SessionId) {
+        let rev = self.sessions.get(&sid).map_or(0, |s| s.rev);
+        self.intent_result(conn, id, IntentOutcome::Applied { rev });
     }
 
     pub(crate) fn after_change(&mut self, sid: SessionId, new: &[PaneId]) {
@@ -514,6 +544,72 @@ mod tests {
             0
         );
         assert_eq!(new_panes_upper_bound(&Intent::ToggleTraySeen, &three), 0);
+    }
+
+    #[test]
+    fn navigation_is_exactly_the_four_moves_of_tab_and_focus() {
+        // Broken, this shows an intent that changes the session counted as
+        // navigation (so a change could go unpublished), or one of the four
+        // left out (so a focus move that changes nothing still publishes).
+        use crabitty_session_proto::intent::Dir;
+        let all = [
+            Intent::NewTab(Launch::default()),
+            Intent::Split {
+                pane: WP(1),
+                axis: Axis::Vertical,
+                launch: Launch::default(),
+            },
+            Intent::DuplicateTab { tab: WT(1) },
+            Intent::CloseTab {
+                tab: WT(1),
+                confirmed: true,
+            },
+            Intent::ClosePane {
+                pane: WP(1),
+                confirmed: true,
+            },
+            Intent::GotoTab { tab: WT(1) },
+            Intent::MoveTab {
+                tab: WT(1),
+                index: 0,
+            },
+            Intent::RenameTab {
+                tab: WT(1),
+                name: None,
+            },
+            Intent::FocusPane { pane: WP(1) },
+            Intent::FocusDirection { dir: Dir::Left },
+            Intent::CyclePane { forward: false },
+            Intent::ResizePane { dir: Dir::Up },
+            Intent::Equalize { tab: WT(1) },
+            Intent::ToggleZoom { tab: WT(1) },
+            Intent::Park {
+                pane: WP(1),
+                reason: ParkReason::User,
+            },
+            Intent::RestoreParked {
+                selector: TaskSelector::Last,
+                how: RestoreHow::Tab,
+            },
+            Intent::ToggleTraySeen,
+            Intent::RespawnPane { pane: WP(1) },
+            Intent::PaneToTab { pane: WP(1) },
+            Intent::SwapPane {
+                pane: WP(1),
+                dir: Dir::Right,
+            },
+            Intent::RenameSession { name: "s".into() },
+        ];
+        let nav: Vec<&Intent> = all.iter().filter(|i| is_navigation(i)).collect();
+        assert_eq!(
+            nav,
+            [
+                &Intent::GotoTab { tab: WT(1) },
+                &Intent::FocusPane { pane: WP(1) },
+                &Intent::FocusDirection { dir: Dir::Left },
+                &Intent::CyclePane { forward: false },
+            ]
+        );
     }
 
     #[test]

@@ -2063,6 +2063,85 @@ mod tests {
         );
     }
 
+    /// Whether a drained stream holds a layout document.
+    fn has_layout_update(events: &[TestEvent]) -> bool {
+        events.iter().any(|e| {
+            matches!(
+                e,
+                TestEvent::Msg(Message::Control(ControlMsg::LayoutUpdate { .. }))
+            )
+        })
+    }
+
+    #[test]
+    fn a_navigation_that_changes_nothing_sends_no_document() {
+        // Broken, this shows a window that follows the pointer making the
+        // session daemon publish a new revision (to every client, to disk,
+        // with focus reports) each time it focuses the pane that already
+        // has the focus, or a real focus change no longer published.
+        let td = scripted();
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 80, 24);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(80, 24));
+        let p = first_pane(&a.doc);
+        let out = intent(
+            &a_conn,
+            1,
+            Intent::Split {
+                pane: p,
+                axis: Axis::Horizontal,
+                launch: Launch::default(),
+            },
+        );
+        let IntentOutcome::Applied { rev } = out else {
+            panic!("{out:?}")
+        };
+        let doc = layout_update(&a_conn);
+        assert_eq!(doc.rev, rev);
+        assert_eq!(layout_update(&b_conn).rev, rev);
+        let _ = a_conn.drain(Q);
+        let _ = b_conn.drain(Q);
+        let tab = doc.active_tab;
+        let focused = doc
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .map(|t| t.focused)
+            .expect("the active tab");
+        assert_ne!(focused, p, "the split focuses the new pane");
+
+        // The focused pane focused again: the current revision, no document.
+        assert_eq!(
+            intent(&a_conn, 2, Intent::FocusPane { pane: focused }),
+            IntentOutcome::Applied { rev }
+        );
+        assert!(!has_layout_update(&a_conn.drain(Q)), "a: FocusPane");
+        assert!(!has_layout_update(&b_conn.drain(Q)), "b: FocusPane");
+        // The active tab chosen again: the same.
+        assert_eq!(
+            intent(&a_conn, 3, Intent::GotoTab { tab }),
+            IntentOutcome::Applied { rev }
+        );
+        assert!(!has_layout_update(&a_conn.drain(Q)), "a: GotoTab");
+        assert!(!has_layout_update(&b_conn.drain(Q)), "b: GotoTab");
+
+        // A real focus change: the next revision, and its document on both.
+        assert_eq!(
+            intent(&a_conn, 4, Intent::FocusPane { pane: p }),
+            IntentOutcome::Applied { rev: rev + 1 }
+        );
+        for (c, w) in [(&a_conn, "a"), (&b_conn, "b")] {
+            let d = layout_update(c);
+            assert_eq!(d.rev, rev + 1, "{w}");
+            assert_eq!(
+                d.tabs.iter().find(|t| t.id == tab).map(|t| t.focused),
+                Some(p),
+                "{w}"
+            );
+        }
+    }
+
     #[test]
     fn new_panes_stream_and_parked_panes_stop() {
         use crabitty_session_proto::intent::ParkReason;

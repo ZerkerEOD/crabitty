@@ -1022,6 +1022,87 @@ fn tab_drag_under_headless_cage() {
     check_tab_drag(&run);
 }
 
+/// The pointer scenario's config file (`smoke_pointer.rs`): focus follows
+/// the pointer, set here and not left to the default; a key of the
+/// person's own for `focus_pane:right` (it has no default key). The
+/// scenario switches the setting off itself for its last step.
+fn write_pointer_config(dir: &Path) -> Vec<(&'static str, String)> {
+    std::fs::write(
+        dir.join("config.toml"),
+        "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n\
+         [splits]\nfocus_follows_mouse = true\n\n\
+         [keybinds]\n\"ctrl+shift+l\" = \"focus_pane:right\"\n",
+    )
+    .expect("config");
+    Vec::new()
+}
+
+/// One line per step of the pointer scenario (`smoke_pointer.rs`).
+fn check_pointer(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    assert_eq!(run.want("pointer_config"), "follows=true");
+    let ready = run.want("pointer_ready");
+    assert!(
+        ready.starts_with("split=true left_text=true right_text=true"),
+        "a left and a right pane with their text: {ready}"
+    );
+    assert!(
+        run.want("pointer_places").starts_with("inside=true"),
+        "every place of steps 1 to 5 is in the left pane: {}",
+        run.want("pointer_places")
+    );
+    for (n, want, what) in [
+        (1, "left", "two moves into the left pane give it the focus"),
+        (2, "right", "the key of focus_pane:right moves the focus"),
+        (3, "right", "a motion event at the same place is not a move"),
+        (4, "right", "a move of two pixels does not undo the key's focus"),
+        (5, "left", "a move of 40 pixels gives the left pane the focus"),
+    ] {
+        assert_eq!(
+            run.want(&format!("pointer_step{n}")),
+            format!("focused={want}"),
+            "step {n}: {what}; window active: {}",
+            run.want("window_active")
+        );
+    }
+    assert_eq!(run.want("pointer_off"), "true", "the setting switched off");
+    assert_eq!(
+        run.want("pointer_step6"),
+        "focused=right selection=Some(\"pf-right-42\")",
+        "step 6: one press and drag in the pane without the focus focuses it and selects"
+    );
+}
+
+#[test]
+fn pointer_focus_under_xvfb() {
+    // Broken, this shows the pane under the pointer not taking the focus
+    // when the pointer moves, a still pointer (a repeated motion, a move
+    // of two pixels) undoing a focus change made by a key, or the first
+    // press in a pane without the focus only focusing it (no selection).
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "pointer_focus".into()));
+    let run = run_child_prepared("pointer-x11", XVFB, &env, &write_pointer_config);
+    check_pointer(&run);
+}
+
+#[test]
+fn pointer_focus_under_headless_cage() {
+    // Broken, this shows the same as under X11, through the shell's own
+    // motion handler with each motion repeated at one place (headless
+    // cage has no pointer).
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "pointer_focus".into()));
+    let run = run_child_prepared("pointer-wayland", CAGE, &env, &write_pointer_config);
+    check_pointer(&run);
+}
+
 /// Writes the image escape the images scenario `cat`s: a solid
 /// `IMAGE_W` x `IMAGE_H` RGBA image in the colour the scenario looks for,
 /// transmitted and displayed (`a=T`) in 4096-byte chunks, quiet.

@@ -52,7 +52,7 @@ pub(crate) fn app_hooks(lines: &Lines) -> AppHooks {
 
 /// Where the area's (0, 0) is in the X window, in logical pixels (CSD
 /// shadow and titlebar around it).
-fn area_origin(shell: &Shell) -> (f64, f64) {
+pub(super) fn area_origin(shell: &Shell) -> (f64, f64) {
     let (sx, sy) = shell
         .window
         .native()
