@@ -145,10 +145,13 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 29);
-    let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
+    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 30);
+    let mut want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
+    // The snapshot holds every resolved value, so it keeps the default of
+    // the build that wrote it: focus did not follow the pointer then.
+    want.splits.focus_follows_mouse = false;
     // The fixture is not trivial: it has profiles, a plugin table, colours.
     assert_eq!(want.profile.len(), 2);
     assert_eq!(want.plugin.len(), 1);
@@ -211,6 +214,8 @@ fn a_version_6_snapshot_loads_with_the_phase6_keys_at_their_defaults() {
     want.parking.ctrl_z = false;
     // New windows were ordinary windows then.
     want.sessiond.default_persistent = false;
+    // Focus did not follow the pointer then.
+    want.splits.focus_follows_mouse = false;
     // The fixture sets every Phase 5 table.
     assert_eq!(want.sessiond.host_tags, ["prod", "eu"]);
     assert_eq!(want.notify.rule.entries().len(), 1);
@@ -395,6 +400,54 @@ fn a_version_28_snapshot_is_not_used() {
     let mut old = crabitty_config::SNAPSHOT_MAGIC.to_vec();
     let header = (
         28u32,
+        crabitty_config::SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION").to_owned(),
+        7u64,
+    );
+    old.extend(postcard::to_allocvec(&header).unwrap());
+    old.extend(&body);
+    assert_eq!(decode_snapshot(&old, 7), None);
+    // The same body under today's version is used.
+    assert_eq!(decode_snapshot(&encode_snapshot(7, &c), 7), Some(c));
+}
+
+/// `client.focus_follows_mouse` and the new default of
+/// `splits.focus_follows_mouse` (snapshot version 30) survive the snapshot.
+#[test]
+fn focus_follows_mouse_keys_round_trip_through_the_snapshot() {
+    // Broken, this shows the in-terminal client's choice lost by a fast
+    // start, or the window's setting turned back to the old default: focus
+    // would not follow the pointer (or would) until the background re-read.
+    let c = parse_str(
+        "[splits]\nfocus_follows_mouse = false\n[client]\nfocus_follows_mouse = true\n",
+        Layer::User,
+    )
+    .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+    .config;
+    assert!(!c.splits.focus_follows_mouse);
+    assert!(c.client.focus_follows_mouse);
+    let bytes = encode_snapshot(4, &c);
+    assert_eq!(decode_snapshot(&bytes, 4), Some(c));
+    let d = Config::default();
+    assert!(d.splits.focus_follows_mouse);
+    assert!(!d.client.focus_follows_mouse);
+    assert_eq!(decode_snapshot(&encode_snapshot(4, &d), 4), Some(d));
+}
+
+/// A snapshot of the version before `client.focus_follows_mouse` is not
+/// used: the settings are read from the files again and a new snapshot is
+/// written, which also gives `splits.focus_follows_mouse` its new default.
+#[test]
+fn a_version_29_snapshot_is_not_used() {
+    // Broken, this shows a snapshot written before
+    // `client.focus_follows_mouse` read with today's `[client]`: every
+    // section after it would come from the wrong bytes, and the old
+    // default of `splits.focus_follows_mouse` would stay in force.
+    let c = sample();
+    let body = postcard::to_allocvec(&c).unwrap();
+    let mut old = crabitty_config::SNAPSHOT_MAGIC.to_vec();
+    let header = (
+        29u32,
         crabitty_config::SCHEMA_VERSION,
         env!("CARGO_PKG_VERSION").to_owned(),
         7u64,

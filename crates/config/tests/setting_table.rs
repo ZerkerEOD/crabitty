@@ -236,6 +236,7 @@ const TERMINAL_CLIENT: &[&str] = &[
     "client.status",
     "client.direct_bindings",
     "client.copy_on_select",
+    "client.focus_follows_mouse",
     "client.bell",
     "client.desktop_notifications",
     "client.prefix_keys",

@@ -375,6 +375,10 @@ pub struct Client {
     pub direct_bindings: bool,
     /// Copy text to the clipboard as soon as you finish selecting it.
     pub copy_on_select: bool,
+    /// Give the focus to the pane under the pointer when the pointer moves.
+    /// While this is on, the outer terminal reports every move of the
+    /// pointer.
+    pub focus_follows_mouse: bool,
     /// What a bell in a pane does.
     pub bell: Bell,
     /// Show desktop notifications through the outer terminal while no
@@ -395,6 +399,7 @@ impl Default for Client {
             status: StatusPosition::Bottom,
             direct_bindings: true,
             copy_on_select: true,
+            focus_follows_mouse: false,
             bell: Bell::Forward,
             desktop_notifications: false,
             prefix_keys: BTreeMap::new(),

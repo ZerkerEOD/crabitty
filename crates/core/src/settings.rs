@@ -1758,6 +1758,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "client",
         "Copy on select in terminal",
     ),
+    (
+        "client.focus_follows_mouse",
+        "client",
+        "Focus follows mouse",
+    ),
     ("client.bell", "client", "Bell from a pane"),
     (
         "client.desktop_notifications",
@@ -2890,9 +2895,10 @@ mod tests {
             .collect();
         // 51 keys of Phase 5, the five later ones for programs that
         // control a session, the two limits of programs that follow
-        // screens, the switch that starts the daemon at login and the
-        // daemon's table of status bar commands.
-        assert_eq!(phase5.len(), 60, "{phase5:?}");
+        // screens, the switch that starts the daemon at login, the
+        // daemon's table of status bar commands and the client's focus
+        // following the pointer.
+        assert_eq!(phase5.len(), 61, "{phase5:?}");
         for path in phase5 {
             let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
             let page = pages
@@ -3155,6 +3161,56 @@ mod tests {
             "one sentence: {}",
             row.help
         );
+    }
+
+    /// `client.focus_follows_mouse` has its row on the page of the
+    /// in-terminal client: a toggle, off, applied at once, read by the
+    /// in-terminal client only, its help two plain sentences that say the
+    /// outer terminal then reports every move. Broken, this shows the
+    /// setting missing from the screen, on the window's page, on by
+    /// default, or with help that hides why it is off.
+    #[test]
+    fn the_client_focus_follows_mouse_row() {
+        let m = SettingsModel::build(&Config::default());
+        let row = m
+            .row("client.focus_follows_mouse")
+            .expect("a row for the in-terminal client's key");
+        assert_eq!(row.page, "client");
+        assert_eq!(row.page, m.row("client.copy_on_select").unwrap().page);
+        assert_eq!(row.title, "Focus follows mouse");
+        assert_eq!(row.widget, Widget::Toggle);
+        assert_eq!(row.current, Some(Value::Boolean(false)));
+        assert_eq!(row.default, Some(Value::Boolean(false)));
+        assert_eq!(row.reader, Reader::TerminalClient);
+        assert_eq!(row.when(), When::AtOnce);
+        assert!(row.note.is_none(), "{:?}", row.note);
+        assert!(
+            row.help
+                .starts_with("Give the focus to the pane under the pointer"),
+            "{}",
+            row.help
+        );
+        assert!(row.help.contains("outer terminal"), "{}", row.help);
+        // The window's row is another row on another page.
+        let window = m.row("splits.focus_follows_mouse").unwrap();
+        assert_ne!(window.page, row.page);
+    }
+
+    /// `splits.focus_follows_mouse` is on by default, with help that says
+    /// a still pointer does not take the focus back. Broken, this shows
+    /// the old default (off) or the old help, which promised a focus
+    /// change on any pointer event.
+    #[test]
+    fn the_splits_focus_follows_mouse_row_is_on_by_default() {
+        let m = SettingsModel::build(&Config::default());
+        let row = m.row("splits.focus_follows_mouse").expect("a row");
+        assert_eq!(row.page, m.row("tabs.show").unwrap().page);
+        assert_eq!(row.title, "Focus follows mouse");
+        assert_eq!(row.widget, Widget::Toggle);
+        assert_eq!(row.current, Some(Value::Boolean(true)));
+        assert_eq!(row.default, Some(Value::Boolean(true)));
+        assert_eq!(row.when(), When::AtOnce);
+        assert!(row.help.contains("does not take it back"), "{}", row.help);
     }
 
     /// The status bar, the overview and the right-click rule have their

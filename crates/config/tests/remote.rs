@@ -203,6 +203,9 @@ fn spec_defaults_spelled_out() {
     assert_eq!(c.client.prefix, "ctrl+b");
     assert_eq!(c.client.status, remote::StatusPosition::Bottom);
     assert!(c.client.direct_bindings && c.client.copy_on_select);
+    // Off by default: while on, the outer terminal reports every pointer
+    // move, which a person has to choose.
+    assert!(!c.client.focus_follows_mouse);
     assert_eq!(c.client.bell, remote::Bell::Forward);
     assert!(!c.client.desktop_notifications);
     assert_eq!(
