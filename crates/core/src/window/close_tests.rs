@@ -2540,6 +2540,10 @@ mod handover {
         r.ready(first, "ready");
         r.run("new_tab").expect("a tab");
         let busy = r.w.focused_pane();
+        // Its script runs `stty` in the foreground before it says "ready"
+        // and starts the program that stays: wait for the word first, or
+        // the wait below may see `stty` and the close the gap after it.
+        r.ready(busy, "ready");
         r.until("the program in the foreground", move |r| {
             r.w.pane_by_id(busy)
                 .is_some_and(|p| p.program_running() == Some(true))
@@ -2573,6 +2577,10 @@ mod handover {
         r.ready(first, "ready");
         r.run("split_right").expect("a split");
         let busy = r.w.focused_pane();
+        // Its script runs `stty` in the foreground before it says "ready"
+        // and starts the program that stays: wait for the word first, or
+        // the wait below may see `stty` and the close the gap after it.
+        r.ready(busy, "ready");
         r.until("the program in the foreground", move |r| {
             r.w.pane_by_id(busy)
                 .is_some_and(|p| p.program_running() == Some(true))
