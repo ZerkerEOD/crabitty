@@ -58,6 +58,8 @@ mod plugin_glue;
 #[cfg(test)]
 mod plugin_tests;
 mod plugins;
+#[cfg(test)]
+mod pointer_tests;
 mod promote;
 // Real programs through `/bin/sh`: every Unix.
 #[cfg(all(test, unix))]
@@ -298,13 +300,19 @@ struct MouseState {
     /// Where a tab dragged over this window would land: the x of the
     /// mark in the strip (physical pixels), while one is shown.
     drop_mark: Option<u32>,
-    /// The release of a press that only focused a pane is not passed on
-    /// either.
+    /// The release of a press the window took for itself (an edge marker,
+    /// a link, a job chip, the right-click kept for the menu) is not
+    /// passed on either.
     swallow: Option<MouseButton>,
+    /// The pane a program's own press went to: the motion and the release
+    /// of that button go there, wherever the pointer is by then.
+    held_in: Option<PaneId>,
     /// The pointer position, physical pixels.
     pos: (f64, f64),
     /// The right button while a program reports the mouse (`input`).
     right: input::RightButton,
+    /// What focus follows the pointer needs to know (`input`).
+    hover: input::PointerFocus,
 }
 
 /// Prompt timing from OSC 133 marks (spec section 7.1).

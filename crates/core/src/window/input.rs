@@ -1,7 +1,9 @@
 //! Input routing: keys, IME and paste go to the focused pane; mouse
 //! presses and the wheel to the pane under the pointer (a press in an
-//! unfocused pane only focuses it); presses on the strip and on dividers
-//! are the window's (daily-driver spec sections 3.2, 3.3, 4.2, 14.5).
+//! unfocused pane focuses it and acts there as in a focused one; with
+//! `splits.focus_follows_mouse` the pointer moving into a pane focuses it,
+//! guarded by [`PointerFocus`]); presses on the strip and on dividers are
+//! the window's (daily-driver spec sections 3.2, 3.3, 4.2, 14.5).
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +21,7 @@ use super::{AUTOSCROLL_INTERVAL, AUTOSCROLL_MAX_LINES, strip_controls};
 use super::{BannerKind, CloseTarget, DIVIDER_GRAB, NoHost, ReadPurpose, TerminalWindow};
 use crate::chrome::{CaptionButton, ChromeHit};
 use crate::input::{ImeEvent, KeyInput, MouseInput, MouseInputKind, ScrollInput};
-use crate::layout::{Axis, PaneId};
+use crate::layout::{Axis, PaneId, TabId};
 use crate::selection::{GridPoint, Selection, SelectionMode};
 use crate::{ClipboardKind, ClipboardToken, Host, InputEvent, MenuItem, PointerShape, PromptId};
 
@@ -65,6 +67,96 @@ struct KeptClick {
     pane: PaneId,
     input: MouseInput,
     hit: CellHit,
+}
+
+/// How far the pointer must travel, in logical pixels, from where it
+/// rested when the focus moved without it (a key, a new split, a closed
+/// pane, another tab) before it may take the focus again (our choice; the
+/// surface scale multiplies it as it does [`DIVIDER_GRAB`]).
+pub(super) const HOVER_TRAVEL: f64 = 8.0;
+
+/// How long a session window waits for the session daemon's word on a
+/// focus change the pointer asked for before it no longer counts as on
+/// its way (our choice).
+pub(super) const POINTER_INTENT_WAIT: Duration = Duration::from_secs(1);
+
+/// A focus change the pointer asked a following session window's session
+/// daemon for, not yet answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PendingFocus {
+    /// The pane asked for.
+    pub(super) pane: PaneId,
+    /// When it was asked.
+    pub(super) sent: Instant,
+    /// The layout revision the daemon gave the change, once it answered
+    /// that it applied it.
+    pub(super) rev: Option<u64>,
+}
+
+/// What focus follows the pointer needs between events. The focus the
+/// pointer last saw is compared with the focus at the next pointer event,
+/// so no action has to report a focus change to this code.
+#[derive(Clone, Debug, Default)]
+pub(super) struct PointerFocus {
+    /// The pointer at the last event; `None` before the first event after
+    /// it entered, after it left, and after the surface changed.
+    pub(super) last: Option<(f64, f64)>,
+    /// The last event was at another position than the one before it.
+    pub(super) moved: bool,
+    /// The buttons down, a bit each, from the raw presses and releases;
+    /// cleared when the pointer leaves, when the window loses the
+    /// keyboard and (for the button) when a native menu takes the release.
+    pub(super) buttons: u16,
+    /// The tab and focused pane the pointer last saw or made.
+    pub(super) known: Option<(TabId, PaneId)>,
+    /// Where the pointer rested when the focus moved without it: it takes
+    /// the focus only after travelling more than [`HOVER_TRAVEL`] from
+    /// here.
+    pub(super) anchor: Option<(f64, f64)>,
+    /// A following session window's focus change on its way.
+    pub(super) pending: Option<PendingFocus>,
+    /// The pane the pointer moved into while `pending` was on its way to
+    /// another: asked for once `pending` is answered.
+    pub(super) queued: Option<PaneId>,
+}
+
+impl PendingFocus {
+    /// `pane` asked for at `sent`.
+    pub(super) fn new(pane: PaneId, sent: Instant) -> Self {
+        Self {
+            pane,
+            sent,
+            rev: None,
+        }
+    }
+}
+
+/// The bit of `b` in [`PointerFocus::buttons`].
+fn button_bit(b: MouseButton) -> u16 {
+    let n = match b {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+        MouseButton::WheelUp => 3,
+        MouseButton::WheelDown => 4,
+        MouseButton::WheelLeft => 5,
+        MouseButton::WheelRight => 6,
+        MouseButton::Back => 7,
+        MouseButton::Forward => 8,
+    };
+    1 << n
+}
+
+/// How a pointer event reaches [`TerminalWindow::pane_mouse_as`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    /// In the focused pane (or one a drag or a press began in).
+    Focused,
+    /// The press that focuses the pane; `was` had the focus before it.
+    Focusing { was: PaneId },
+    /// The pointer moving over a pane without the focus: its link and its
+    /// pointer shape, nothing reported to its program.
+    Hover,
 }
 
 /// Whether a right press in a pane whose program reports the mouse opens
@@ -147,6 +239,11 @@ impl TerminalWindow {
     pub fn handle_input(&mut self, host: &mut dyn Host, event: InputEvent) {
         self.plugin_ui_busy();
         self.record_input(&event);
+        // Every pointer event, wherever it goes next, tells focus follows
+        // the pointer where the pointer is and what it holds.
+        if let InputEvent::Mouse(m) = &event {
+            self.pointer_note(m, Instant::now());
+        }
         // The overview takes keys, text and the pointer (`overview`).
         if self.overview_input(host, &event) {
             return;
@@ -164,6 +261,14 @@ impl TerminalWindow {
             InputEvent::Scroll(s) => self.scroll(host, s),
             InputEvent::Focus(f) => {
                 self.focused = f;
+                if !f {
+                    // A release that happens while another window has the
+                    // keyboard may never come here: no button counts as
+                    // held any more.
+                    self.mouse.hover.buttons = 0;
+                    self.mouse.held = None;
+                    self.mouse.held_in = None;
+                }
                 let id = self.focused_pane();
                 self.send_focus(id, f);
                 if f {
@@ -175,8 +280,15 @@ impl TerminalWindow {
         }
     }
 
-    /// Mode 1004 focus report to one pane.
+    /// Mode 1004 focus report to one pane. A following session window
+    /// writes none: the session daemon reports focus to its programs
+    /// itself, from the layout's focused pane and the presence of the
+    /// windows that follow it, so a report of the window's own would reach
+    /// the program a second time.
     pub(super) fn send_focus(&self, id: PaneId, focused: bool) {
+        if self.daemon_reports_focus() {
+            return;
+        }
         if let Some(st) = self.panes.get(&id) {
             let mut out = Vec::new();
             st.with_term(|t| t.encode_focus(focused, &mut out));
@@ -608,6 +720,18 @@ impl TerminalWindow {
             cfg!(target_os = "macos"),
             over_link,
         );
+        // A press of a button whose release never came (it happened in
+        // another window, or a native menu took it): what that press left
+        // behind goes first.
+        if let MouseInputKind::Press(b) = m.kind {
+            if self.mouse.swallow == Some(b) {
+                self.mouse.swallow = None;
+            }
+            if self.mouse.held == Some(b) {
+                self.mouse.held = None;
+                self.mouse.held_in = None;
+            }
+        }
         // The release of a right press the program got goes to the same
         // program, wherever the pointer is now (strip, tray, another pane).
         if let MouseInputKind::Release(MouseButton::Right) = m.kind
@@ -619,6 +743,32 @@ impl TerminalWindow {
                 self.mouse.right.to_program = None;
             }
             return;
+        }
+        // A press a program got: the drag and the release go to the same
+        // program, wherever the pointer is now (another pane, the strip).
+        if let Some(p) = self.mouse.held_in {
+            let held = self.mouse.held;
+            match m.kind {
+                MouseInputKind::Release(b) if held == Some(b) => {
+                    if self.pane_state(p).is_some() {
+                        self.pane_mouse(host, p, m);
+                    }
+                    self.mouse.held_in = None;
+                    if self.mouse.held == Some(b) {
+                        self.mouse.held = None;
+                    }
+                    return;
+                }
+                // While a button is down; a drag whose release was lost
+                // (`pointer_note` forgot its button) is not followed.
+                MouseInputKind::Motion
+                    if self.mouse.hover.buttons != 0 && self.pane_state(p).is_some() =>
+                {
+                    self.pane_mouse(host, p, m);
+                    return;
+                }
+                _ => {}
+            }
         }
         // A selection or a divider drag that began in a pane keeps every
         // mouse event until its release, wherever the pointer is by then:
@@ -710,27 +860,206 @@ impl TerminalWindow {
         };
         if target != focused {
             match m.kind {
-                // A click to focus is not passed to the program (our
-                // choice, spec section 3.2). A right-click focuses the
-                // pane and opens the menu, as it would in a pane that had
-                // the focus; where it would go to the program it only
-                // focuses.
-                MouseInputKind::Press(b) => {
-                    self.focus_pane(host, target);
-                    if b == MouseButton::Right && self.right_press_menu_in(target, m.mods) {
-                        self.pane_mouse(host, target, m);
-                        return;
-                    }
-                    self.mouse.swallow = Some(b);
+                // The press that focuses a pane acts there as in a focused
+                // pane: it selects, pastes, opens a link or the menu, or
+                // goes to a program that uses the mouse, its release too.
+                // The focus moves first, so that nothing the focus change
+                // does undoes what the press starts.
+                MouseInputKind::Press(_) => {
+                    let was = focused;
+                    self.pointer_focus(host, target);
+                    self.pane_mouse_as(host, target, m, Entry::Focusing { was });
                     return;
                 }
-                MouseInputKind::Motion if self.config.splits.focus_follows_mouse => {
-                    self.focus_pane(host, target);
+                MouseInputKind::Motion => {
+                    if self.hover_may_focus(target) {
+                        self.pointer_focus(host, target);
+                    }
+                    // Not focused (the setting is off, a guard held, or a
+                    // session window waits for its document): the pane's
+                    // link and pointer shape only.
+                    if self.focused_pane() != target {
+                        self.pane_mouse_as(host, target, m, Entry::Hover);
+                        return;
+                    }
                 }
                 _ => return,
             }
         }
         self.pane_mouse(host, target, m);
+    }
+
+    /// Notes one pointer event for focus follows the pointer, before
+    /// anything else sees it: where the pointer is, whether it really
+    /// moved, which buttons are down, and whether the focus moved without
+    /// the pointer since the last event (then the pointer waits until it
+    /// has travelled [`HOVER_TRAVEL`] from where it rested).
+    pub(super) fn pointer_note(&mut self, m: &MouseInput, now: Instant) {
+        let focus = (self.active_tab(), self.focused_pane());
+        let scale = f64::from(self.renderer.geometry().surface.scale.0);
+        let h = &mut self.mouse.hover;
+        if let Some(p) = h.pending {
+            if p.pane == focus.1 {
+                h.pending = None;
+            } else if now.saturating_duration_since(p.sent) > POINTER_INTENT_WAIT {
+                // Never answered: the pointer did not move the focus, and
+                // the focus did not move under it either.
+                h.pending = None;
+                h.known = Some(focus);
+            }
+        }
+        if h.pending.is_none() && h.known != Some(focus) {
+            h.anchor = h.last;
+            h.known = Some(focus);
+        }
+        // Windows reports a pointer that left at (0, 0): never a position.
+        if m.kind == MouseInputKind::Leave {
+            h.last = None;
+            h.moved = false;
+            h.buttons = 0;
+            return;
+        }
+        let at = (m.x, m.y);
+        h.moved = h.last.is_some_and(|l| l != at);
+        h.last = Some(at);
+        match m.kind {
+            MouseInputKind::Press(b) => h.buttons |= button_bit(b),
+            MouseInputKind::Release(b) => h.buttons &= !button_bit(b),
+            _ => {}
+        }
+        if h.moved
+            && let Some(a) = h.anchor
+            && (a.0 - at.0).hypot(a.1 - at.1) > HOVER_TRAVEL * scale
+        {
+            h.anchor = None;
+        }
+    }
+
+    /// Whether the pointer that moved into `target` takes the focus now:
+    /// the setting is on; the pointer really moved; no button is held and
+    /// no drag is on; the window has the keyboard and nothing else has the
+    /// keyboard or the pointer; after a focus change that did not come
+    /// from the pointer it has travelled far enough. A following session
+    /// window waiting for its answer about another pane remembers
+    /// `target` for later instead.
+    pub(super) fn hover_may_focus(&mut self, target: PaneId) -> bool {
+        if !self.config.splits.focus_follows_mouse || !self.mouse.hover.moved {
+            return false;
+        }
+        // The press states (`swallow`, `held`, `held_in`, the right press
+        // that went to the program) are live only while their button is
+        // down, which `buttons` says; a release lost with the pointer or
+        // the keyboard leaving does not stop focus following for ever.
+        let m = &self.mouse;
+        if m.hover.buttons != 0
+            || m.selecting.is_some()
+            || m.divider.is_some()
+            || m.tab_drag.is_some()
+            || m.drop_mark.is_some()
+            || m.right.control_click
+            || self.tray_ui.pressed.is_some()
+        {
+            return false;
+        }
+        if !self.focused
+            || self.palette.is_some()
+            || self.search_has_keyboard()
+            || self.preedit.is_some()
+            || self.overview.is_some()
+            || self.views.active().is_some()
+            || self.handover_busy()
+            || self.session_held().is_some()
+            || self.session.as_ref().is_some_and(|s| s.end.is_some())
+        {
+            return false;
+        }
+        if self.mouse.hover.anchor.is_some() {
+            return false;
+        }
+        if let Some(p) = self.mouse.hover.pending
+            && p.pane != target
+        {
+            self.mouse.hover.queued = Some(target);
+            return false;
+        }
+        true
+    }
+
+    /// Asks for the pane the pointer moved into while another focus change
+    /// was on its way, once nothing is: if the pointer is still over it and
+    /// it does not have the focus.
+    pub(super) fn pointer_queue(&mut self, host: &mut dyn Host) {
+        if self.mouse.hover.pending.is_some() {
+            return;
+        }
+        let Some(q) = self.mouse.hover.queued.take() else {
+            return;
+        };
+        let Some((x, y)) = self.mouse.hover.last else {
+            return;
+        };
+        if self.layout().pane_at(x, y) == Some(q)
+            && self.focused_pane() != q
+            && self.hover_may_focus(q)
+        {
+            self.pointer_focus(host, q);
+        }
+    }
+
+    /// The session daemon's answer to the focus change the pointer asked
+    /// for `pane`: no word is shown whatever it says. Applied at a
+    /// revision the window has (the answer to a change of nothing), or
+    /// refused: it is no longer on its way. Applied at a newer revision:
+    /// on its way until that document.
+    pub(super) fn pointer_outcome(
+        &mut self,
+        host: &mut dyn Host,
+        pane: PaneId,
+        outcome: &crabitty_session_proto::intent::IntentOutcome,
+    ) {
+        use crabitty_session_proto::intent::IntentOutcome;
+        let current = self.session.as_ref().map_or(0, |s| s.rev);
+        let Some(p) = self.mouse.hover.pending.as_mut().filter(|p| p.pane == pane) else {
+            return;
+        };
+        if let IntentOutcome::Applied { rev } = outcome
+            && *rev > current
+        {
+            p.rev = Some(*rev);
+            return;
+        }
+        self.mouse.hover.pending = None;
+        // The focus did not move: the pointer saw it where it is.
+        self.mouse.hover.known = Some((self.active_tab(), self.focused_pane()));
+        self.pointer_queue(host);
+    }
+
+    /// A layout document arrived (revision `rev`; the focus was `before`
+    /// and is `after`): the pointer's focus change is no longer on its way
+    /// when the document has its revision, gives the focus to its pane, or
+    /// moved the focus elsewhere. In the last case the pane the pointer
+    /// moved into meanwhile is forgotten (the pointer waits for travel);
+    /// otherwise it is asked for now.
+    pub(super) fn pointer_document(
+        &mut self,
+        host: &mut dyn Host,
+        rev: u64,
+        before: PaneId,
+        after: PaneId,
+    ) {
+        let Some(p) = self.mouse.hover.pending else {
+            return;
+        };
+        let reached = p.rev.is_some_and(|r| rev >= r);
+        if after != p.pane && before == after && !reached {
+            return;
+        }
+        self.mouse.hover.pending = None;
+        if after != p.pane && before != after {
+            self.mouse.hover.queued = None;
+        } else {
+            self.pointer_queue(host);
+        }
     }
 
     /// Moves a divider being dragged to the pointer, in whole cells; the
@@ -1062,15 +1391,32 @@ impl TerminalWindow {
     }
 
     /// Shows the pane menu of `id`, with why each greyed move cannot be
-    /// done.
-    fn show_context_menu(&self, host: &mut dyn Host, id: PaneId, x: f64, y: f64) {
+    /// done. The native menu takes the release of the press that opened
+    /// it: that button no longer counts as held.
+    fn show_context_menu(&mut self, host: &mut dyn Host, id: PaneId, x: f64, y: f64) {
         let items = self.context_menu(id);
         let tips = self.move_tips(&items);
+        self.mouse.hover.buttons &= !button_bit(MouseButton::Right);
+        if self.mouse.right.control_click {
+            // macOS: the button really down is the main one.
+            self.mouse.hover.buttons &= !button_bit(MouseButton::Left);
+        }
         host.show_menu_tipped(&items, &tips, x, y);
     }
 
     /// Mouse input inside one pane (the Phase 2 rules).
     pub(super) fn pane_mouse(&mut self, host: &mut dyn Host, id: PaneId, m: MouseInput) {
+        self.pane_mouse_as(host, id, m, Entry::Focused);
+    }
+
+    /// Mouse input inside one pane, reached as `entry` says.
+    pub(super) fn pane_mouse_as(
+        &mut self,
+        host: &mut dyn Host,
+        id: PaneId,
+        m: MouseInput,
+        entry: Entry,
+    ) {
         let g = self.pane_geom(id);
         let hit = g.cell_at(m.x, m.y);
         if matches!(m.kind, MouseInputKind::Motion | MouseInputKind::Press(_))
@@ -1082,6 +1428,11 @@ impl TerminalWindow {
         if self.pointer == PointerShape::Hidden || m.kind == MouseInputKind::Motion {
             let want = self.pointer_for_modes(id);
             self.set_pointer(host, want);
+        }
+        // A pane without the focus under a moving pointer: nothing reaches
+        // its program.
+        if entry == Entry::Hover {
+            return;
         }
         // A click on a link with the modifier held opens it (spec 14.2),
         // before selection and mouse reporting; its release is not passed
@@ -1099,10 +1450,16 @@ impl TerminalWindow {
             self.mouse.swallow = None;
             return;
         }
-        // A click on the banner dismisses it.
+        // A click on the banner dismisses it. The banner shows over the
+        // pane that had the focus: a press that focuses another pane acts
+        // there and leaves the banner.
+        let banner_pane = match entry {
+            Entry::Focusing { was } => was,
+            _ => self.focused_pane(),
+        };
         if let MouseInputKind::Press(_) = m.kind
             && hit.row == g.first.1
-            && id == self.focused_pane()
+            && id == banner_pane
             && self.banner.is_some()
         {
             self.banner = None;
@@ -1175,17 +1532,6 @@ impl TerminalWindow {
             }
             _ => {}
         }
-    }
-
-    /// Whether a right press in `pane` with `mods` held opens the window's
-    /// menu: always where the pane's program does not report the mouse,
-    /// otherwise as `mouse.right_click` says.
-    fn right_press_menu_in(&self, pane: PaneId, mods: Modifiers) -> bool {
-        self.tracking(pane).0 == MouseTracking::Off
-            || right_press_opens_menu(
-                self.config.mouse.right_click,
-                mods.contains(Modifiers::SHIFT),
-            )
     }
 
     /// The right button in a pane whose program reports the mouse
@@ -1448,11 +1794,13 @@ impl TerminalWindow {
         let (kind, button) = match m.kind {
             MouseInputKind::Press(b) => {
                 self.mouse.held = Some(b);
+                self.mouse.held_in = Some(id);
                 (MouseEventKind::Press, Some(b))
             }
             MouseInputKind::Release(b) => {
                 if self.mouse.held == Some(b) {
                     self.mouse.held = None;
+                    self.mouse.held_in = None;
                 }
                 (MouseEventKind::Release, Some(b))
             }
@@ -1645,6 +1993,8 @@ impl TerminalWindow {
         self.awaiting_surface = false;
         self.sync_grid();
         self.ime_area = None;
+        // The panes moved under the pointer: its next event only places it.
+        self.mouse.hover.last = None;
         let h = self.strip_height_now();
         let bar = self.bar_height_now();
         if h != self.strip_height || bar != self.bar.height {
