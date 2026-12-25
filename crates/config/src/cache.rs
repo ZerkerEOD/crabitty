@@ -425,7 +425,7 @@ mod v6 {
         keybinds: BTreeMap<String, ActionRef>,
         session: m::Session,
         sessiond: Sessiond,
-        client: m::Client,
+        client: super::Client29,
         notify: Notify,
         relay: m::Relay,
         tmux: m::Tmux,
@@ -528,7 +528,7 @@ mod v6 {
                 session: c.session,
                 sessions: m::Sessions::default(),
                 sessiond: c.sessiond.into(),
-                client: c.client,
+                client: c.client.into(),
                 notify: c.notify.into(),
                 relay: c.relay,
                 tmux: c.tmux,
@@ -537,6 +537,35 @@ mod v6 {
                 sync: m::SettingsSync::default(),
                 sharing: m::Sharing::default(),
             }
+        }
+    }
+}
+
+/// `[client]` up to snapshot version 29: without `focus_follows_mouse`.
+#[derive(Deserialize)]
+struct Client29 {
+    prefix: String,
+    status: crate::model::StatusPosition,
+    direct_bindings: bool,
+    copy_on_select: bool,
+    bell: crate::model::Bell,
+    desktop_notifications: bool,
+    prefix_keys: std::collections::BTreeMap<String, crate::model::ClientAction>,
+    caps: crate::model::ClientCaps,
+}
+
+impl From<Client29> for crate::model::Client {
+    fn from(c: Client29) -> Self {
+        Self {
+            prefix: c.prefix,
+            status: c.status,
+            direct_bindings: c.direct_bindings,
+            copy_on_select: c.copy_on_select,
+            bell: c.bell,
+            desktop_notifications: c.desktop_notifications,
+            prefix_keys: c.prefix_keys,
+            caps: c.caps,
+            ..Self::default()
         }
     }
 }

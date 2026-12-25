@@ -157,6 +157,11 @@ fn every_key_of_the_spec_block_is_a_setting_with_the_default_value() {
         if s.path == "sessiond.status_command" || s.path.starts_with("sessiond.status_command.") {
             continue;
         }
+        // Focus that follows the pointer in the in-terminal client, added
+        // later (`spec_defaults_spelled_out` checks its default).
+        if s.path == "client.focus_follows_mouse" {
+            continue;
+        }
         if phase5 && !example {
             assert!(
                 leaves.iter().any(|l| l == s.path),
