@@ -120,6 +120,17 @@ pub struct WindowFacts {
     pub frames: u64,
     /// The strip shows the mark that programs control the session.
     pub control_mark: bool,
+    /// The focused pane's id.
+    pub focused_pane: u64,
+    /// Each pane the selected tab shows, with its rectangle (x, y,
+    /// width, height in physical pixels of the surface), in tree order.
+    pub pane_rects: Vec<(u64, [u32; 4])>,
+    /// The focused pane's selected text, as copy would take it.
+    pub selection: Option<String>,
+    /// Physical pixels per point of the surface.
+    pub scale: f64,
+    /// `splits.focus_follows_mouse` as the window applies it.
+    pub focus_follows_mouse: bool,
 }
 
 /// Every window. Call on the main thread ([`on_main`]).
@@ -181,6 +192,11 @@ pub fn windows() -> Vec<WindowFacts> {
                     number,
                     frames,
                     control_mark: t.shows_controls_mark(),
+                    focused_pane: t.focused_pane().0,
+                    pane_rects: t.layout().panes.iter().map(|(p, r)| (p.0, *r)).collect(),
+                    selection: t.selection_text(),
+                    scale: f64::from(t.geometry().surface.scale.0),
+                    focus_follows_mouse: t.config().splits.focus_follows_mouse,
                 })
             })
             .flatten()
@@ -414,6 +430,107 @@ pub fn drag_to(key: u64, x: f64, y: f64) -> bool {
 /// Call on the main thread.
 pub fn release_at(key: u64, x: f64, y: f64) -> bool {
     left_mouse(key, LEFT_UP, x, y)
+}
+
+/// `NSEventTypeMouseMoved`.
+const MOUSE_MOVED: usize = 5;
+
+/// Moves the pointer to (`x`, `y`) physical pixels of window `key`'s
+/// surface with no button held: a mouse-moved event made as AppKit makes
+/// it, handed to the view as AppKit hands the key window one
+/// (`mouseMoved:`). Whether it was handed over. Call on the main thread.
+pub fn mouse_moved(key: u64, x: f64, y: f64) -> bool {
+    let Some(c) = window::cell(key) else {
+        return false;
+    };
+    let scale = crate::geometry::scale(sys::backing_scale(&c.window));
+    let local = NSPoint::new(
+        crate::geometry::points(x, scale),
+        crate::geometry::points(y, scale),
+    );
+    let number = sys::window_number(&c.window);
+    // SAFETY: as in `click`, with `clickCount` 0 and `pressure` 0 for a
+    // move; NSResponder.h `-mouseMoved:` takes the event (the view
+    // defines it).
+    unsafe {
+        let at: NSPoint =
+            msg_send![&*c.view, convertPoint: local, toView: Option::<&AnyObject>::None];
+        let e: Option<Retained<AnyObject>> = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: MOUSE_MOVED,
+            location: at,
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: number,
+            context: Option::<&AnyObject>::None,
+            eventNumber: 0isize,
+            clickCount: 0isize,
+            pressure: 0.0f32
+        ];
+        let Some(e) = e else {
+            return false;
+        };
+        let _: () = msg_send![&*c.view, mouseMoved: &*e];
+        true
+    }
+}
+
+/// Makes window `key` the key window (the one that has the keyboard and
+/// gets the mouse's moves). Call on the main thread.
+pub fn make_key(key: u64) {
+    if let Some(c) = window::cell(key) {
+        sys::window_action(&c.window, sel!(makeKeyAndOrderFront:));
+    }
+}
+
+/// Where `text` stands alone on a row of pane `pane` of window `key`: the
+/// middle of the left edge of its first cell and of the right edge of its
+/// last cell, physical pixels of the surface. Call on the main thread.
+pub fn text_span(key: u64, pane: u64, text: &str) -> Option<((f64, f64), (f64, f64))> {
+    window::with_shell(key, |s| {
+        let t = s.terminal()?;
+        let id = crabitty_core::layout::PaneId(pane);
+        let row = {
+            let p = t.pane_by_id(id)?.lock();
+            (0..p.size().rows).find(|r| {
+                p.grid()
+                    .active_row(*r)
+                    .is_some_and(|x| x.text().trim_end() == text)
+            })?
+        };
+        let g = t.pane_geometry(id)?;
+        let last = u16::try_from(text.chars().count().checked_sub(1)?).ok()?;
+        let (a, b) = (g.cell_rect(0, row), g.cell_rect(last, row));
+        Some((
+            (f64::from(a[0]) + 1.0, f64::from(a[1]) + f64::from(a[3]) / 2.0),
+            (
+                f64::from(b[0] + b[2]) - 1.0,
+                f64::from(b[1]) + f64::from(b[3]) / 2.0,
+            ),
+        ))
+    })
+    .flatten()
+}
+
+/// The rows of pane `pane` of window `key`, trailing spaces removed.
+/// Call on the main thread.
+pub fn pane_rows(key: u64, pane: u64) -> Vec<String> {
+    window::with_shell(key, |s| {
+        let t = s.terminal()?;
+        let p = t.pane_by_id(crabitty_core::layout::PaneId(pane))?.lock();
+        Some(
+            (0..p.size().rows)
+                .map(|r| {
+                    p.grid()
+                        .active_row(r)
+                        .map(|x| x.text().trim_end().to_owned())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        )
+    })
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// What window `key`'s surface holds (tests): its size in physical

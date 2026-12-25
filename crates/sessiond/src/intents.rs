@@ -263,7 +263,7 @@ impl Actor {
     /// current revision, and nothing else. No revision is added, no
     /// document goes out, nothing is saved and no program gets a focus
     /// report: a window that follows the pointer sends such intents often.
-    fn unchanged(&mut self, conn: ConnId, id: IntentId, sid: SessionId) {
+    fn unchanged(&self, conn: ConnId, id: IntentId, sid: SessionId) {
         let rev = self.sessions.get(&sid).map_or(0, |s| s.rev);
         self.intent_result(conn, id, IntentOutcome::Applied { rev });
     }

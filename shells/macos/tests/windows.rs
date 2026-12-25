@@ -14,7 +14,9 @@
 //! file, and a cursor shape chosen in Settings drawn by the window, and
 //! (`moves_plain`, `moves_sessions`, `drag`) tabs moved between two windows
 //! by the menu bar's action and by a drag, with the menu bar's moving items
-//! greyed where they cannot run.
+//! greyed where they cannot run, and (`pointer_focus`) the pane under
+//! the pointer taking the focus, guarded against a still pointer, and the
+//! first press in a pane without the focus selecting at once.
 //!
 //! Built as `tests/app.rs` is: a test of its own `main` (AppKit needs the
 //! main thread), each step a child process of this executable with a
@@ -90,6 +92,7 @@ mod mac {
                 "moves_plain" => moves(false),
                 "moves_sessions" => moves(true),
                 "drag" => drag(),
+                "pointer_focus" => pointer_focus(),
                 other => say("unknown_step", other),
             }
             say("exiting", "");
@@ -1062,6 +1065,208 @@ mod mac {
         );
         testing::on_main(|| tw::script_tab_drags(false));
         close_all();
+    }
+
+    // --------------------------------------------------- pointer focus
+
+    /// The text the left and the right pane show (`echo`'s output: the
+    /// typed line holds `echo` before it).
+    const LEFT_TEXT: &str = "pfleft";
+    const RIGHT_TEXT: &str = "pfright";
+
+    /// `kVK_F8` and the character AppKit gives it (`NSF8FunctionKey`).
+    const F8: (u16, &str) = (0x64, "\u{F70B}");
+
+    /// Says step `n` of the pointer scenario with the pane that has the
+    /// focus, once `want` has it or the wait is over (`None`: after a
+    /// pause, for a step where nothing is to change).
+    fn pointer_step(key: u64, n: u8, want: Option<u64>, left: u64, right: u64) {
+        let focused = || window_of(key).map(|w| w.focused_pane);
+        match want {
+            Some(p) => {
+                let _ = wait(Duration::from_secs(6), || focused() == Some(p));
+            }
+            None => std::thread::sleep(Duration::from_millis(400)),
+        }
+        let name = match focused() {
+            Some(p) if p == left => "left".to_owned(),
+            Some(p) if p == right => "right".to_owned(),
+            other => format!("{other:?}"),
+        };
+        say(&format!("pointer_step{n}"), format!("focused={name}"));
+    }
+
+    /// Focus that follows the pointer, in a window split into a left and a
+    /// right pane with known text in each: two moves into the left pane
+    /// give it the focus; F8 (`focus_pane:right` in the configuration)
+    /// gives it to the right one; a move to the same place and a move of
+    /// two points keep it there; a move of 40 points in the left pane
+    /// takes it back; then, with the setting off, one press over the
+    /// right pane's text, a drag and the release focus that pane and
+    /// select its text. Moves are mouse-moved events handed to the view of
+    /// the key window, as AppKit hands them; the press, drag and release
+    /// are the left-button events of `drag`.
+    ///
+    /// Broken, this shows the pane under the pointer not taking the focus,
+    /// a still pointer undoing a focus change made by a key, or the first
+    /// press in a pane without the focus only focusing it.
+    fn pointer_focus() {
+        let Some(a) = ready() else {
+            say("pointer_error", "no window");
+            return;
+        };
+        let key = a.key;
+        testing::on_main(move || testing::make_key(key));
+        say(
+            "pointer_config",
+            format!("follows={}", a.focus_follows_mouse),
+        );
+        testing::on_main(|| testing::type_line("clear; echo pfleft"));
+        let left_text = wait(Duration::from_secs(15), || {
+            window_of(key).is_some_and(|w| w.rows.iter().any(|r| r == LEFT_TEXT))
+        });
+        testing::on_main(move || pt::perform(key, "split_right"));
+        let split = wait(Duration::from_secs(30), || {
+            window_of(key).is_some_and(|w| w.pane_rects.len() == 2 && at_prompt(&w))
+        });
+        testing::on_main(|| testing::type_line("clear; echo pfright"));
+        let right_text = wait(Duration::from_secs(15), || {
+            window_of(key).is_some_and(|w| w.rows.iter().any(|r| r == RIGHT_TEXT))
+        });
+        testing::on_main(move || testing::make_key(key));
+        std::thread::sleep(Duration::from_millis(300));
+        let w = window_of(key).unwrap_or_default();
+        let mut rects = w.pane_rects.clone();
+        rects.sort_by_key(|(_, r)| r[0]);
+        let (Some(&(left, l)), Some(&(right, _))) = (rects.first(), rects.get(1)) else {
+            say("pointer_error", format!("no split: {rects:?}"));
+            close_all();
+            return;
+        };
+        say(
+            "pointer_ready",
+            format!(
+                "split={split} left_text={left_text} right_text={right_text} key_window={}",
+                w.key_window
+            ),
+        );
+        // Physical pixels; the distances are points times the scale.
+        let s = w.scale.max(0.01);
+        let [lx, ly, lw, lh] = l.map(f64::from);
+        let p1 = (lx + lw * 0.2, ly + lh * 0.5);
+        let p2 = (p1.0 + 30.0 * s, p1.1);
+        let p4 = (p2.0 + 2.0 * s, p2.1 + 2.0 * s);
+        let p5 = (p2.0 + 40.0 * s, p2.1);
+        let inside = |p: (f64, f64)| p.0 > lx && p.0 < lx + lw && p.1 > ly && p.1 < ly + lh;
+        say(
+            "pointer_places",
+            format!(
+                "inside={} left={l:?} scale={s}",
+                [p1, p2, p4, p5].into_iter().all(inside)
+            ),
+        );
+        let mv = |p: (f64, f64)| {
+            testing::on_main(move || testing::mouse_moved(key, p.0, p.1));
+            std::thread::sleep(Duration::from_millis(150));
+        };
+
+        // 1. Two moves into the left pane.
+        mv(p1);
+        mv(p2);
+        pointer_step(key, 1, Some(left), left, right);
+        // 2. The key of `focus_pane:right`.
+        testing::on_main(|| testing::press(F8.0, F8.1, 0));
+        pointer_step(key, 2, Some(right), left, right);
+        // 3. A move to the very same place.
+        mv(p2);
+        pointer_step(key, 3, None, left, right);
+        // 4. Two points across and two down.
+        mv(p4);
+        pointer_step(key, 4, None, left, right);
+        // 5. 40 points inside the left pane.
+        mv(p5);
+        pointer_step(key, 5, Some(left), left, right);
+
+        // 6. The setting off; one press over the right pane's text, a
+        // drag, the release.
+        let off = config_text().replace("focus_follows_mouse = true", "focus_follows_mouse = false");
+        reconfigure(key, &off);
+        let reloaded = wait(Duration::from_secs(15), || {
+            window_of(key).is_some_and(|w| !w.focus_follows_mouse)
+        });
+        say("pointer_off", reloaded);
+        let span = testing::on_main(move || testing::text_span(key, right, RIGHT_TEXT));
+        let Some((from, to)) = span else {
+            let rows = testing::on_main(move || testing::pane_rows(key, right));
+            say("pointer_step6", format!("no text in the right pane: {rows:?}"));
+            close_all();
+            return;
+        };
+        let mid = ((from.0 + to.0) / 2.0, from.1);
+        mv(from);
+        testing::on_main(move || {
+            testing::press_at(key, from.0, from.1);
+            testing::drag_to(key, mid.0, mid.1);
+            testing::drag_to(key, to.0, to.1);
+            testing::release_at(key, to.0, to.1);
+        });
+        let _ = wait(Duration::from_secs(6), || {
+            window_of(key).is_some_and(|w| {
+                w.focused_pane == right && w.selection.as_deref() == Some(RIGHT_TEXT)
+            })
+        });
+        let w = window_of(key).unwrap_or_default();
+        let name = if w.focused_pane == right {
+            "right".to_owned()
+        } else if w.focused_pane == left {
+            "left".to_owned()
+        } else {
+            w.focused_pane.to_string()
+        };
+        say(
+            "pointer_step6",
+            format!("focused={name} selection={:?}", w.selection),
+        );
+        close_all();
+    }
+
+    fn pointer_checks(checks: &mut Checks, l: &[(String, String)]) {
+        let g = |k: &str| get(l, k).to_owned();
+        checks.check(
+            "the pointer scenario runs with focus following the pointer",
+            g("pointer_config") == "follows=true",
+            &g("pointer_config"),
+        );
+        checks.check(
+            "a left and a right pane with their text, in the key window",
+            g("pointer_ready") == "split=true left_text=true right_text=true key_window=true",
+            &format!("{} {}", g("pointer_ready"), g("pointer_error")),
+        );
+        checks.check(
+            "every place of the moves is in the left pane",
+            g("pointer_places").starts_with("inside=true"),
+            &g("pointer_places"),
+        );
+        for (n, want, what) in [
+            (1, "left", "two moves into the left pane give it the focus"),
+            (2, "right", "the key of focus_pane:right moves the focus"),
+            (3, "right", "a move to the same place is not a move"),
+            (4, "right", "a move of two points does not undo the key's focus"),
+            (5, "left", "a move of 40 points gives the left pane the focus"),
+        ] {
+            let k = format!("pointer_step{n}");
+            checks.check(what, g(&k) == format!("focused={want}"), &g(&k));
+        }
+        checks.check(
+            "the setting switched off",
+            g("pointer_off") == "true",
+            &g("pointer_off"),
+        );
+        checks.check(
+            "one press and drag in the pane without the focus focuses it and selects its text",
+            g("pointer_step6") == "focused=right selection=Some(\"pfright\")",
+            &g("pointer_step6"),
+        );
     }
 
     // ------------------------------------------------------------ rows
@@ -2170,6 +2375,17 @@ mod mac {
         let out = scenario(&bins, &mut checks, "drag", ordinary, &["drag"]);
         if let Some(l) = out.first() {
             drag_checks(&mut checks, l);
+        }
+
+        // Focus that follows the pointer, set here and not left to the
+        // default, with a key of the person's own for `focus_pane:right`
+        // (it has none by default).
+        let pointer = "[sessiond]\ndefault_persistent = false\nexit_when_idle = \"0s\"\n\
+             [splits]\nfocus_follows_mouse = true\n\
+             [keybinds]\n\"f8\" = \"focus_pane:right\"\n";
+        let out = scenario(&bins, &mut checks, "ptr", pointer, &["pointer_focus"]);
+        if let Some(l) = out.first() {
+            pointer_checks(&mut checks, l);
         }
 
         if checks.failed.is_empty() {

@@ -1313,7 +1313,12 @@ impl Shell {
                 // What the frame showed, for a test that drives the
                 // program from outside; nothing without its variable.
                 crate::view_report::after_frame(t);
-                window_report::after_frame(t, sys::hwnd_raw(hwnd), &mut self.report_last);
+                window_report::after_frame(
+                    t,
+                    sys::hwnd_raw(hwnd),
+                    self.host.focused,
+                    &mut self.report_last,
+                );
                 if let Some(at) = report.wake_at {
                     sys::set_timer(hwnd, REDRAW_TIMER, timer_ms(at, Instant::now()));
                 }

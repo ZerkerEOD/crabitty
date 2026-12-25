@@ -18,7 +18,7 @@
 //!   output, and input goes through `TerminalWindow::handle_input`).
 //! - `SMOKE_SCENARIO` = `shell` | `app` | `spawn_fail` | `daily` | `notify`
 //!   | `ipc` | `plugins` | `theme_chooser` | `restore` | `placement` |
-//!   `settings` | `tab_drag`.
+//!   `settings` | `tab_drag` | `pointer_focus`.
 //! - `SMOKE_APP` = `vim` | `htop` | `btop` (scenario `app`).
 //! - `SMOKE_CONFIG`: the config file (the test writes it; hot reload
 //!   rewrites it).
@@ -62,6 +62,10 @@ mod images;
 /// Parked panes and the tray (docs/specs/background-tasks.md).
 #[path = "smoke_park.rs"]
 mod park;
+/// Focus that follows the pointer, and the first press in a pane that has
+/// no focus.
+#[path = "smoke_pointer.rs"]
+mod pointer;
 /// The Phase 4 end-to-end scenario with the real plugin host.
 #[path = "smoke_plugin_e2e.rs"]
 mod plugin_e2e;
@@ -1188,6 +1192,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "spawn_fail" => ctx.spawn_local(spawn_fail_scenario(shell, plan, lines)),
                 "daily" => ctx.spawn_local(daily::daily_scenario(shell, plan, frames, lines)),
                 "tab_drag" => ctx.spawn_local(drags::scenario(shell, plan, lines)),
+                "pointer_focus" => ctx.spawn_local(pointer::scenario(shell, plan, lines)),
                 "notify" => ctx.spawn_local(daily::notify_scenario(shell, plan, lines)),
                 "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
                 "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
