@@ -470,6 +470,9 @@ impl PointerFocus {
                     self.rest = self.last;
                 }
                 self.seen = focus;
+                // A later change to the pane the pointer once asked for is
+                // not the pointer's.
+                self.made = None;
             }
         }
         if self

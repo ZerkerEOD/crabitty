@@ -2011,14 +2011,13 @@ impl TerminalWindow {
     }
 
     /// Whether the session daemon reports focus to the programs of this
-    /// window's panes (mode 1004) itself: it does for the windows that
-    /// follow one of its sessions, from the layout's focused pane and
-    /// their presence. A tmux link reaches no session daemon, and an
-    /// independent view's own focus is not the session's.
+    /// window's panes (mode 1004) itself. It does for every session: from
+    /// the layout's focused pane and the presence of the windows that
+    /// follow it and can type. An independent or read-only view never
+    /// causes a focus report (its focus is its own, not the session's), so
+    /// it writes none either.
     pub(super) fn daemon_reports_focus(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| !s.independent_view() && !s.info.tmux)
+        self.session.is_some()
     }
 
     /// Asks the session daemon to focus `pane` for the pointer; `false`

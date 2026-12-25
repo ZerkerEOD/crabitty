@@ -313,8 +313,7 @@ fn a_drag_in_an_unfocused_pane_selects_before_the_document_and_copies_that_pane(
 /// the daemon's), or the window would write them for an independent view,
 /// whose focus the daemon does not report.
 #[test]
-fn the_session_daemon_reports_focus_for_a_following_window_and_an_independent_view_reports_its_own()
-{
+fn the_session_daemon_reports_focus_and_a_session_window_writes_none() {
     for d in BOTH {
         let mut f = Fx::new(d, true);
         let (a, b) = (f.panes[0], f.panes[1]);
@@ -333,7 +332,8 @@ fn the_session_daemon_reports_focus_for_a_following_window_and_an_independent_vi
         assert!(f.got(a).is_empty(), "{d:?}");
         assert!(f.got(b).is_empty(), "{d:?}");
     }
-    // An independent view: its own focus, its own reports, once each.
+    // An independent view: its own focus, which the session daemon never
+    // reports to a program; the window does not either.
     let mut f = Fx::build(
         Daemon::EveryIntent,
         false,
@@ -347,8 +347,8 @@ fn the_session_daemon_reports_focus_for_a_following_window_and_an_independent_vi
     }
     f.click(f.at(a, 2, 2, 1.0), 1);
     assert_eq!(f.focused(), a);
-    assert_eq!(f.got(a), b"\x1b[I");
-    assert_eq!(f.got(b), b"\x1b[O");
+    assert!(f.got(a).is_empty());
+    assert!(f.got(b).is_empty());
 }
 
 /// Broken, every press of a double-click made before the document would

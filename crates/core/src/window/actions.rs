@@ -1146,6 +1146,7 @@ impl TerminalWindow {
                 return;
             }
             if self.session_pointer_intent(id, now) {
+                self.mouse.hover.overtaken = self.mouse.hover.pending.map(|p| p.pane);
                 self.mouse.hover.pending = Some(super::input::PendingFocus::new(id, now));
                 self.mouse.hover.known = Some((tab, id));
             }

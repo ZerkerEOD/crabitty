@@ -118,6 +118,10 @@ pub(super) struct PointerFocus {
     /// The pane the pointer moved into while `pending` was on its way to
     /// another: asked for once `pending` is answered.
     pub(super) queued: Option<PaneId>,
+    /// The pane of an earlier focus change of the pointer's that a press
+    /// overtook before its document came: that document is still the
+    /// pointer's own, not a focus change made without it.
+    pub(super) overtaken: Option<PaneId>,
 }
 
 impl PendingFocus {
@@ -280,11 +284,12 @@ impl TerminalWindow {
         }
     }
 
-    /// Mode 1004 focus report to one pane. A following session window
-    /// writes none: the session daemon reports focus to its programs
-    /// itself, from the layout's focused pane and the presence of the
-    /// windows that follow it, so a report of the window's own would reach
-    /// the program a second time.
+    /// Mode 1004 focus report to one pane. A session window writes none:
+    /// the session daemon reports focus to its programs itself, from the
+    /// layout's focused pane and the presence of the windows that follow
+    /// it, so a report of the window's own would reach the program a
+    /// second time (or, from a view of its own, when the session's focus
+    /// is elsewhere).
     pub(super) fn send_focus(&self, id: PaneId, focused: bool) {
         if self.daemon_reports_focus() {
             return;
@@ -1048,8 +1053,17 @@ impl TerminalWindow {
         after: PaneId,
     ) {
         let Some(p) = self.mouse.hover.pending else {
+            self.mouse.hover.overtaken = None;
             return;
         };
+        if before != after
+            && after != p.pane
+            && self.mouse.hover.overtaken.take() == Some(after)
+        {
+            // The document of the pointer's earlier change; the later one
+            // is still on its way.
+            return;
+        }
         let reached = p.rev.is_some_and(|r| rev >= r);
         if after != p.pane && before == after && !reached {
             return;
