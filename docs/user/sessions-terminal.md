@@ -757,10 +757,27 @@ when it searches backward); a search that finds nothing says "not found: TEXT".
 ## Mouse
 
 Click a tab in the status line to switch to it; click a tray card to restore it beside the
-focused pane (middle or right click dismisses it); drag a divider to resize; click a pane to focus it. When a program asked for
+focused pane (middle or right click dismisses it); drag a divider to resize. When a program asked for
 mouse reports, the mouse goes to it unless you hold `Shift`. The wheel scrolls back into copy mode
 (on an alternate screen with alternate scroll it sends arrow keys). Dragging selects, and with
 `client.copy_on_select = true` (the default) releasing copies.
+
+A press in a pane gives it the focus and acts at once: drag in any pane to select there, without
+clicking it first; where the program in that pane uses the mouse, the press goes to the program.
+
+The pane under the pointer can also take the focus when the pointer moves:
+
+```toml
+[client]
+focus_follows_mouse = true   # the default is false
+```
+
+While this is on and the tab has more than one pane, the client asks the terminal it runs in to
+report every move of the pointer, which is a few bytes for each cell the pointer crosses (over
+`ssh` too); that is why it is off unless you switch it on. The focus follows only a pointer that
+moves: after you move the focus with a key, the pane under the pointer takes it back only when
+the pointer has moved two cells. It waits while a button is held and while copy mode, a prompt
+or the history screen is open.
 
 ## Inside a session pane
 

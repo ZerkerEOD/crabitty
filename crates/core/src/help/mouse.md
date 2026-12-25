@@ -9,6 +9,10 @@ menu always opens; with `program` the click goes to the program. Shift with the 
 the other one, and Shift while you drag selects text there. When the menu opened instead,
 its first item, `action:send_right_click`, passes the click on.
 
-On a Mac, Control+click counts as a right-click. A right-click in a pane without the focus gives
-it the focus and opens the menu. Hover over the session's name in the tab strip or on the status
+With `splits.focus_follows_mouse` on, the default, the pane under the pointer takes the focus
+when you move the pointer. After you move the focus with a key, the pane under the pointer does
+not take it back until you move the pointer a little. A press in a pane without the focus gives
+it the focus and acts at once: drag to select there without clicking first.
+
+On a Mac, Control+click counts as a right-click. Hover over the session's name in the tab strip or on the status
 bar to read all of it, and click it for a menu of what you can do with the session.

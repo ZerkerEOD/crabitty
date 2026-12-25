@@ -540,6 +540,40 @@ these lines to look further in that direction: the part moves by half the window
 height, and stays there until the cursor moves or the focus changes. Mouse clicks, selections and
 divider drags act on the cells you see. Panes that lie wholly outside the part are not drawn.
 
+## Which pane has the focus
+
+Keys, pasted text and the actions of the menu go to the focused pane; its cursor is solid, and
+the cursor of every other pane is hollow.
+
+**The pointer.** The pane under the pointer takes the focus when you move the pointer
+(Settings, Tabs and splits, "Focus follows mouse", on by default):
+
+```toml
+[splits]
+focus_follows_mouse = true   # false: only a press or a key moves the focus
+```
+
+It takes the focus only when the pointer really moves, so nothing changes under a pointer that
+lies still:
+
+- After you move the focus with a key or a command, open a split, close a pane or change the
+  tab, the pane under the pointer does not take the focus back. Move the pointer a little
+  (more than about 8 pixels) and it follows the pointer again.
+- While a mouse button is held, while you drag a selection, a divider or a tab, and while the
+  command palette, the search bar or the overview is open, the focus stays where it is.
+- Only the window that has the keyboard follows the pointer.
+- A zoomed pane keeps the focus: it is the only pane under the pointer.
+
+**A press.** A press in a pane that does not have the focus gives it the focus and acts at once,
+as it would in the focused pane: drag to select, double-click a word, middle-click to paste,
+click a link with its modifier held. No click to choose the pane first. Where the program in
+that pane uses the mouse, the press goes to the program, as every click there does. A plain
+click clears what was selected in that pane, as a click always does.
+
+Windows that follow the same session share one focused pane, so moving the pointer in one of
+them moves the focus in the others. A window in its own view, and a read-only window, move only
+their own.
+
 ## Right-click in a program that uses the mouse
 
 A right-click in a pane opens the window's menu. Some programs ask the terminal for the mouse
@@ -570,7 +604,8 @@ place. While you drag a selection, the mouse is the window's.
 
 When the menu opened but you meant the click for the program, "Send Right-Click to the Program",
 at the top of the menu, sends it the click the window kept. A right-click in a pane that does not
-have the focus focuses it and opens the menu. On macOS, Control+click counts as a right-click.
+have the focus focuses it and then acts as it would in the focused pane. On macOS, Control+click
+counts as a right-click.
 
 ## Moving panes and tabs
 
