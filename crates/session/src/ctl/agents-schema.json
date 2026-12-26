@@ -18,7 +18,7 @@
     "state": { "enum": ["on", "off", "no-daemon", "not-reachable", "working", "waiting", "ended"], "description": "status: on, off (switched off in the configuration; nothing was contacted), no-daemon (the session daemon does not run) or not-reachable; run: working, waiting or ended." },
     "message": { "type": ["string", "null"], "description": "status: a sentence for a person, null when on." },
     "keep_days": { "type": ["integer", "null"], "minimum": 0, "description": "status: how many days the plugin keeps runs, 0 for none; null when it was not asked." },
-    "as_of_ms": { "type": ["integer", "null"], "minimum": 0, "description": "status: the plugin's clock when it answered runs, in milliseconds since 1970, UTC." },
+    "as_of_ms": { "type": ["integer", "null"], "minimum": 0, "description": "status: the plugin's clock when it answered runs, in milliseconds since 1970, UTC. agents runs --since-ms with this value asks for what changed since." },
     "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
     "agent": { "type": "string", "description": "The agent's name, such as claude, codex, copilot, opencode or agy." },
     "name": { "type": "string", "description": "agent: the same name as agent in a run." },
@@ -34,7 +34,7 @@
     "changed_ms": { "type": "integer", "minimum": 0 },
     "start": { "type": "array", "items": { "type": "string" }, "description": "agent: the command line that starts it in a folder." },
     "count": { "type": "integer", "minimum": 0, "description": "end: how many run or agent lines were printed." },
-    "more": { "type": "boolean", "description": "end: more runs match than --limit let through." },
+    "more": { "type": "boolean", "description": "end: more runs match than --limit let through. With --limit 5000, the most there is, a full answer is always true here: there may be more." },
     "left_out": { "type": "integer", "minimum": 0, "description": "end: entries of the answer that were not valid and are not printed." },
     "untrusted": { "type": "array", "items": { "type": "string" } }
   }

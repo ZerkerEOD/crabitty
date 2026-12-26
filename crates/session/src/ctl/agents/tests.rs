@@ -219,7 +219,7 @@ fn every_usage_error_says_what_is_wrong() {
     assert!(usage_of(&["runs", "-H", "-oProxyCommand=x"]).contains("not an SSH alias"));
     assert!(usage_of(&["runs", "--all"]).contains("is not an option of agents runs"));
     assert!(usage_of(&["runs", "claude"]).contains("is not a word of agents runs"));
-    for o in ["--under", "--since", "--limit", "-H"] {
+    for o in ["--under", "--since", "--since-ms", "--limit", "-H"] {
         assert!(
             usage_of(&["list", o, "1"]).contains("is not an option of agents list"),
             "{o}"
@@ -235,10 +235,21 @@ fn every_usage_error_says_what_is_wrong() {
             sub: Sub::Runs,
             under: Some("x".into()),
             since: Some("2h".into()),
+            since_ms: None,
             limit: Some(5000),
             host: Some("box".into()),
             json: true,
         }
+    );
+    for bad in ["2h", "-1", "1.5", "253402300800000", "99999999999999999999"] {
+        assert!(
+            usage_of(&["runs", "--since-ms", bad]).contains("milliseconds since 1970"),
+            "{bad}"
+        );
+    }
+    assert!(
+        usage_of(&["runs", "--since-ms", "1", "--since", "2h"]).contains("not both"),
+        "either way round"
     );
     // A time that is not one is a usage error before anything is opened.
     let (code, _, err) = run_with(&["runs", "--since", "soon"], None, 80, &mut |_, _| {
@@ -513,10 +524,29 @@ fn runs_are_asked_for_page_by_page_up_to_the_limit() {
     let r = asked_of(&["runs", "--limit", "3"], 80, plugin(many));
     assert_eq!(r.out.lines().count(), 4);
     assert!(r.err.contains(MORE), "{}", r.err);
-    // The channel's own bound: never more than it allows is asked for.
+    // The channel's own bound: never more than it allows is asked for, and
+    // a full answer says that there may be more, although the plugin's last
+    // page has no `next`. One run fewer is all there is.
     let most: Vec<Run> = (0..5100).map(a_run).collect();
-    let r = asked_of(&["runs", "--json", "--limit", "5000"], 80, plugin(most));
-    assert_eq!(count(&r)["count"], 5000);
+    let r = asked_of(
+        &["runs", "--json", "--limit", "5000"],
+        80,
+        plugin(most.clone()),
+    );
+    let end = count(&r);
+    assert_eq!((&end["count"], &end["more"]), (&5000.into(), &true.into()));
+    assert!(
+        r.asked[1..]
+            .iter()
+            .all(|m| matches!(m, RunsRequest::Runs { limit: 5000, .. }))
+    );
+    let r = asked_of(
+        &["runs", "--json", "--limit", "5000"],
+        80,
+        plugin(most[..4999].to_vec()),
+    );
+    let end = count(&r);
+    assert_eq!((&end["count"], &end["more"]), (&4999.into(), &false.into()));
 }
 
 #[test]
@@ -538,6 +568,22 @@ fn the_question_carries_the_folder_and_the_time() {
             limit: 201,
         }
     );
+    // An exact time goes to the plugin as it is: what an earlier answer
+    // gave as `as_of_ms` finds everything that changed since.
+    let r = asked_of(
+        &["runs", "--since-ms", "1766748600000", "--json"],
+        80,
+        plugin(vec![a_run(0), a_run(1)]),
+    );
+    assert!(matches!(
+        r.asked[1],
+        RunsRequest::Runs {
+            since_ms: Some(1_766_748_600_000),
+            ..
+        }
+    ));
+    let l = lines(&r.out);
+    assert_eq!(l.last().unwrap()["count"], 1, "at that time or later");
     // Nothing there: exit 1 and a sentence, no table.
     let r = asked_of(
         &["runs", "-H", "box", "--under", "/srv/wor"],
@@ -769,6 +815,7 @@ fn usage_and_help_name_every_command_and_option() {
         "agents list",
         "--under DIR",
         "--since WHEN",
+        "--since-ms N",
         "--limit N",
         "-H HOST",
         "--json",

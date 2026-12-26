@@ -30,6 +30,9 @@ use crabitty_plugin_testkit::{InProcessCompiler, Testkit};
 
 const ID: &str = "io.zerkersec.agents-ui";
 const WAIT: Duration = Duration::from_secs(60);
+/// What to do when the committed component is older than these sources.
+const STALE: &str = "pkg/agents-ui.wasm is older than its sources: run plugins/agents-ui/build.sh \
+                     and commit pkg/agents-ui.wasm and agents-ui.sources";
 
 fn pkg() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("pkg")
@@ -313,16 +316,19 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
         g.remote
     );
     let hello = g.sent(chan);
+    // Broken, the window would not be sent the agents that came after the
+    // first schema.
     assert_eq!(
         hello[..2],
-        [ClientMsg::Hello { schema: 1 }, ClientMsg::List]
+        [ClientMsg::Hello { schema: 2 }, ClientMsg::List],
+        "{STALE}"
     );
     // The daemon plugin answers.
     let send = |g: &mut Gui, m: ServerMsg| g.host.channel_data(chan, m.encode());
     send(
         &mut g,
         ServerMsg::Hello {
-            schema: 1,
+            schema: 2,
             read_only: false,
             demo: false,
             can_decide: true,
@@ -463,4 +469,85 @@ fn demo_mode_in_the_test_kit() {
             .iter()
             .any(|r| matches!(r, PluginRequest::Confirm { .. }))
     );
+}
+
+/// Broken, one of the "Start … Here" actions would start another agent, or
+/// be refused by the host because the manifest does not allow its program.
+#[test]
+fn each_start_action_opens_its_own_program_in_the_panes_folder() {
+    let mut g = Gui::start();
+    g.until("the plugin to start", |g| {
+        g.remote
+            .iter()
+            .any(|r| matches!(r, RemoteRequest::OpenRemoteChannel { .. }))
+            .then_some(())
+    });
+    for (n, agent) in Agent::KNOWN.into_iter().enumerate() {
+        g.host
+            .run_action(
+                &ActionRef::parse(&format!("{ID}.start-{}", agent.name())).unwrap(),
+                Invocation::default(),
+            )
+            .unwrap();
+        let end = Instant::now() + WAIT;
+        let (token, argv, cwd) = loop {
+            g.pump();
+            let i = g
+                .requests
+                .iter()
+                .position(|r| matches!(r, PluginRequest::OpenPane { .. }));
+            if let Some(i) = i
+                && let PluginRequest::OpenPane {
+                    token, argv, cwd, ..
+                } = g.requests.remove(i)
+            {
+                break (token, argv, cwd);
+            }
+            assert!(
+                Instant::now() < end,
+                "{} was not started; {STALE}",
+                agent.title()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(argv, Some(vec![agent.name().to_owned()]));
+        assert_eq!(cwd.as_deref(), Some("/home/user/parser"));
+        g.host.pane_opened(ID, token, Ok(PaneId(100 + n as u64)));
+    }
+}
+
+/// Broken, an agent would have no "Start … Here" action in the palette, or
+/// one whose program the manifest does not allow.
+#[test]
+fn the_manifest_names_every_agent() {
+    let text = std::fs::read_to_string(pkg().join("plugin.toml")).unwrap();
+    let m: toml::Table = toml::from_str(&text).unwrap();
+    let names: Vec<&str> = Agent::KNOWN.iter().map(|a| a.name()).collect();
+    let open = format!("pane.open:{}", names.join(","));
+    assert!(
+        m["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str() == Some(open.as_str())),
+        "{open}"
+    );
+    let starts: Vec<(&str, &str)> = m["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["name"].as_str().unwrap(), a["title"].as_str().unwrap()))
+        .filter(|(n, _)| n.starts_with("start-"))
+        .collect();
+    let want: Vec<(String, String)> = Agent::KNOWN
+        .iter()
+        .map(|a| {
+            (
+                format!("start-{}", a.name()),
+                format!("Agents: Start {} Here", a.title()),
+            )
+        })
+        .collect();
+    let want: Vec<(&str, &str)> = want.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    assert_eq!(starts, want);
 }

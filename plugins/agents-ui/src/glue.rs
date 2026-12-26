@@ -10,8 +10,8 @@
 //! `terminal.focus` raises its window and tab); a session not shown here
 //! is opened in a window first (`windows.open-window` by the session's
 //! name, this computer's daemon only) and its pane focused once it is
-//! there; an agent in another terminal shows its transcript; a stopped one
-//! is resumed with `terminal.open` (or `windows.open-window`) in the
+//! there; an agent in another terminal shows its transcript (an agent
+//! without transcripts: a sentence); a stopped one is resumed with `terminal.open` (or `windows.open-window`) in the
 //! window the person looks at, in its recorded folder. Starting and
 //! resuming are the person's own acts in their own window: they never go
 //! through the daemon, so its `workspaces` setting (the rule for a start
@@ -25,7 +25,7 @@ use crabitty_plugin_sdk::ui::{
     self, Button, Confirm, ListPanel, PromptId, Row, TextPanel, TextPrompt, Tone, UiEvent,
 };
 use crabitty_plugin_sdk::{
-    ActionContext, Activation, Error, Plugin, sessions, settings, terminal, timers, windows,
+    ActionContext, Activation, Error, Plugin, log, sessions, settings, terminal, timers, windows,
 };
 
 use crate::model::{self, Choice, Effect, Launch, Model, OpenIn};
@@ -459,6 +459,11 @@ fn run_choice(ui: &mut Ui, c: Choice) {
 }
 
 fn action(ui: &mut Ui, id: &str) -> Result<(), String> {
+    if let Some(agent) = model::start_agent(id) {
+        let cwd = terminal::focused_pane().ok().flatten().and_then(|p| p.cwd);
+        let l = model::start(agent, cwd.as_deref())?;
+        return open_launch(&l);
+    }
     match id {
         "open" => {
             show_list(ui);
@@ -477,23 +482,18 @@ fn action(ui: &mut Ui, id: &str) -> Result<(), String> {
             show_list(ui);
             Ok(())
         }
-        "start-claude" | "start-codex" => {
-            let agent = if id == "start-claude" {
-                Agent::Claude
-            } else {
-                Agent::Codex
-            };
-            let cwd = terminal::focused_pane().ok().flatten().and_then(|p| p.cwd);
-            let l = model::start(agent, cwd.as_deref())?;
-            open_launch(&l)
-        }
         a => {
             let (agent, remove) = match a {
                 "install-claude" => (Agent::Claude, false),
                 "install-codex" => (Agent::Codex, false),
                 "remove-claude" => (Agent::Claude, true),
                 "remove-codex" => (Agent::Codex, true),
-                _ => return Err(format!("unknown action {a}")),
+                _ => {
+                    // Only an action the manifest names and this build does
+                    // not know gets here: never another agent's.
+                    log::warn(&format!("the action {a} is not known: nothing was done"));
+                    return Ok(());
+                }
             };
             let (chan, _) = target(ui).ok_or("This window is not attached to a session daemon.")?;
             send(chan, &ClientMsg::InstallPreview { agent, remove });

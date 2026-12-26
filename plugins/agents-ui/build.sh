@@ -26,7 +26,7 @@ cp "$target/wasm32-wasip2/release/crabitty_plugin_agents_ui.wasm" "$here/pkg/age
     cat Cargo.toml
     {
         find src -name '*.rs' | LC_ALL=C sort
-        printf '%s\n' ../agents/src/sanitize.rs ../agents/src/schema.rs
+        printf '%s\n' ../agents/src/cmdline.rs ../agents/src/sanitize.rs ../agents/src/schema.rs
     } | while IFS= read -r f; do
         printf '%s\0' "$f"
         cat "$f"

@@ -332,7 +332,9 @@ impl Shared {
         });
         s.pipe.send(
             ClientMsg::Hello {
-                schema: schema::SCHEMA,
+                // The phone knows the agents of the first schema only: a
+                // later one would send it rows it has no names for.
+                schema: schema::SCHEMA_FIRST,
             }
             .encode(),
         )?;

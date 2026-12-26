@@ -20,9 +20,14 @@ uniffi::setup_scaffolding!();
 
 pub mod api;
 
-// The agents channel's schema and sanitiser (`plugins/agents`), at the
-// crate root because the reused agents-ui model (the `agents` module,
-// spec 9) names them `crate::schema` and `crate::sanitize`.
+// The agents channel's schema, sanitiser and command lines
+// (`plugins/agents`), at the crate root because the reused agents-ui model
+// (the `agents` module, spec 9) names them `crate::schema` and so on.
+#[allow(dead_code)] // the phone starts and resumes nothing itself
+#[path = "../../../plugins/agents/src/cmdline.rs"]
+mod cmdline;
+#[path = "../../../plugins/agents-ui/src/registry.rs"]
+mod registry;
 #[allow(dead_code)] // the plugin's side of the schema is not used here
 #[path = "../../../plugins/agents/src/sanitize.rs"]
 mod sanitize;

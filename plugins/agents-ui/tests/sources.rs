@@ -10,7 +10,11 @@ use sha2::{Digest, Sha256};
 
 /// The files of `plugins/agents` compiled into the component, in the order
 /// `build.sh` hashes them, after this crate's own.
-const SHARED: [&str; 2] = ["../agents/src/sanitize.rs", "../agents/src/schema.rs"];
+const SHARED: [&str; 3] = [
+    "../agents/src/cmdline.rs",
+    "../agents/src/sanitize.rs",
+    "../agents/src/schema.rs",
+];
 
 fn dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -95,4 +99,19 @@ fn every_file_compiled_in_from_elsewhere_is_hashed() {
     for f in SHARED {
         assert!(script.contains(f), "build.sh does not hash {f}");
     }
+}
+
+#[test]
+fn the_copied_placeholder_rule_is_the_services_own() {
+    // Broken, the window would offer to resume a row that only stands for a
+    // pane or a process, because the service named such rows another way.
+    let rule = |file: &str| {
+        let text = std::fs::read_to_string(dir().join(file)).unwrap();
+        let from = text
+            .find("pub fn is_placeholder(")
+            .unwrap_or_else(|| panic!("{file} has no is_placeholder"));
+        let end = text[from..].find("\n}").unwrap();
+        text[from..from + end].to_owned()
+    };
+    assert_eq!(rule("src/registry.rs"), rule("../agents/src/registry.rs"));
 }
