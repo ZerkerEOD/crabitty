@@ -162,7 +162,10 @@ fn a_repository_on_another_drive() {
 fn no_command_script_named_in_a_config_runs() {
     let Some(p) = Place::new() else { return };
     let mut worked = Vec::new();
-    for (i, what) in ["core.fsmonitor", "filter.f.clean"].into_iter().enumerate() {
+    for (i, what) in ["filter.f.process", "filter.f.clean"]
+        .into_iter()
+        .enumerate()
+    {
         let root = p.committed(&format!("repo{i}"));
         let marker = p.temp.path().join(format!("ran{i}"));
         let script = p.temp.write(
@@ -195,6 +198,50 @@ fn no_command_script_named_in_a_config_runs() {
         }
     }
     assert!(!worked.is_empty(), "no trap ever worked");
+}
+
+/// Broken, a repository with a hooks folder or a monitor in its config
+/// would ask first on Windows, or would be read and run them.
+#[test]
+fn a_hooks_folder_and_a_monitor_of_the_repository_are_never_used() {
+    let Some(p) = Place::new() else { return };
+    let root = p.committed("a");
+    let ran = |name: &str| p.temp.path().join(name);
+    let (hook, monitor) = (ran("hook-ran"), ran("monitor-ran"));
+    let script = p.temp.write(
+        "monitor.cmd",
+        format!("@echo ran>\"{}\"\r\n", monitor.display()),
+    );
+    for name in ["post-index-change", "reference-transaction"] {
+        p.temp.write(
+            &format!("a/.husky/_/{name}"),
+            format!("#!/bin/sh\necho ran >'{}'\n", slashes(&hook)),
+        );
+    }
+    append(
+        &root.join(".git/config"),
+        &format!(
+            "[core]\n\thooksPath = .husky/_\n\tfsmonitor = \"{}\"\n",
+            slashes(&script)
+        ),
+    );
+    touch(&root);
+    let r = repo(&root);
+    let s = p
+        .runner
+        .status(&r, Trust::PlainOnly, Limits::STATUS)
+        .unwrap();
+    assert_eq!(s.changed, 1);
+    p.runner.worktrees(&r, Trust::PlainOnly).unwrap();
+    assert_eq!(p.runner.recent(&r, Trust::PlainOnly, 5).unwrap().len(), 1);
+    assert!(!hook.exists() && !monitor.exists());
+
+    // They work where nobody keeps them from running.
+    p.person(&root, &["status"]);
+    println!("OBSERVED: git itself ran the monitor: {}", monitor.exists());
+    p.person(&root, &["update-ref", "refs/heads/other", "HEAD"]);
+    println!("OBSERVED: git itself ran the hook: {}", hook.exists());
+    assert!(hook.exists(), "the hook never worked");
 }
 
 /// Broken, git would not understand the empty folder written as a Windows

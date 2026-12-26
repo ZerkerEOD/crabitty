@@ -365,43 +365,49 @@ fn worktrees_groups_and_two_locations() {
     assert!(!s.nodes.iter().any(|n| n.name == "fin"));
 }
 
-// Broken, a repository could have git start a program of its choosing:
-// without a word when the screen opens, or after the person said to read
-// it once.
-#[test]
-fn a_program_named_by_the_repository_never_runs() {
-    let Some(p) = Place::new() else { return };
-    let odd = p.repository("code/odd");
-    let marker = p.at("marker");
-    let script = p.at("monitor.sh");
+/// A program that leaves `marker` behind, and its path as git's config
+/// takes it.
+fn trap(p: &Place, name: &str, marker: &Path) -> String {
     let slashes = |p: &Path| p.to_str().unwrap().replace('\\', "/");
-    write(
-        &p.dir,
-        "monitor.sh",
-        &format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", slashes(&marker)),
-    );
+    let script = p.at(name);
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho ran >> '{}'\ncat\n", slashes(marker)),
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    p.git(&odd, &["config", "core.fsmonitor", &slashes(&script)]);
+    slashes(&script)
+}
+
+// Broken, a repository could have git start a program of its choosing
+// without a word when the screen opens.
+#[test]
+fn a_program_named_by_the_repository_waits_for_the_person() {
+    let Some(p) = Place::new() else { return };
+    let odd = p.repository("code/odd");
+    let marker = p.at("marker");
+    let script = trap(&p, "filter.sh", &marker);
+    p.git(&odd, &["config", "filter.f.clean", &script]);
+    write(&odd, ".gitattributes", "* filter=f\n");
+    // As long as before: git has to look at the content, through the filter.
+    write(&odd, "one", "FIRST\n");
     // The person's own git does run it: the test's program works.
-    let _ = p.person(&odd, &["status"]);
-    if marker.exists() {
-        std::fs::remove_file(&marker).unwrap();
-    } else {
-        println!("OBSERVED: git itself did not start the monitor here");
-    }
+    p.git(&odd, &["status"]);
+    assert!(marker.exists(), "the program never worked");
+    std::fs::remove_file(&marker).unwrap();
 
     let store = p.start(vec![p.at("code")]);
     let s = read(&store);
     let r = row(&s, "odd").repo.as_ref().unwrap();
-    assert_eq!(r.read, ReadState::NotPlain(vec!["core.fsmonitor".into()]));
+    assert_eq!(r.read, ReadState::NotPlain(vec!["filter.f.clean".into()]));
     assert_eq!(r.head, HeadFact::Branch("main".into()));
     assert!(!marker.exists(), "it ran before the person said anything");
 
-    write(&odd, "new", "x\n");
     store.read_not_plain(&odd, false);
     let s = read_until(&store, "the read", |s| {
         matches!(
@@ -409,8 +415,43 @@ fn a_program_named_by_the_repository_never_runs() {
             ReadState::Fresh(_)
         )
     });
-    assert_eq!(row(&s, "odd").repo.as_ref().unwrap().untracked, 1);
-    assert!(!marker.exists(), "it ran when the row was read");
+    let r = row(&s, "odd").repo.as_ref().unwrap();
+    assert_eq!((r.changed, r.untracked), (1, 1));
+}
+
+// Broken, every repository with a hooks folder of its own (husky's, for
+// one) or a file-system monitor would ask first, or would be read with
+// them running.
+#[test]
+fn a_hooks_folder_and_a_monitor_neither_ask_nor_run() {
+    let Some(p) = Place::new() else { return };
+    let web = p.repository("code/web");
+    let (hook, monitor) = (p.at("hook-ran"), p.at("monitor-ran"));
+    for name in ["post-index-change", "reference-transaction"] {
+        trap(&p, &format!("code/web/.husky/_/{name}"), &hook);
+    }
+    let script = trap(&p, "monitor.sh", &monitor);
+    p.git(&web, &["config", "core.hooksPath", ".husky/_"]);
+    p.git(&web, &["config", "core.fsmonitor", &script]);
+    write(&web, "one", "FIRST\n");
+    for marker in [&hook, &monitor] {
+        let _ = std::fs::remove_file(marker);
+    }
+
+    let store = p.start(vec![p.at("code")]);
+    let s = read(&store);
+    let r = row(&s, "web").repo.as_ref().unwrap();
+    assert!(matches!(r.read, ReadState::Fresh(_)), "{:?}", r.read);
+    assert_eq!((r.changed, r.untracked), (1, 1));
+    drop(store);
+    assert!(!hook.exists(), "a hook of the repository ran");
+    assert!(!monitor.exists(), "the repository's monitor ran");
+
+    // Both work where nobody keeps them from running.
+    p.person(&web, &["status"]);
+    p.person(&web, &["update-ref", "refs/heads/other", "HEAD"]);
+    assert!(hook.exists(), "the hook never worked");
+    println!("OBSERVED: git itself ran the monitor: {}", monitor.exists());
 }
 
 // Broken, one closed folder would hide everything beside it, or a link

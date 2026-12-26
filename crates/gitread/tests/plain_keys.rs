@@ -58,6 +58,9 @@ fn every_plain_key_has_its_test() {
 }
 
 plain! {
+    core_fsmonitor: "core.fsmonitor" = "/x/program", "every command switches it off itself";
+    core_hookspath: "core.hookspath" = ".husky/_", "every command names an empty folder itself";
+    log_showsignature: "log.showsignature" = "true", "every command switches it off itself";
     core_abbrev: "core.abbrev" = "12", "how many digits a shortened object name has";
     core_autocrlf: "core.autocrlf" = "input", "line ends, converted by git's own code";
     core_bare: "core.bare" = "false", "whether there is a work tree";

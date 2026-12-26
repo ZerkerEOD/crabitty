@@ -1,0 +1,5 @@
+[core]
+	hooksPath = .husky/_
+	fsmonitor = ./x
+[log]
+	showSignature

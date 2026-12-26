@@ -28,9 +28,6 @@ fn not_plain(keys: &[&str]) -> Judgement {
 #[test]
 fn keys_that_name_programs_are_never_plain() {
     for (text, key) in [
-        ("[core]\nfsmonitor = x", "core.fsmonitor"),
-        ("[core]\nfsmonitor = false", "core.fsmonitor"),
-        ("[core]\nhooksPath = x", "core.hookspath"),
         ("[core]\nworktree = /x", "core.worktree"),
         ("[core]\nsshCommand = x", "core.sshcommand"),
         ("[core]\ngitProxy = x", "core.gitproxy"),
@@ -58,7 +55,6 @@ fn keys_that_name_programs_are_never_plain() {
         ("[merge \"a\"]\ndriver = x", "merge.a.driver"),
         ("[gpg]\nprogram = x", "gpg.program"),
         ("[gpg \"ssh\"]\nprogram = x", "gpg.ssh.program"),
-        ("[log]\nshowSignature = true", "log.showsignature"),
         ("[credential]\nhelper = x", "credential.helper"),
         (
             "[credential \"https://a\"]\nhelper = x",
@@ -96,6 +92,8 @@ fn keys_that_name_programs_are_never_plain() {
         ("[newThing]\nrun = x", "newthing.run"),
         // Known words in the wrong place.
         ("[core \"a\"]\nbare = true", "core.a.bare"),
+        ("[core \"a\"]\nhooksPath = x", "core.a.hookspath"),
+        ("[core.a]\nfsmonitor = x", "core.a.fsmonitor"),
         ("[branch \"color\"]\nui = x", "branch.color.ui"),
         ("[remote]\nurl = https://a/b", "remote.url"),
         // The old way to write a subsection.
@@ -104,6 +102,33 @@ fn keys_that_name_programs_are_never_plain() {
         assert_eq!(reading(text), not_plain(&[key]), "{text}");
         assert_eq!(fetching(text), not_plain(&[key]), "{text}");
     }
+}
+
+/// Broken, every repository with a hooks folder of its own (husky's, a
+/// guard's) or a file-system monitor would ask the person first, although
+/// no run of ours uses either; or a value would matter where it does not.
+#[test]
+fn what_every_run_forces_is_plain_whatever_its_value() {
+    for key in ["fsmonitor", "hooksPath", "HOOKSPATH"] {
+        for value in [
+            "",
+            " =",
+            " = true",
+            " = false",
+            " = .husky/_",
+            " = \"/x/a program\"",
+        ] {
+            let text = format!("[core]\n\t{key}{value}\n");
+            assert_eq!(reading(&text), Judgement::Plain, "{text}");
+            assert_eq!(fetching(&text), Judgement::Plain, "{text}");
+        }
+    }
+    // It hides nothing that stands beside it, and a file that is brought
+    // in is not read here, so its own keys would go unjudged.
+    assert_eq!(
+        reading("[core]\nhooksPath = x\nsshCommand = x\n[include]\npath = x"),
+        not_plain(&["core.sshcommand", "include.path"])
+    );
 }
 
 /// Broken, a filter that only looks like the one of Git LFS would run.
@@ -272,13 +297,13 @@ fn reads_every_form_of_the_format() {
     );
     // A continued line, quotes and a comment do not hide the next key.
     assert_eq!(
-        reading("[user]\nname = a \\\n  b \"# ; c\" # d \\\n[core]\nfsmonitor = x"),
-        not_plain(&["core.fsmonitor"])
+        reading("[user]\nname = a \\\n  b \"# ; c\" # d \\\n[core]\nsshCommand = x"),
+        not_plain(&["core.sshcommand"])
     );
     // A comment's last backslash does not continue it.
     assert_eq!(
-        reading("# words \\\n[core]\nfsmonitor = x"),
-        not_plain(&["core.fsmonitor"])
+        reading("# words \\\n[core]\nsshCommand = x"),
+        not_plain(&["core.sshcommand"])
     );
     // An empty file, a section without keys, a key without a value.
     for text in ["", "\n\n", "[core]", "[core]\nbare", "[core]\nbare\n"] {
@@ -352,8 +377,8 @@ fn judges_both_files_of_a_repository() {
         assert_eq!(judge_for_fetch(&r), not_plain(&["remote.origin.url"]));
     }
     t.write("a/.git/config", CLONE);
-    t.write("a/.git/config.worktree", "[core]\nfsmonitor = x\n");
-    assert_eq!(judge(&r), not_plain(&["core.fsmonitor"]));
+    t.write("a/.git/config.worktree", "[core]\nsshCommand = x\n");
+    assert_eq!(judge(&r), not_plain(&["core.sshcommand"]));
     std::fs::remove_file(t.path().join("a/.git/config.worktree")).unwrap();
     std::fs::remove_file(t.path().join("a/.git/config")).unwrap();
     assert_eq!(judge(&r), not_plain(&["the file \"config\" is missing"]));
@@ -370,11 +395,11 @@ fn judges_both_files_of_a_repository() {
 #[test]
 fn the_stamp_follows_the_bytes_of_both_files() {
     let t = Temp::new();
-    t.git_folder("a/.git", "[core]\nfsmonitor = x\n");
+    t.git_folder("a/.git", "[core]\nsshCommand = x\n");
     let r = repo(&t.path().join("a"));
     let first = config::stamp(&r).unwrap();
     assert_eq!(config::stamp(&r).unwrap(), first);
-    t.write("a/.git/config", "[core]\nfsmonitor = y\n");
+    t.write("a/.git/config", "[core]\nsshCommand = y\n");
     let second = config::stamp(&r).unwrap();
     assert_ne!(second, first);
     t.write("a/.git/config.worktree", "");

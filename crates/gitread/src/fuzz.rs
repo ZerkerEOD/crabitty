@@ -36,7 +36,7 @@ pub fn config(data: &[u8]) {
     // Whatever stands before it, a key that names a program is seen.
     if reading == Judgement::Plain {
         let mut more = data.to_vec();
-        more.extend_from_slice(b"\n[core]\n\tfsmonitor = a-program\n");
+        more.extend_from_slice(b"\n[filter \"f\"]\n\tclean = a-program\n");
         assert_ne!(judge_text(&more, false), Judgement::Plain);
     }
 }

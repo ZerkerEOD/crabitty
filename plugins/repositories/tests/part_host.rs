@@ -351,9 +351,10 @@ fn a_repository_that_names_a_program_shows_its_branch_only() {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let program = program.display().to_string();
-    place.git(&git, &root, &["config", "core.fsmonitor", &program]);
-    let _ = std::fs::remove_file(&ran);
-    std::fs::write(root.join("one"), "changed\n").unwrap();
+    place.git(&git, &root, &["config", "filter.f.clean", &program]);
+    std::fs::write(root.join(".gitattributes"), "* filter=f\n").unwrap();
+    // As long as before: git has to look at the content, through the filter.
+    std::fs::write(root.join("one"), "2\n").unwrap();
 
     let mut kit = place.start(&root, &[]);
     let m = wait_mark(&mut kit, "theirs");
@@ -361,6 +362,10 @@ fn a_repository_that_names_a_program_shows_its_branch_only() {
     let tip = m.tooltip.expect("a reason");
     assert!(tip.contains("settings of its own that may run"), "{tip}");
     assert!(!ran.exists(), "the repository's program ran");
+    // An ordinary status does run it: the test's program works.
+    drop(kit);
+    place.git(&git, &root, &["status"]);
+    assert!(ran.exists(), "the program never worked");
 }
 
 // Broken, the setting would hide the mark and leave git running for it.

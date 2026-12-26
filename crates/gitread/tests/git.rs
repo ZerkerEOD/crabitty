@@ -7,9 +7,9 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use crabitty_gitread::config::Judgement;
+use crabitty_gitread::config::{Judgement, judge_text};
 use crabitty_gitread::find::{self, DotGit, Head, Repo};
-use crabitty_gitread::run::{Limits, RunError, Runner, Trust, folder_state};
+use crabitty_gitread::run::{Cancel, Limits, RunError, Runner, Trust, folder_state};
 use crabitty_gitread::status::{Change, Status};
 use support::{Place, repo};
 
@@ -36,7 +36,7 @@ fn the_command_line_of_a_status_run() {
         },
         empty_dir: "/state/empty".into(),
         home: "/home/a".into(),
-        cancel: crabitty_gitread::run::Cancel::never(),
+        cancel: Cancel::never(),
     };
     let folder = std::env::temp_dir();
     assert_eq!(
@@ -478,22 +478,16 @@ type SetTrap = fn(&Trap, &Path);
 #[test]
 fn no_program_named_in_a_config_runs() {
     let Some(p) = Place::new() else { return };
-    let cases: [(&str, bool, SetTrap); 5] = [
-        ("a file-system monitor", true, |t, root| {
-            let line = format!("[core]\n\tfsmonitor = \"'{}'\"\n", t.program);
-            append(root, ".git/config", &line);
-        }),
+    let cases: [(&str, bool, SetTrap); 4] = [
         ("a filter", true, |t, root| {
             let line = format!("[filter \"f\"]\n\tclean = \"'{}'\"\n", t.program);
             append(root, ".git/config", &line);
             append(root, ".gitattributes", "* filter=f\n");
         }),
-        ("a hooks folder", false, |t, root| {
-            let hooks = root.join("hooks");
-            std::fs::create_dir(&hooks).unwrap();
-            let text = std::fs::read_to_string(&t.program).unwrap();
-            write_program(&hooks.join("post-index-change"), &text);
-            append(root, ".git/config", "[core]\n\thooksPath = hooks\n");
+        ("a filter that stays running", true, |t, root| {
+            let line = format!("[filter \"f\"]\n\tprocess = \"'{}'\"\n", t.program);
+            append(root, ".git/config", &line);
+            append(root, ".gitattributes", "* filter=f\n");
         }),
         // Only a git from 2.54 on would run it.
         ("a hook in the config", false, |t, root| {
@@ -504,9 +498,10 @@ fn no_program_named_in_a_config_runs() {
             append(root, ".git/config", &line);
         }),
         ("an included file", true, |t, root| {
-            let line = format!("[core]\n\tfsmonitor = \"'{}'\"\n", t.program);
+            let line = format!("[filter \"f\"]\n\tclean = \"'{}'\"\n", t.program);
             append(root, ".git/more", &line);
             append(root, ".git/config", "[include]\n\tpath = more\n");
+            append(root, ".gitattributes", "* filter=f\n");
         }),
     ];
     for (i, (what, springs, set)) in cases.into_iter().enumerate() {
@@ -523,6 +518,118 @@ fn no_program_named_in_a_config_runs() {
     }
 }
 
+/// Broken, a key would stay plain because every run forces it although no
+/// run does any more: the repository's program would run.
+#[test]
+fn a_key_that_is_plain_because_it_is_forced_is_on_the_command_line() {
+    let runner = Runner {
+        git: crabitty_gitread::run::Git {
+            program: "/usr/bin/git".into(),
+        },
+        empty_dir: "/state/empty".into(),
+        home: "/home/a".into(),
+        cancel: Cancel::never(),
+    };
+    let line = runner.status_argv(&std::env::temp_dir());
+    for (section, name, forced) in [
+        ("core", "fsmonitor", "core.fsmonitor=false"),
+        ("core", "hooksPath", "core.hooksPath=/state/empty"),
+        ("log", "showSignature", "log.showSignature=false"),
+    ] {
+        let text = format!("[{section}]\n\t{name} = /x/program\n");
+        let plain = judge_text(text.as_bytes(), false) == Judgement::Plain;
+        let on_the_line = line.windows(2).any(|w| w[0] == "-c" && w[1] == forced);
+        assert!(plain && on_the_line, "{name}: {plain}, {on_the_line}");
+    }
+}
+
+/// Puts hooks that spring `trap` into `folder`: one for a changed index,
+/// one for a changed branch (what a fetch does).
+fn set_hooks(trap: &Trap, folder: &Path) {
+    std::fs::create_dir_all(folder).unwrap();
+    let text = std::fs::read_to_string(&trap.program).unwrap();
+    for hook in ["post-index-change", "reference-transaction"] {
+        write_program(&folder.join(hook), &text);
+    }
+}
+
+/// The proof behind the keys that are plain because they are forced.
+/// Broken, a repository with a hooks folder or a monitor in its config
+/// would ask first, or would be read and run them.
+#[test]
+fn a_hooks_folder_and_a_monitor_of_the_repository_are_never_used() {
+    let Some(p) = Place::new() else { return };
+    let root = p.committed("a");
+    let hooks = Trap::new(&p, "hooks");
+    let monitor = Trap::new(&p, "monitor");
+    set_hooks(&hooks, &root.join(".husky/_"));
+    append(
+        &root,
+        ".git/config",
+        &format!(
+            "[core]\n\thooksPath = .husky/_\n\tfsmonitor = \"'{}'\"\n[log]\n\tshowSignature = true\n",
+            monitor.program
+        ),
+    );
+    touch(&root);
+    let answers = hooks.read_all(&p, &repo(&root), Trust::PlainOnly, "a hooks folder");
+    assert_eq!(answers, [None, None, None, None]);
+    assert_eq!(status(&p, &root).changed, 1);
+    let state = folder_state(&p.runner, &root, Limits::HOST).unwrap();
+    assert_eq!(state.judgement, Judgement::Plain);
+    assert!(state.status.is_some(), "{:?}", state.error);
+    assert!(!hooks.marker.exists() && !monitor.marker.exists());
+
+    // Both work where nobody keeps them from running.
+    monitor.springs(&p, &root, "a monitor");
+    let _ = std::fs::remove_file(&hooks.marker);
+    p.person(&root, &["update-ref", "refs/heads/other", "HEAD"]);
+    assert!(hooks.marker.exists(), "the hooks never worked");
+}
+
+/// The same for a fetch that really brings something. Broken, fetching in
+/// the background would run a hook of the repository. The remote is
+/// reached through a program called `ssh` that runs the other side here.
+#[cfg(unix)]
+#[test]
+fn a_fetch_does_not_use_the_hooks_folder_of_the_repository() {
+    let Some(p) = Place::new() else { return };
+    let origin = p.committed("origin");
+    p.git(p.temp.path(), &["clone", "--quiet", "origin", "clone"]);
+    let clone = p.temp.path().join("clone");
+    std::fs::write(origin.join("theirs"), "x\n").unwrap();
+    p.commit(&origin, "theirs");
+    let address = format!("ssh://example.invalid{}", origin.display());
+    p.git(&clone, &["remote", "set-url", "origin", &address]);
+    let trap = Trap::new(&p, "hooks");
+    set_hooks(&trap, &clone.join(".husky/_"));
+    append(&clone, ".git/config", "[core]\n\thooksPath = .husky/_\n");
+
+    // The folder git is in comes first on the run's PATH, so `ssh` is
+    // found beside it.
+    let programs = p.temp.folder("programs");
+    let real = p.runner.git.program.display();
+    write_program(
+        &programs.join("git"),
+        &format!("#!/bin/sh\nexec '{real}' \"$@\"\n"),
+    );
+    write_program(
+        &programs.join("ssh"),
+        "#!/bin/sh\nfor last; do :; done\neval \"exec $last\"\n",
+    );
+    let mut runner = p.runner.clone();
+    runner.git.program = programs.join("git");
+
+    let r = repo(&clone);
+    assert_eq!(status(&p, &clone).ahead_behind, Some((0, 0)));
+    assert_eq!(runner.fetch(&r, Trust::PlainOnly), Ok(()));
+    assert_eq!(status(&p, &clone).ahead_behind, Some((0, 1)));
+    assert!(!trap.marker.exists(), "a hook ran during the fetch");
+
+    p.person(&clone, &["update-ref", "refs/heads/other", "HEAD"]);
+    assert!(trap.marker.exists(), "the hooks never worked");
+}
+
 /// Broken, hooks that were copied along with a repository would run, or
 /// trusting a repository for reading would switch on its monitor.
 #[test]
@@ -530,11 +637,7 @@ fn hooks_and_monitors_stay_off_where_git_does_run() {
     let Some(p) = Place::new() else { return };
     let root = p.committed("a");
     let trap = Trap::new(&p, "trap");
-    let text = std::fs::read_to_string(&trap.program).unwrap();
-    for hook in ["post-index-change", "reference-transaction"] {
-        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
-        write_program(&root.join(".git/hooks").join(hook), &text);
-    }
+    set_hooks(&trap, &root.join(".git/hooks"));
     touch(&root);
     let answers = trap.read_all(&p, &repo(&root), Trust::PlainOnly, "a hook");
     assert_eq!(answers, [None, None, None, None]);

@@ -87,7 +87,7 @@ fn other_git_files_are_not_answered() {
 fn a_git_folder_that_shares_another_ones_is_not_answered() {
     let t = Temp::new();
     t.git_folder("a/.git", "");
-    t.git_folder("other", "[core]\nfsmonitor = x\n");
+    t.git_folder("other", "[core]\nsshCommand = x\n");
     t.write("a/.git/commondir", "../../other\n");
     assert_eq!(dot_git(&t.path().join("a")), DotGit::Other);
     assert_eq!(at(&t.path().join("a")), None);
