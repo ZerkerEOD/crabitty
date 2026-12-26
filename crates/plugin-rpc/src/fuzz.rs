@@ -135,6 +135,10 @@ fn values(data: &[u8]) {
     // API 1.7 (an icon and a short text for a status item).
     round_trip::<crate::status::SetStatusIconArgs>(data);
     round_trip::<crate::status::SetStatusIconResult>(data);
+    // API 1.8 (the plugin's own program, a pane's repository, `branch`).
+    round_trip::<crate::own::OpenOwnProgramArgs>(data);
+    round_trip::<crate::own::PaneStateResult>(data);
+    round_trip::<crate::own::SetStatusIconArgs>(data);
 }
 
 /// Frames from the input driven through the call assembler of both sides.

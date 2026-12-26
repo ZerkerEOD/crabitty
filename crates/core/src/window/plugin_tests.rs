@@ -1042,6 +1042,7 @@ mod session {
             cwd: None,
             window: Some(f.w.id),
             placement: 1,
+            own: false,
         });
         f.wake();
         assert!(
@@ -1432,6 +1433,7 @@ mod open_folder {
 
     const PLUGIN: &str = "dev.example.agents-ui";
     const GONE: &str = "/nonexistent-folder-for-this-test/gone";
+    const OWN: &str = "/opt/plugins/dev.example.screen/bin/screen";
 
     type Opened = Vec<(u64, Result<PaneId, PaneOpenError>)>;
 
@@ -1452,6 +1454,21 @@ mod open_folder {
                 cwd: cwd.map(str::to_owned),
                 window: Some(window),
                 placement,
+                own: false,
+            });
+        }
+
+        /// The plugin's own program, as `own-program.open` asks for it.
+        fn open_own(&self, token: u64, placement: u8, window: WindowId) {
+            self.requests.lock().unwrap().push(PluginRequest::OpenPane {
+                plugin: PLUGIN.into(),
+                token,
+                profile: None,
+                argv: Some(vec![OWN.into(), "screen".into()]),
+                cwd: None,
+                window: Some(window),
+                placement,
+                own: true,
             });
         }
         fn opened(&self) -> Opened {
@@ -1855,5 +1872,103 @@ mod open_folder {
             [(1, Err(PaneOpenError::Other(_)))]
         ));
         assert_eq!(link.intents().len(), sent);
+    }
+
+    /// Broken, a plugin's own program (a path of this computer) would be
+    /// sent to a session on another computer, or refused in a tmux
+    /// session's window, instead of opening in a new window here; or in a
+    /// session of this computer it would leave the window it was asked for.
+    #[test]
+    fn a_plugins_own_program_never_goes_to_another_computer() {
+        for (alias, tmux) in [(Some("me@build-box"), false), (None, true)] {
+            let link = connected(alias, tmux);
+            let (mut w, _, bridge, _) = session(&link);
+            let sent = link.intents().len();
+            let mut shell = Shell::default();
+            for (token, placement) in [(1, 0), (2, 1), (3, 2), (4, 3)] {
+                bridge.open_own(token, placement, w.id);
+            }
+            w.on_wake(&mut shell, Instant::now());
+            assert_eq!(link.intents().len(), sent, "{alias:?}: nothing was sent");
+            assert_eq!(shell.windows.len(), 4, "{alias:?}: a new window each");
+            for r in &shell.windows {
+                assert_eq!(r.command, [OWN, "screen"].map(std::ffi::OsString::from));
+            }
+            // A shell that opens the window itself answers later.
+            bridge.opened();
+            shell.takes = true;
+            bridge.open_own(5, 0, w.id);
+            w.on_wake(&mut shell, Instant::now());
+            assert!(bridge.opened().is_empty());
+            assert_eq!(shell.windows.len(), 4);
+        }
+        // This computer's own daemon: a tab of the same window.
+        let link = connected(None, false);
+        let (mut w, mut host, bridge, _) = session(&link);
+        bridge.open_own(1, 0, w.id);
+        w.on_wake(&mut host, Instant::now());
+        match link.intents().last() {
+            Some(Intent::NewTab(l)) => assert_eq!(
+                l.argv.as_deref(),
+                Some([OWN, "screen"].map(str::to_owned).as_slice())
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The report of a pane's folder a shell writes, for `folder`.
+    fn report(host: &str, folder: &std::path::Path) -> Vec<u8> {
+        let mut p = folder.to_string_lossy().replace('\\', "/");
+        if !p.starts_with('/') {
+            p.insert(0, '/');
+        }
+        format!("\x1b]7;file://{host}{p}\x07").into_bytes()
+    }
+
+    /// Broken, a pane whose `ssh` session reports a folder of the other
+    /// computer would look like one of the same path here, and git would
+    /// be run in it; or a folder that is here would not be found.
+    #[test]
+    fn a_panes_folder_counts_only_when_its_report_names_this_computer() {
+        use crate::plugins::{PaneAccess as _, PaneFolder};
+        let (mut w, _bridge, _, _) = local();
+        let mut shell = Shell::default();
+        w.on_wake(&mut shell, Instant::now());
+        let access = w.process_state().plugin_panes();
+        let pane = w.focused_pane();
+        assert_eq!(access.pane_folder(pane), Some(PaneFolder::Unknown));
+        assert_eq!(access.pane_folder(PaneId(u64::MAX)), None);
+        let dir = std::env::temp_dir();
+        let feed = |w: &TerminalWindow, host: &str, folder: &std::path::Path| {
+            w.pane().lock().advance(&report(host, folder));
+        };
+        for host in ["", "localhost"] {
+            feed(&w, host, &dir);
+            match access.pane_folder(pane) {
+                Some(PaneFolder::Here(p)) => assert!(p.is_dir(), "{}", p.display()),
+                other => panic!("{host:?}: {other:?}"),
+            }
+        }
+        feed(&w, "another-computer.example", &dir);
+        assert_eq!(access.pane_folder(pane), Some(PaneFolder::Elsewhere));
+        feed(&w, "", &dir.join("no-such-folder-for-this-test"));
+        assert_eq!(access.pane_folder(pane), Some(PaneFolder::Elsewhere));
+    }
+
+    /// Broken, a pane of a session on another computer whose shell names
+    /// no host in its report would be taken for one of this computer.
+    #[test]
+    fn a_session_panes_folder_is_not_taken_for_one_of_this_computer() {
+        use crate::plugins::{PaneAccess as _, PaneFolder};
+        let link = connected(Some("me@build-box"), false);
+        let (w, _host, _bridge, _) = session(&link);
+        let access = w.process_state().plugin_panes();
+        let pane = w.focused_pane();
+        w.pane().lock().advance(&report("", &std::env::temp_dir()));
+        assert!(
+            !matches!(access.pane_folder(pane), Some(PaneFolder::Here(_))),
+            "{:?}",
+            access.pane_folder(pane)
+        );
     }
 }

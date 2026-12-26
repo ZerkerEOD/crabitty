@@ -10,7 +10,7 @@ asynchronously, as UI events (`on_ui` / `OnUI`).
 |---|---|---|---|
 | Notification | `ui.notify` | `ui.notify` | none |
 | Status item | `ui.set-status` | `ui.status` + a `[[status]]` declaration | a click runs its action |
-| Its icon (API 1.7) | `ui2.set-status-icon` | the same | none |
+| Its icon (API 1.7) | `ui2.set-status-icon`, (API 1.8) `ui3.set-status-icon` | the same | none |
 | Confirm (yes/no) | `ui.open-prompt(confirm)` | `ui.prompt` | `confirmed(id, yes)` or `cancelled(id)` |
 | Text question | `ui.open-prompt(text)` | `ui.prompt` | `text(id, value)` or `cancelled(id)` |
 | Pick from a list | `ui.open-prompt(pick)` | `ui.prompt` | `picked(id, item-id)` or `cancelled(id)` |
@@ -133,6 +133,11 @@ short)`:
 | `alert` | something needs the person |
 | `bell` | notifications waiting |
 | `search` | a search, or a watch on something |
+| `branch` | the branch of a repository (API 1.8, only through `ui3.set-status-icon`) |
+
+`ui3.set-status-icon` (API 1.8) is the same call with a longer list: the icons above and `branch`.
+The two calls make the same choice, and the newest counts. A value or an icon set for one window is
+forgotten when that window closes.
 
 Show an icon when all is well, with a count where there is one; add the short words when the state
 needs the person ("not signed"). The tone of the status value still colours the pill. The robot
@@ -149,7 +154,8 @@ icon, short := service.IconAlert, strconv.Itoa(n)
 _ = conn.SetStatusIcon("failed", nil, &icon, &short)
 ```
 
-A component that calls `ui2` loads only on a terminal that serves API 1.7. A service plugin on an
+A component that calls `ui2` loads only on a terminal that serves API 1.7, and one that calls `ui3`
+only on one that serves API 1.8. A service plugin on an
 older terminal gets the answer "unknown function" (Rust `plugin_rpc::status::is_unknown_function`,
 Go `*service.CallFailed`): ignore it and go on with the words.
 

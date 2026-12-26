@@ -262,3 +262,26 @@ world service-ext7 {
     include service-ext6;
     include plugin-ext7;
 }
+
+/// API 1.8: `plugin-ext7` plus the icon `branch` for status items (`ui3`).
+/// The new import is gated by the capability `ui.status`; there is no new
+/// export, so a component built for this world still links on a host that
+/// serves an older world when it does not call `ui3`, and one built for an
+/// older world links here. The SDKs build for this world; the older worlds
+/// stay exactly as they were.
+world plugin-ext8 {
+    include plugin-ext7;
+    import ui3;
+}
+
+/// API 1.8 for service-tier plugins: `service-ext7` plus everything
+/// `plugin-ext8` adds, the plugin's own program in a pane (`own-program`,
+/// only for plugins that come with the terminal) and the state of the
+/// repository of a pane's folder (`git`). Neither of the two is open to
+/// components.
+world service-ext8 {
+    include service-ext7;
+    include plugin-ext8;
+    import own-program;
+    import git;
+}

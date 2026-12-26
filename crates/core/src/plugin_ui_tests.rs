@@ -348,6 +348,30 @@ fn an_item_settles_unless_it_becomes_more_urgent() {
     assert_eq!(b.visible(w).len(), 1);
 }
 
+/// Broken, the board would keep a slot for every item it ever showed: with
+/// an item per window it would grow with every window opened and closed.
+#[test]
+fn items_that_are_gone_are_forgotten() {
+    let t0 = Instant::now();
+    let settle = crate::calm::SETTLE;
+    let mut b = StatusBoard::new();
+    let of = |n: u64| seg("branch", "main", Some(WindowId(n)));
+    b.update(&[of(1), of(2)], t0);
+    assert_eq!(b.slots.len(), 2);
+    // Window 2 closed: its item is hidden a settle time later, and still
+    // coalesced for another.
+    let gone = t0 + settle;
+    b.update(&[of(1)], gone);
+    assert!(b.visible(WindowId(2)).is_empty());
+    assert_eq!(b.slots.len(), 2, "coming back soon is still coalesced");
+    b.update(&[of(1)], gone + settle);
+    assert_eq!(b.slots.len(), 1, "forgotten");
+    assert_eq!(b.visible(WindowId(1)).len(), 1);
+    // The next window's item shows at once, as a first appearance does.
+    b.update(&[of(1), of(3)], gone + settle);
+    assert_eq!(b.visible(WindowId(3)).len(), 1);
+}
+
 #[test]
 fn status_text_is_sanitised_and_ordered() {
     let w = WindowId(1);

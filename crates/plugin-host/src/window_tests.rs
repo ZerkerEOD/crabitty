@@ -23,9 +23,9 @@ use crabitty_plugin_api::{Capability, Manifest, TrustLevel};
 use crabitty_plugin_package::store::Layout;
 
 use crate::bindings::plugin::crabitty::plugin::sessions2::{self, Host as _};
-use crate::bindings::plugin::crabitty::plugin::terminal;
 use crate::bindings::plugin::crabitty::plugin::types::Error;
 use crate::bindings::plugin::crabitty::plugin::windows::{self, Host as _};
+use crate::bindings::plugin::crabitty::plugin::{profiles, terminal, types};
 use crate::bridge::HostMode;
 use crate::caps::{Check, GrantSet};
 use crate::ctx::PluginCtx;
@@ -1482,4 +1482,136 @@ fn a_new_windows_refusal_reaches_terminal_open_with_its_reason() {
             format!("{want:?}")
         );
     }
+}
+
+// ------------------------------------------------- names, not paths
+
+/// Broken, a plugin that does not come with the terminal could name its
+/// own file, or one it wrote into its data folder, by a path whose base
+/// name it was granted, and have it run outside its box; a bundled plugin
+/// could no longer pass a path; or the log would show the base name only.
+#[test]
+fn a_path_is_refused_as_a_program_unless_the_plugin_is_bundled() {
+    /// Uses and refusals (a refusal starts with `!`).
+    #[derive(Default)]
+    struct Log(Mutex<Vec<String>>);
+    impl crate::seams::CapabilityLog for Log {
+        fn record(&self, _: &str, capability: &str, target: &str) {
+            lock(&self.0).push(format!("{capability} {target}"));
+        }
+        fn denied(&self, _: &str, capability: &str, target: &str) {
+            lock(&self.0).push(format!("!{capability} {target}"));
+        }
+    }
+    let profile = |argv0: &str, env: &[(&str, &str)]| {
+        vec![profiles::Profile {
+            name: "p".into(),
+            argv: vec![argv0.into()],
+            cwd: None,
+            env: env
+                .iter()
+                .map(|(k, v)| types::KeyValue {
+                    key: (*k).into(),
+                    value: (*v).into(),
+                })
+                .collect(),
+            keywords: String::new(),
+            theme: None,
+        }]
+    };
+    let caps = &["pane.open:sh", "windows.manage", "profiles"];
+    let paths = [
+        "/tmp/data/sh",
+        "./sh",
+        "../sh",
+        "bin/sh",
+        r"C:\data\sh",
+        "C:sh",
+        ".sh",
+        ".",
+        "..",
+    ];
+    for trust in [
+        TrustLevel::Trusted,
+        TrustLevel::Signed,
+        TrustLevel::Unsigned,
+    ] {
+        let mut f = fx_as(&format!("path-{trust:?}"), HostMode::Gui, trust, caps);
+        for p in paths {
+            let r = terminal::Host::open(
+                &mut f.ctx,
+                terminal::OpenRequest {
+                    profile: None,
+                    argv: Some(vec![p.into()]),
+                    cwd: None,
+                    placement: terminal::Placement::NewTab,
+                    window: None,
+                },
+            );
+            assert!(matches!(r, Err(Error::Invalid(_))), "{trust:?} {p}: {r:?}");
+            let mut w = plain_window();
+            w.launch = Some(windows::Launch::Argv(vec![p.into()]));
+            invalid(f.ctx.open_window(w));
+            invalid(profiles::Host::set_profiles(&mut f.ctx, profile(p, &[])));
+        }
+        // A name, but variables that make it another file.
+        for k in ["PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"] {
+            invalid(profiles::Host::set_profiles(
+                &mut f.ctx,
+                profile("sh", &[(k, "/tmp/data")]),
+            ));
+        }
+        profiles::Host::set_profiles(&mut f.ctx, profile("sh", &[("TERM", "x")])).unwrap();
+        f.nothing_queued();
+        let w = Window::new(&f, vec![Ok(3)]);
+        assert!(matches!(
+            open_in(&mut f, None, terminal::Placement::NewTab),
+            Ok(3)
+        ));
+        drop(w);
+    }
+
+    // A bundled plugin passes a path, and the log keeps it as given.
+    let mut f = fx("path-bundled", caps);
+    let log = Arc::new(Log::default());
+    f.env = Arc::new(HostEnv::new(
+        Arc::new(RequestQueue::default()),
+        Arc::new(Panes),
+        HostServices {
+            capability_log: log.clone(),
+            ..HostServices::default()
+        },
+        channel().0,
+        f.env.layout.clone(),
+    ));
+    let logged = |trust: TrustLevel, env: &Arc<HostEnv>| {
+        let m = Arc::new(manifest(caps));
+        let grants = Arc::new(GrantSet::compute(&m, trust, &m.capabilities));
+        PluginCtx::new(Arc::new(PluginShared::new(
+            m,
+            trust,
+            grants,
+            Arc::new(PluginLog::default()),
+            Limits::default(),
+            1,
+            env.clone(),
+        )))
+    };
+    let ask = || terminal::OpenRequest {
+        profile: None,
+        argv: Some(vec!["/bin/sh".into()]),
+        cwd: None,
+        placement: terminal::Placement::NewTab,
+        window: None,
+    };
+    let w = Window::new(&f, vec![Ok(4)]);
+    let mut c = logged(TrustLevel::Bundled, &f.env);
+    assert!(matches!(terminal::Host::open(&mut c, ask()), Ok(4)));
+    drop(w);
+    let mut c = logged(TrustLevel::Trusted, &f.env);
+    assert!(matches!(
+        terminal::Host::open(&mut c, ask()),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(*lock(&log.0), ["pane.open /bin/sh", "!pane.open /bin/sh"]);
 }

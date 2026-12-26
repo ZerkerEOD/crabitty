@@ -160,8 +160,8 @@ variant launch {
     /// A profile by name.
     profile(string),
     /// A program and its arguments, never run through a shell. Needs
-    /// `pane.open:<program>` for the program's base name, exactly as
-    /// `terminal.open` does.
+    /// `pane.open:<program>` for the program's base name, and takes a
+    /// name or a path exactly as `terminal.open` does.
     argv(list<string>),
 }
 ```

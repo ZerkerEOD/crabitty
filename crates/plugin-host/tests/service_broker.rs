@@ -403,7 +403,12 @@ fn spawned_programs_get_a_host_built_environment() {
     };
     let out = b.process_run(c.clone()).unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("PATH=/usr/bin:/bin:/usr/local/bin"), "{text}");
+    // The folder the program was found in, then the fixed ones.
+    let path = format!(
+        "PATH={}:/usr/bin:/bin:/usr/local/bin",
+        fx.p("bin").display()
+    );
+    assert!(text.lines().any(|l| l == path), "{text}");
     assert!(text.contains("SSH_ASKPASS=/opt/app/askpass"), "{text}");
     assert!(text.contains("SSH_ASKPASS_REQUIRE=force"), "{text}");
     assert!(text.contains("DISPLAY=:9"), "{text}");
@@ -413,6 +418,76 @@ fn spawned_programs_get_a_host_built_environment() {
         value: "/tmp/evil.so".into(),
     });
     assert!(matches!(b.process_run(c), Err(WitError::Invalid(_))));
+}
+
+/// Broken, a program would silently run in the host's own folder when the
+/// folder meant for it is gone.
+#[test]
+fn a_missing_folder_is_an_error() {
+    let fx = Fx::new("nofolder");
+    fx.program("ssh", "pwd; touch \"$HOME/../ran\"");
+    let b = fx.broker(&["process.spawn:ssh"]);
+    let c = Command {
+        program: "ssh".into(),
+        args: vec!["-V".into()],
+        ..Command::default()
+    };
+    let out = b.process_run(c.clone()).unwrap();
+    assert_eq!(
+        PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()),
+        fx.p("home")
+    );
+    std::fs::remove_file(fx.p("ran")).unwrap();
+    std::fs::remove_dir_all(fx.p("home")).unwrap();
+    match b.process_run(c) {
+        Err(WitError::Other(m)) => assert!(m.contains("folder"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!fx.p("ran").exists(), "nothing was started");
+}
+
+/// Broken, a timeout would leave what the program started running, or the
+/// output written before a descendant kept the pipe open would be lost.
+#[test]
+fn a_timeout_ends_the_whole_tree() {
+    let fx = Fx::new("tree");
+    fx.program(
+        "ssh",
+        "echo early; sleep 30 & echo $! > \"$HOME/pid\"; wait",
+    );
+    let b = fx.broker(&["process.spawn:ssh"]);
+    let t = std::time::Instant::now();
+    let out = b
+        .process_run(Command {
+            program: "ssh".into(),
+            args: vec!["-V".into()],
+            timeout_ms: 1500,
+            ..Command::default()
+        })
+        .unwrap();
+    assert!(out.timed_out);
+    assert_eq!(out.stdout, b"early\n");
+    assert!(t.elapsed() < std::time::Duration::from_secs(20));
+    let pid = std::fs::read_to_string(fx.p("home/pid")).unwrap();
+    // `kill -0` succeeds while the process is there (a zombie included:
+    // whoever adopted it may take a moment to collect it).
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+            && !std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|s| s.contains(") Z "))
+    };
+    while alive() {
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(20),
+            "the program's child still runs"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 #[test]

@@ -3,14 +3,17 @@
 A service plugin is a native executable. The terminal starts it in an OS sandbox and talks to it
 over an inherited channel (no listening sockets, no names). Inside the sandbox it can read and write
 only its own data directory and its install directory, cannot open network sockets, cannot start
-programs; everything else goes through the host, which checks it against the granted capabilities
+programs itself; everything else goes through the host, which checks it against the granted capabilities
 and logs it:
 
 | Power | How | Capability |
 |---|---|---|
 | Read the user's files | `fs.open` (read) hands over an open file; `fs.stat`; `fs.list-dir` and (API 1.5) `fs2.list-dir-timed`, a folder newest first | `fs.read:<globs>` |
 | Write the user's files | `fs.open` (write, append), `fs.replace` (atomic) | `fs.write:<globs>` |
-| Run a program | `process.run`: the host resolves the program in fixed system directories (never your `PATH`), checks the arguments against a per-program schema, runs it without a terminal and with capped output and time | `process.spawn:<programs>` (never for unsigned or signed plugins) |
+| Run a program | `process.run`: the host resolves the program in fixed system directories (never your `PATH`), checks the arguments against a per-program schema, runs it in the home folder, without a terminal and with capped output and time; a timeout ends everything the program started | `process.spawn:<programs>` (never for unsigned or signed plugins) |
+| Open a program in a pane | `terminal.open`: it runs as the user, outside the sandbox. A plugin that does not come with the terminal names a program without a folder, found on the user's `PATH`; a path is refused | `pane.open:<programs>` |
+| Open its own program in a pane | (API 1.8) `own-program.open`: only plugins that come with the terminal | `pane.open:<its file name>` |
+| Know the branch and changes of a pane's folder | (API 1.8) `git.pane-state` | `process.spawn:git` with `terminal.info` (never for unsigned or signed plugins) |
 | See which programs run | (API 1.5) `processes.list-running`: the processes of the account the host runs as whose program has one of the declared names | `processes.list:<programs>` |
 | Everything a component can do | the same interfaces (`log`, `ui`, `terminal`, ...) over the channel | as for components |
 
@@ -72,6 +75,9 @@ component, goroutines and timers work normally here.
 | `c.Process.Run(service.Command{Program, Args, Env, Stdin, TimeoutMS}) (service.Output{Code *int32, Stdout, Stderr, TimedOut}, error)` | the program by basename (`ssh`), up to 10 minutes, 4 MiB of output each |
 | `c.Log(level, msg)`, `c.Notify(title, body, urgency)` | `log.write`, `ui.notify` |
 | `c.SetStatusIcon(item, window *uint64, icon *service.StatusIcon, short *string) error` | `ui2.set-status-icon` (API 1.7): the icon (`service.IconRobot`, `IconShield`, ...) and short text of a status item; an older terminal answers `*service.CallFailed`, go on without it |
+| `c.SetStatusIcon3(item, window, icon *service.StatusIcon3, short) error` | `ui3.set-status-icon` (API 1.8): the same with the icon `service.Icon3Branch` |
+| `c.PaneState(pane uint64) (*service.RepositoryState, error)` | `git.pane-state` (API 1.8): nil when the folder is in no repository |
+| `c.OpenOwnProgram(args []string, cwd *string, placement service.Placement, window *uint64) (uint64, error)` | `own-program.open` (API 1.8) |
 | `c.Call(name, args)` with `service.Encoder`/`service.NewDecoder` | any other function of the plugin API by its WIT name (`"ui.set-status"`), arguments in the wire encoding |
 | `c.Granted()` | the capabilities granted for this process |
 
@@ -125,6 +131,42 @@ account only); when that fails, `cwd` is empty.
 
 At most 256 processes and 256 KiB per answer, at most 4 calls a second (`limited` beyond). The
 names asked for are written to the capability log; what was found is not.
+
+## A pane's repository, and the plugin's own program (API 1.8)
+
+In Rust the crate `crabitty-plugin-rpc` has both calls as `PluginConn::pane_state` and
+`PluginConn::open_own_program`, with the types in `crabitty_plugin_rpc::own`. A terminal older
+than API 1.8 answers "unknown function".
+
+`git.pane-state(pane)` answers which repository the folder of a pane is in and its state. You name a
+pane, never a folder. The host answers only for a folder of this computer that a pane running here,
+or in this account's own session daemon, reported; for any other pane (one that runs `ssh`, for
+example) the answer is `unsupported`. A folder in no repository is an answer without a value, not an
+error.
+
+| Field | What it is |
+|---|---|
+| `root` | the top folder of the work tree |
+| `branch` | the branch; empty when none is checked out |
+| `commit` | the commit's first 12 characters, only when no branch is checked out |
+| `follows`, `ahead`, `behind` | the branch it follows, the commits not pushed and the commits behind as of the last fetch; the host never fetches |
+| `staged`, `changed`, `untracked`, `conflicts`, `stashes` | counts |
+| `state-read`, `why-not` | false when git was not asked or did not answer; then the counts are 0 and `why-not` is `settings`, `no-git`, `failed` or `timed-out` |
+
+Git can be told by a repository's own settings to run programs. So the host reads those settings
+first and runs git only when they hold nothing of the kind; otherwise `why-not` is `settings` and
+only the folder and the branch are known. Names in the answer come from the repository: treat them
+as untrusted text. At most 4 calls a second, one at a time (`limited` beyond); a call ends after 5
+seconds. There is no event for a commit or a checkout: ask again when a pane reports its folder or
+gets the focus, and now and then on a timer.
+
+`own-program.open(args, cwd, placement, window)` starts the plugin's own executable (the one of its
+`[entry]`) in a pane with these arguments, for a plugin whose face is a full-screen terminal
+program. The service itself is started without arguments, so an argument tells the two apart. In the
+pane it runs as the user, outside the sandbox, with the environment of any pane; what it needs to
+know has to be in the arguments. A window that shows a session of another computer, another account
+or tmux opens a new window of this computer for it. It needs `pane.open:<file name>` and is only for
+plugins that come with the terminal.
 
 ## Manifest
 

@@ -49,8 +49,21 @@ impl HostLoop {
 
     /// Something happened to a window: every loaded plugin that may see
     /// windows is told. An event neither starts a plugin nor keeps one
-    /// loaded.
-    pub(super) fn window_event(&self, event: WindowEvent) {
+    /// loaded. What plugins set for a window that closed (status values
+    /// and icons) goes with it.
+    pub(super) fn window_event(&mut self, event: WindowEvent) {
+        if let WindowEvent::Closed(id) = event {
+            for s in &mut self.slots {
+                let before = s.status.len() + s.status_icon.len();
+                s.status.retain(|(_, w), _| *w != Some(id.0));
+                s.status_icon.retain(|(_, w), _| *w != Some(id.0));
+                s.status_pending.retain(|(_, w), _| *w != Some(id.0));
+                s.status_icon_pending.retain(|(_, w), _| *w != Some(id.0));
+                if s.status.len() + s.status_icon.len() != before {
+                    self.dirty = true;
+                }
+            }
+        }
         for s in &self.slots {
             let Some(sh) = &s.shared else { continue };
             if let WindowEvent::Closed(id) = event {

@@ -11,6 +11,10 @@
   default); exceeding them ends that instance only.
 - **The service sandbox.** Service plugins run in an OS sandbox ([service plugins](service-plugins.md));
   the host's broker decides every privileged operation.
+- **Programs in panes are outside both.** What a plugin opens in a pane (`pane.open:<exe>`) runs as
+  the user, not in the sandbox, and the install dialog says so. A plugin that does not come with the
+  terminal can name a program but never a file, so it cannot open its own executable or a file it
+  wrote: a path is refused, and the name is looked up on the user's `PATH`.
 - **Visibility.** High-risk use shows an indicator drawn by the terminal; everything you show carries
   your plugin's name and, if untrusted, its badge; every capability use is logged.
 - **Revocation.** The user can revoke any grant or disable the plugin at any time, live.
@@ -62,6 +66,7 @@
 ## What the sandbox does not do
 
 It does not stop a plugin from misusing what it was granted: a plugin with `scrollback.read` and a
-`net:` grant can send what it reads to that host. That is why capabilities are shown, scoped and
+`net:` grant can send what it reads to that host, and one with `pane.open:sh` can run any command
+as the user. That is why capabilities are shown, scoped and
 logged, and why reviewers and users look at the combination you ask for. Side channels (timing) are
 out of scope.

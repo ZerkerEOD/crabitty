@@ -100,7 +100,10 @@ record open-request {
     /// this plugin contributed (`profiles`).
     profile: option<string>,
     /// Explicit program and arguments. Never run through a shell. Only
-    /// executables on the manifest's `pane.open:<names>` list.
+    /// executables on the manifest's `pane.open:<names>` list. From a
+    /// plugin that does not come with the terminal the program is a
+    /// name, looked up on the user's `PATH`: one with `/`, `\` or `:`
+    /// in it, or starting with a dot, fails the call with `invalid`.
     argv: option<list<string>>,
     /// Starting folder, an absolute path. When it is given, the pane starts
     /// there or does not open: a path that is not a folder that exists fails
@@ -161,7 +164,8 @@ indicator; limited to panes this plugin opened unless the user granted
 open: func(request: open-request) -> result<pane-id, error>;
 ```
 
-Opens a tab, split or window. Capability: `pane.open` (with `argv`:
+Opens a tab, split or window. The program runs as the user, outside
+the plugin's sandbox. Capability: `pane.open` (with `argv`:
 `pane.open:<executable>` for that executable's basename).
 
 ### `focus`

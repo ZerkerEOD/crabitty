@@ -811,6 +811,7 @@ fn panes_open_for_plugins_and_events_reach_the_host() {
         cwd: None,
         window: None,
         placement: 0,
+        own: false,
     });
     h.wake();
     let opened = f.lock().unwrap().opened.clone();

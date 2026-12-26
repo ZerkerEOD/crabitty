@@ -155,6 +155,36 @@ pub fn set_status_icon_in(
     ))
 }
 
+/// The icons of API 1.8 (WIT interface `ui3`): those of [`StatusIcon`] and
+/// `Branch`, the branch of a repository.
+pub use crate::generated::crabitty::plugin::ui3::StatusIcon as StatusIcon3;
+
+/// [`set_status_icon`] with the icons of [`StatusIcon3`]. The two calls
+/// make the same choice; the newest counts. API 1.8: a component that
+/// calls it does not load on an older host, so use [`set_status_icon`]
+/// when its icons are enough. Capability: `ui.status`.
+pub fn set_status_icon3(item: &str, icon: Option<StatusIcon3>, short: Option<&str>) -> Result<()> {
+    r(crate::generated::crabitty::plugin::ui3::set_status_icon(
+        item, None, icon, short,
+    ))
+}
+
+/// [`set_status_icon3`] for one window, forgotten when the window closes.
+/// Capability: `ui.status`.
+pub fn set_status_icon3_in(
+    item: &str,
+    window: WindowId,
+    icon: Option<StatusIcon3>,
+    short: Option<&str>,
+) -> Result<()> {
+    r(crate::generated::crabitty::plugin::ui3::set_status_icon(
+        item,
+        Some(window),
+        icon,
+        short,
+    ))
+}
+
 /// A yes/no question in a native dialog. Answer: [`UiEvent::Confirmed`]
 /// or [`UiEvent::Cancelled`].
 #[derive(Clone, Debug)]

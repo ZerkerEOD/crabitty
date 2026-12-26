@@ -178,6 +178,8 @@ pub enum ChromeIcon {
     Alert,
     /// A small filled dot for the top right corner of another icon.
     Badge,
+    /// A line with a fork: a branch of a repository.
+    Branch,
 }
 
 /// One chrome or overlay primitive.
