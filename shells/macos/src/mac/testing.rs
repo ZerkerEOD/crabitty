@@ -589,6 +589,64 @@ pub fn label_point(key: u64) -> Option<(f64, f64, &'static str)> {
     .flatten()
 }
 
+/// What the strip shows besides its tabs ([`strip_status`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StripStatus {
+    /// Each pill's text and the name of its icon ("none" without one), in
+    /// the order the strip was given them.
+    pub pills: Vec<(String, String)>,
+    /// Each pill that found room: its tooltip and a point on it, physical
+    /// pixels, from the left.
+    pub places: Vec<(String, f64, f64)>,
+    /// A point on the button beside "new tab" that opens its menu.
+    pub new_tab_menu: Option<(f64, f64)>,
+}
+
+/// The pills in window `key`'s strip (the session's label, its marks, the
+/// plugins' items) and where a person would point at each. Call on the
+/// main thread.
+pub fn strip_status(key: u64) -> Option<StripStatus> {
+    use crabitty_core::chrome::ChromeHit;
+    window::with_shell(key, |s| {
+        let t = s.terminal()?;
+        let g = t.geometry();
+        let mut out = StripStatus {
+            pills: t
+                .chrome_model()
+                .status
+                .iter()
+                .map(|p| {
+                    let icon = p
+                        .icon
+                        .map_or_else(|| "none".to_owned(), |i| format!("{:?}", i.icon));
+                    (p.text.clone(), icon)
+                })
+                .collect(),
+            ..StripStatus::default()
+        };
+        let mut seen = Vec::new();
+        for x in (0..g.surface.width).step_by(4) {
+            for y in (0..g.surface.height.min(120)).step_by(4) {
+                let (x, y) = (f64::from(x), f64::from(y));
+                let hit = t.chrome_hit(x, y);
+                match hit {
+                    ChromeHit::Status(_) if !seen.contains(&hit) => {
+                        seen.push(hit);
+                        let tip = t.chrome_tooltip(hit).unwrap_or_default();
+                        out.places.push((tip, x + 2.0, y + 2.0));
+                    }
+                    ChromeHit::ProfileMenu if out.new_tab_menu.is_none() => {
+                        out.new_tab_menu = Some((x + 2.0, y + 2.0));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(out)
+    })
+    .flatten()
+}
+
 /// The virtual key code of a lower-case letter, a digit or a space on an
 /// ANSI keyboard.
 fn code_of(c: char) -> Option<u16> {

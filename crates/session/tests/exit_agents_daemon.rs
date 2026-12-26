@@ -6,7 +6,9 @@
 //! plugin tool's sandbox launcher and the broker, with a private `~`.
 //!
 //! The session executable's `ctl hook` runs inside a real `/bin/sh` pane
-//! of that daemon, so the daemon's `/proc` parent walk verifies it. Plugin
+//! of that daemon, so the daemon's walk up the parents of the calling
+//! process (`/proc` on Linux, the kernel's process facts on macOS) verifies
+//! it. Plugin
 //! channels are opened through the daemon's own channel routing
 //! (`PluginsPort::channel`, what a connection reader calls) with the
 //! client's attachment role.
@@ -24,8 +26,12 @@
 //! start a service plugin, the tests skip with a `skipping:` message.
 //! Every directory is private to the test; nothing reaches the user's
 //! daemon, home, agent directories, bus or keyring.
+//!
+//! On macOS what would be broken here is the same: a permission request
+//! answered by nobody or by the wrong client, or a hook whose caller the
+//! daemon cannot place in its pane.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,7 +108,8 @@ fn wait_file(p: &Path, timeout: Duration) -> Option<String> {
 }
 
 /// Lays out the bundled agents plugin as the staging script does:
-/// `<dir>/<id>/plugin.toml` and the manifest's Linux entry.
+/// `<dir>/<id>/plugin.toml` and the manifest's entry (the same on Linux and
+/// macOS).
 fn stage(dir: &Path, exe: &Path) {
     let manifest = std::fs::read_to_string(plugin_dir().join("plugin.toml")).unwrap();
     let out = dir.join(ID);
@@ -170,7 +177,9 @@ impl Fixture {
             );
             return None;
         };
-        let root = private_root().unwrap();
+        // The real path: `/tmp` is a link on macOS, and the file broker
+        // opens no folder through a link.
+        let root = private_root().unwrap().canonicalize().unwrap();
         let bundled = root.join("bundled");
         stage(&bundled, &agents);
         let home = root.join("home");
@@ -412,8 +421,13 @@ fn walk(d: &Path) -> Vec<PathBuf> {
 }
 
 /// Refusals that mean this machine cannot sandbox a service plugin (no
-/// unprivileged user namespaces, Landlock or seccomp in a container).
+/// unprivileged user namespaces, Landlock or seccomp in a container). Never
+/// so on macOS, where every account has the system sandbox: there a refusal
+/// is a fault.
 fn sandbox_unavailable(message: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
     let m = message.to_ascii_lowercase();
     ["namespace", "sandbox", "landlock", "seccomp"]
         .iter()

@@ -172,6 +172,26 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo test --no-fail-fast -p crabitty-gui --test handover -- --nocapture 2>&1 | tee test-logs/07-window-handover.log
+      # Reading repositories: the git this Mac has and where it is found, the
+      # config a git here writes, folders behind the system's links, names
+      # with accents and in other letter case, and that no program a
+      # repository's own config names is ever run.
+      - name: reading repositories with this Mac's git (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-gitread -- --nocapture 2>&1 | tee test-logs/08-gitread.log
+      # The Repositories screen: the real program on a pseudoterminal, the
+      # real reading side over repositories git makes here, and what only a
+      # Mac has (links, accents, letter case, Homebrew, the bundle's
+      # folders). Its other tests run with the bundled plugins below.
+      - name: the Repositories screen on this Mac (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: >-
+          cargo test --no-fail-fast -p crabitty-plugin-repositories
+          --test screen_terminal --test screen_macos --test read_repositories
+          -- --nocapture
+          2>&1 | tee test-logs/09-repositories.log
       # ---- The crates, each in a step of its own with its own time limit:
       # a test that hangs ends its step and the next crate still runs. The
       # tests run above are left out here.
@@ -183,6 +203,20 @@ jobs:
           cargo test --no-fail-fast -p crabitty-pty --lib --test unix --test unix_gate --test shell_resize --test spawn_stress 2>&1 | tee test-logs/10-pty.log || rc=$?
           cargo test --no-fail-fast -p crabitty-pty --doc 2>&1 | tee -a test-logs/10-pty.log || rc=$?
           exit $rc
+      # Programs that end with everything they started, the numbers of the
+      # status bar and the runner of its commands, which uses the same.
+      - name: tests of ending programs and of the status bar's numbers
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --no-fail-fast -p crabitty-hoststat 2>&1 | tee test-logs/10-hoststat.log
+      # The terminal client: what it draws against its stored pictures, the
+      # canvas the Repositories screen draws on, the reading of keys and of
+      # the terminal's answers, and the client run a second time in one
+      # process after the session picker.
+      - name: tests of the terminal client
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: cargo test --no-fail-fast -p crabitty-tui 2>&1 | tee test-logs/10-tui.log
       # The configuration watcher (kqueue on macOS): the service reloads
       # its settings through it.
       - name: tests of the configuration watcher
@@ -267,6 +301,14 @@ jobs:
         run: |
           cargo build -p crabitty-plugin-tool --bins 2>&1 | tee test-logs/00-build-plugin-tool.log
           cargo fetch --locked
+      # The agents plugin's program, beside the session executable: two of
+      # the end-to-end files run it in a real daemon with a real pane
+      # (`exit_agents_daemon`, `agents_command`) and skip, saying so, where it
+      # is not built.
+      - name: build the agents plugin for the end-to-end tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo build -p crabitty-plugin-agents --bins 2>&1 | tee test-logs/00-build-agents.log
       # The commands against a private service: each test isolates HOME,
       # every XDG folder and the service socket. The token test may use the
       # runner's login keychain (it removes what it made); one test starts
@@ -318,6 +360,23 @@ jobs:
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
           -p crabitty-plugin-agents -p crabitty-plugin-repositories
           2>&1 | tee test-logs/26-bundled-plugins.log
+      # The Repositories plugin in the folders of an application bundle: the
+      # real host starts it in the system sandbox, and the program it asks a
+      # pane for is started from there on a terminal. (The programs are those
+      # of the build step above; the one plugin is named again so that this
+      # step does not depend on that list.)
+      - name: the Repositories plugin from the folders of a bundle (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          cargo build --bins -p crabitty-plugin-repositories 2>&1 | tee test-logs/00-build-repositories.log
+          cargo test --no-fail-fast -p crabitty-plugin-host --test macos_app_bundle -- --nocapture 2>&1 | tee test-logs/27-bundle-folders.log
+      # The window half of the agents plugin: the committed component in the
+      # real plugin host, compiled here for this processor.
+      - name: tests of the agents plugin's window half
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: cargo test --no-fail-fast -p crabitty-plugin-agents-ui 2>&1 | tee test-logs/28-agents-ui.log
       # Every `test result` line of the logs above added up, the failed
       # tests by name, the test programs that never told their result, and
       # the packages that did not compile; also on the run's summary page.
