@@ -557,6 +557,9 @@ impl PluginBridge for PluginHost {
             let _ = tx.send(HostMsg::Shutdown(rtx));
             // Bounded by the lifecycle deadline of `deactivate`.
             let _ = rrx.recv_timeout(crate::runtime::LIFECYCLE_TIMEOUT + Duration::from_secs(1));
+            // After the plugins' last calls: at most a table's worth of
+            // lines.
+            self.options.services.capability_log.flush();
         }
         self.started = false;
     }

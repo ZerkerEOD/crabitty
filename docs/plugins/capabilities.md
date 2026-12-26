@@ -4,8 +4,15 @@ A plugin can do nothing it does not declare. Every host function that touches th
 terminal, data, screen or network needs a **capability**, listed in the manifest's `capabilities`
 and granted by the user. A call without its capability fails with `error::denied(<capability>)`
 (Rust `Error::Denied`, Go `types.Denied`) and nothing happens. A capability the manifest does not
-list can never be granted. Every use of a capability is written to a capability log the user can
-read (which plugin, which capability, which pane, host or file, when; never content).
+list can never be granted. Every use of a capability goes into a capability log the user can
+read (which plugin, which capability, which pane, host or file, when; never content). The log is
+`plugins/capability-log.jsonl` in the terminal's state folder, one JSON object a line: `t` (seconds
+since 1970), `plugin`, `cap`, `target`, and `denied` for a refused attempt. The first use of
+anything is written at once. The same use again (same plugin, capability and target, allowed or
+refused alike) within 60 seconds of its last line is counted instead, and the next line for it has
+the count in `more`: `"more": 7` means eight uses, the line's own and seven since the line before.
+A line without `more` is one use. Two processes that write the log (the window and the session
+daemon) each count their own.
 
 Syntax: a name, optionally `:` and a comma-separated scope:
 `"pane.open:ssh,mosh"`, `"net:https://api.example.com/*"`, `"fs.read:~/.ssh/config"`. A name

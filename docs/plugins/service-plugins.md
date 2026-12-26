@@ -157,7 +157,8 @@ Git can be told by a repository's own settings to run programs. So the host read
 first and runs git only when they hold nothing of the kind; otherwise `why-not` is `settings` and
 only the folder and the branch are known. Names in the answer come from the repository: treat them
 as untrusted text. At most 4 calls a second, one at a time (`limited` beyond); a call ends after 5
-seconds. There is no event for a commit or a checkout: ask again when a pane reports its folder or
+seconds. The capability log has a `process.spawn` use only when git was started. There is no event for a
+commit or a checkout: ask again when a pane reports its folder or
 gets the focus, and now and then on a timer.
 
 `own-program.open(args, cwd, placement, window)` starts the plugin's own executable (the one of its

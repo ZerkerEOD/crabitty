@@ -181,6 +181,10 @@ impl crate::seams::CapabilityLog for TallyLog {
         self.tally.denied(plugin, capability);
         self.inner.denied(plugin, capability, target);
     }
+
+    fn flush(&self) {
+        self.inner.flush();
+    }
 }
 
 // ------------------------------------------------------------ requests to the process

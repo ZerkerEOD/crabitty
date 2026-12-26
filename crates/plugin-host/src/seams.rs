@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Where capability uses are recorded (one line per use, never content).
+/// Where capability uses are recorded (never content). The host reports
+/// every use; the log on disk counts one repeated within a minute instead
+/// of writing it again (`crabitty_plugin_package::grants::CapabilityLog`).
 pub trait CapabilityLog: Send + Sync {
     /// `plugin` used `capability` on `target` (a pane id, host, path or
     /// program; empty when there is none).
@@ -29,6 +31,10 @@ pub trait CapabilityLog: Send + Sync {
     fn denied(&self, plugin: &str, capability: &str, target: &str) {
         let _ = (plugin, capability, target);
     }
+
+    /// The host ends: what is still held in memory is written. Default:
+    /// nothing is held.
+    fn flush(&self) {}
 }
 
 /// Records nothing.
@@ -231,8 +237,8 @@ impl Compiler for NoCompiler {
 pub use crate::net::{NetTransport, Resolver, SystemResolver, UnavailableTransport};
 
 /// The capability log over the package store's ledger
-/// (`crabitty_plugin_package::grants::FileLedger`): one line per use in
-/// `<state>/plugins/capability-log.jsonl` and the first use of each
+/// (`crabitty_plugin_package::grants::FileLedger`): the uses in
+/// `<state>/plugins/capability-log.jsonl`, repeats counted, and the first use of each
 /// capability remembered in the grants file (spec 7.2). Uses by a plugin
 /// whose id does not parse are not recorded (the host never creates one).
 #[derive(Debug)]
@@ -249,5 +255,9 @@ impl CapabilityLog for LedgerLog {
         if let Ok(id) = crabitty_plugin_api::PluginId::parse(plugin) {
             self.0.record_denied(&id, capability, target);
         }
+    }
+
+    fn flush(&self) {
+        self.0.log().flush();
     }
 }
