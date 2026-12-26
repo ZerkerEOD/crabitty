@@ -181,6 +181,11 @@ pub fn local_host_name() -> Option<String> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let from_file = |p: &str| {
+            // On Windows this would be a folder of the current drive, which
+            // any account of the computer may be able to make.
+            if cfg!(windows) {
+                return None;
+            }
             std::fs::read_to_string(p)
                 .ok()
                 .map(|s| s.trim().to_owned())
