@@ -1313,7 +1313,10 @@ impl ConfigService {
         };
         let _ = std::thread::Builder::new()
             .name("cache-verify".into())
-            .spawn(move || verify_and_store(info, current, faces, &tx, waker.as_ref()));
+            .spawn({
+                let inner = self.inner.clone();
+                move || verify_and_store(info, current, faces, &tx, waker.as_ref(), &inner)
+            });
         result
     }
 
@@ -1344,25 +1347,50 @@ impl ConfigService {
 /// The cache verifier (renderer spec section 11.5): re-reads the TOML
 /// sources, hands any difference to the UI thread like a hot reload, and
 /// writes the cache for the next start.
+///
+/// It runs beside the windows, so what is in force may have changed since
+/// the start (`set_theme`, the system's appearance): what it hands over is
+/// read with the sources in force now, under the service's lock, so that a
+/// choice made meanwhile is either in it or applied after it, never undone
+/// by it. The cache keeps what the files alone say.
 fn verify_and_store(
     info: StartupInfo,
     current: Config,
     faces: [Option<cache::CachedFace>; 4],
     tx: &Sender<ReloadEvent>,
     waker: &dyn Waker,
+    inner: &Mutex<ServiceInner>,
 ) {
     let fingerprint = info.sources.fingerprint();
     match crabitty_config::load(&info.sources) {
         Ok(loaded) => {
             let same = loaded.config == current;
             if !same {
-                let changes = crabitty_config::diff(&current, &loaded.config);
-                let _ = tx.send(ReloadEvent::Applied {
-                    config: Box::new(loaded.config.clone()),
-                    changes,
-                    warnings: Vec::new(),
-                });
-                waker.wake();
+                let sent = {
+                    let service = lock(inner);
+                    let in_force = service.sources.clone().filter(|s| {
+                        s.overrides != info.sources.overrides
+                            || s.prefers_dark != info.sources.prefers_dark
+                    });
+                    let config = match in_force {
+                        // Not readable with what is in force: the watcher
+                        // says so itself.
+                        Some(s) => crabitty_config::load(&s).ok().map(|l| l.config),
+                        None => Some(loaded.config.clone()),
+                    };
+                    config.is_some_and(|config| {
+                        let changes = crabitty_config::diff(&current, &config);
+                        tx.send(ReloadEvent::Applied {
+                            config: Box::new(config),
+                            changes,
+                            warnings: Vec::new(),
+                        })
+                        .is_ok()
+                    })
+                };
+                if sent {
+                    waker.wake();
+                }
             }
             if !(same && info.from_cache)
                 && let Some(path) = &info.cache_path
@@ -2702,6 +2730,75 @@ mod tests {
             other => panic!("{other:?}"),
         }
         i.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Broken, the check of the start-up cache would hand the windows what
+    /// the files alone say when it finishes after a theme was chosen: the
+    /// chosen theme would be gone until the next change of a file (seen as
+    /// a test that failed once in a hundred runs, when the check was slow).
+    #[test]
+    fn the_start_up_check_keeps_a_theme_chosen_meanwhile() {
+        struct NoWake;
+        impl Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let dir = std::env::temp_dir().join(format!("core-verify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("config.toml");
+        std::fs::write(&user, "theme = \"classic\"\n[scrollback]\nlines = 1234\n").unwrap();
+        let at_start = Sources {
+            system: None,
+            user: Some(user),
+            overrides: Vec::new(),
+            prefers_dark: None,
+        };
+        let info = StartupInfo {
+            sources: at_start.clone(),
+            from_cache: true,
+            load_ok: true,
+            cache_path: None,
+        };
+        let bg = |o: &[String]| {
+            let s = Sources {
+                overrides: o.to_vec(),
+                ..at_start.clone()
+            };
+            crabitty_config::load(&s).unwrap().config.colors.background
+        };
+        let chosen = vec!["theme=\"coral-reef\"".to_owned()];
+        assert_ne!(bg(&[]), bg(&chosen));
+        let handed = |in_force: Option<Sources>| {
+            let inner = Mutex::new(ServiceInner {
+                sources: in_force,
+                ..ServiceInner::default()
+            });
+            let (tx, rx) = std::sync::mpsc::channel();
+            verify_and_store(
+                info.clone(),
+                Config::default(),
+                Default::default(),
+                &tx,
+                &NoWake,
+                &inner,
+            );
+            match rx.try_recv() {
+                Ok(ReloadEvent::Applied { config, .. }) => config,
+                other => panic!("{other:?}"),
+            }
+        };
+        // A theme chosen since the start is in what the check hands over.
+        let with = handed(Some(Sources {
+            overrides: chosen.clone(),
+            ..at_start.clone()
+        }));
+        assert_eq!(with.colors.background, bg(&chosen));
+        assert_eq!(with.scrollback.lines.get(), Some(1234), "and the file");
+        // Nothing chosen, or a service that knows no sources yet: the files.
+        for same in [Some(at_start.clone()), None] {
+            assert_eq!(handed(same).colors.background, bg(&[]));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
