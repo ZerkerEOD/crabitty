@@ -50,6 +50,7 @@ name = "crabitty-ipc"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-pty",
  "postcard",
  "rustix",
  "serde",
@@ -62,6 +63,19 @@ version = "0.0.0"
 dependencies = [
  "crabitty-ipc",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-pty"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "libc",
+ "postcard",
+ "rustix",
+ "serde",
+ "windows-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -271,3 +285,9 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
