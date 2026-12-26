@@ -1,0 +1,4 @@
+{"v":1,"type":"status","state":"on","message":null,"keep_days":90,"as_of_ms":1}
+{"v":1,"type":"agent","name":"claude","title":"Claude Code","start":["claude"]}
+{"v":1,"type":"agent","name":"agy","title":"Antigravity","start":["agy"]}
+{"v":1,"type":"end","count":2,"more":false,"left_out":0}

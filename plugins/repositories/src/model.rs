@@ -234,6 +234,8 @@ pub struct Node {
     pub name: String,
     /// Its folder.
     pub path: PathBuf,
+    /// The folder does not exist or cannot be read (locations only).
+    pub missing: bool,
     /// The rows below it, in name order.
     pub children: Vec<NodeId>,
     /// The git facts (repositories and worktrees).

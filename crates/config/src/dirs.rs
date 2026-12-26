@@ -272,9 +272,162 @@ pub fn helper_candidates(bin: &Path, os: &str, version: &str) -> Vec<PathBuf> {
     candidates
 }
 
+/// Where the product's own programs are, as seen from a bundled plugin's
+/// program ([`product_dirs`]). Both lists are in the order to search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductDirs {
+    /// Folders of the helper programs (the session executable among them).
+    pub helpers: Vec<PathBuf>,
+    /// Folders of the launcher a person runs.
+    pub launchers: Vec<PathBuf>,
+}
+
+/// The way back from [`bundled_candidates_on`] and [`helper_candidates`]:
+/// the folders of the product's programs for the bundled plugin program
+/// `program` (`<folder>/plugins/<id>/bin/<program>`) on the system `os` (a
+/// `std::env::consts::OS` value). `None` when the path does not have that
+/// form. No file system access.
+///
+/// `<folder>` is the programs' own folder in a build tree, in
+/// `<prefix>/lib/<dir>` (Linux, the launcher then in `<prefix>/bin`) and in
+/// the installer's folder of one build (Windows, the launcher then one
+/// folder up). In a macOS app bundle it is `Contents/MacOS` or
+/// `Contents/Resources`; the programs are in `Contents/MacOS` both times.
+#[must_use]
+pub fn product_dirs(program: &Path, os: &str) -> Option<ProductDirs> {
+    let bin = program.parent()?;
+    let id = bin.parent()?;
+    let plugins = id.parent()?;
+    let named = |p: &Path, n: &str| p.file_name().is_some_and(|f| f == n);
+    if !named(bin, "bin")
+        || !named(plugins, "plugins")
+        || !id
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(crate::plugin::is_plugin_id)
+    {
+        return None;
+    }
+    let base = plugins.parent().filter(|b| !b.as_os_str().is_empty())?;
+    if os == "windows" {
+        let mut launchers: Vec<PathBuf> =
+            base.parent().map(Path::to_path_buf).into_iter().collect();
+        launchers.push(base.to_path_buf());
+        return Some(ProductDirs {
+            helpers: vec![base.to_path_buf()],
+            launchers,
+        });
+    }
+    if os == "macos"
+        && named(base, "Resources")
+        && let Some(contents) = base.parent()
+    {
+        let macos = contents.join("MacOS");
+        return Some(ProductDirs {
+            helpers: vec![macos.clone()],
+            launchers: vec![macos],
+        });
+    }
+    let dir = crabitty_brand::DIR_NAME;
+    let mut helpers = vec![base.to_path_buf()];
+    let mut launchers = vec![base.to_path_buf()];
+    // `<prefix>/lib/<dir>`, or `<prefix>/share/<dir>` for the plugins alone.
+    if named(base, dir)
+        && let Some(above) = base.parent()
+        && (named(above, "lib") || named(above, "share"))
+        && let Some(prefix) = above.parent()
+    {
+        let lib = prefix.join("lib").join(dir);
+        if !helpers.contains(&lib) {
+            helpers.push(lib);
+        }
+        helpers.push(prefix.join("bin"));
+        launchers = vec![prefix.join("bin")];
+    } else if named(base, "bin")
+        && let Some(prefix) = base.parent()
+    {
+        helpers.push(prefix.join("lib").join(dir));
+    }
+    Some(ProductDirs { helpers, launchers })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Broken, this shows a bundled plugin's program that cannot find the
+    /// product's command line in one of the ways it is installed, or that
+    /// looks for it in a folder that is not the product's.
+    #[test]
+    fn a_bundled_plugin_program_finds_the_products_programs() {
+        let dir = crabitty_brand::DIR_NAME;
+        let program = |base: &Path| {
+            base.join("plugins")
+                .join("com.example.x")
+                .join("bin")
+                .join("x")
+        };
+        // Installed on Linux.
+        let lib = Path::new("/p/lib").join(dir);
+        let got = product_dirs(&program(&lib), "linux").unwrap();
+        assert_eq!(got.helpers, [lib.clone(), PathBuf::from("/p/bin")]);
+        assert_eq!(got.launchers, [Path::new("/p/bin")]);
+        // The plugins under `share`, the programs still under `lib`.
+        let share = Path::new("/p/share").join(dir);
+        let got = product_dirs(&program(&share), "linux").unwrap();
+        assert_eq!(got.helpers[1], lib);
+        assert_eq!(got.launchers, [Path::new("/p/bin")]);
+        // A build tree: everything in one folder.
+        let tree = Path::new("/src/target/debug");
+        for os in ["linux", "macos"] {
+            let got = product_dirs(&program(tree), os).unwrap();
+            assert_eq!(got.helpers, [tree]);
+            assert_eq!(got.launchers, [tree]);
+        }
+        // Beside a launcher in `<prefix>/bin`.
+        let got = product_dirs(&program(Path::new("/p/bin")), "linux").unwrap();
+        assert_eq!(got.helpers, [PathBuf::from("/p/bin"), lib]);
+        // The app bundle, with the programs in either place.
+        let macos = Path::new("/A.app/Contents/MacOS");
+        for base in [macos, Path::new("/A.app/Contents/Resources")] {
+            let got = product_dirs(&program(base), "macos").unwrap();
+            assert_eq!(got.helpers, [macos]);
+            assert_eq!(got.launchers, [macos]);
+        }
+        // The installer's folder of one build.
+        let top = Path::new("/P");
+        let build = top.join("1.2.3");
+        let got = product_dirs(&program(&build), "windows").unwrap();
+        assert_eq!(got.helpers, std::slice::from_ref(&build));
+        assert_eq!(got.launchers, [top.to_path_buf(), build.clone()]);
+        // It undoes what the search for plugins does.
+        for (bin, os) in [
+            ("/p/bin", "linux"),
+            ("/P", "windows"),
+            ("/A/MacOS", "macos"),
+        ] {
+            let bin = Path::new(bin);
+            // Unix looks into `<prefix>/lib` on macOS as well, where no
+            // launcher of an app bundle is.
+            for plugins in bundled_candidates_on(bin, os, "1.2.3")
+                .into_iter()
+                .filter(|p| os != "macos" || p.starts_with(bin) || p.ends_with("Resources/plugins"))
+            {
+                let p = plugins.join("com.example.x").join("bin").join("x");
+                let got = product_dirs(&p, os).unwrap();
+                assert!(got.launchers.iter().any(|l| l == bin), "{os}: {p:?}");
+            }
+        }
+        // Anything else is not a bundled plugin's program.
+        for other in [
+            "/p/bin/x",
+            "/plugins/com.example.x/x",
+            "/p/plugins/x/bin/x",
+            "x",
+        ] {
+            assert_eq!(product_dirs(Path::new(other), "linux"), None, "{other}");
+        }
+    }
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
         move |k: &str| {
