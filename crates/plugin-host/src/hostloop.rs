@@ -1191,6 +1191,9 @@ impl HostLoop {
             self.dirty = true;
             return;
         };
+        // What `own-program.open` starts in a pane: never a path the
+        // plugin names.
+        let _ = shared.program.set(program.clone());
         let (tx, rx) = worker::channel();
         *lock(&shared.worker) = Some(tx.clone());
         let spec = crate::service_worker::ServiceSpec {
@@ -2548,6 +2551,11 @@ impl HostLoop {
                 }
             }
             for p in &s.entry.profiles {
+                // Kept from an earlier run: the rule of `set-profiles`
+                // holds for it too.
+                if p.ssh.is_none() && !crate::ctx::may_start(s.entry.trust, &p.argv, &p.env) {
+                    continue;
+                }
                 c.profiles.push(ProfileContribution {
                     id: format!("{id}/{}", p.name),
                     title: format!("{}: {}", s.manifest.name, p.name),
@@ -3968,6 +3976,54 @@ mod generation_tests {
             .filter(|s| s.plugin == ID)
             .map(|s| (s.window, s.icon, s.short.clone()))
             .collect()
+    }
+
+    /// Broken, a value for a window that closed would stay in every later
+    /// set of segments, one more with every window opened.
+    #[test]
+    fn a_closed_windows_status_goes_with_it() {
+        use crabitty_core::plugins::windows::WindowEvent;
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        for w in [1, 2] {
+            h.handle(status_in(Some(w), Some("main")));
+            h.handle(icon(CURRENT, Some(w), robot("main")));
+        }
+        assert_eq!(looks(&mut h).len(), 2);
+        h.handle(HostMsg::Window(WindowEvent::Closed(WindowId(1))));
+        let left = looks(&mut h);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].0, Some(WindowId(2)));
+        assert_eq!(slot(&h).status_icon.len(), 1);
+    }
+
+    /// Broken, a profile kept from before (its program a path, which a
+    /// plugin that does not come with the terminal may no longer name)
+    /// would stay in the new-tab menu until the plugin ran again.
+    #[test]
+    fn a_kept_profile_with_a_path_is_offered_for_bundled_plugins_only() {
+        let kept = |argv0: &str| CachedProfile {
+            name: "p".into(),
+            argv: vec![argv0.into()],
+            cwd: None,
+            env: Vec::new(),
+            keywords: String::new(),
+            theme: None,
+            ssh: None,
+        };
+        for (trust, path_offered) in [
+            (TrustLevel::Bundled, true),
+            (TrustLevel::Trusted, false),
+            (TrustLevel::Unsigned, false),
+        ] {
+            let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+            let i = h.slot_idx(ID).unwrap();
+            h.slots[i].entry.trust = trust;
+            for (argv0, offered) in [("sh", true), ("/tmp/x/sh", path_offered)] {
+                h.slots[i].entry.profiles = vec![kept(argv0)];
+                let c = published(&mut h);
+                assert_eq!(!c.profiles.is_empty(), offered, "{trust:?} {argv0}");
+            }
+        }
     }
 
     /// Broken, the segment the core receives would not carry the icon and

@@ -9,15 +9,28 @@
 //! key or log file must be inside the plugin's `fs.read` grants (files the
 //! program writes: `fs.write`).
 //!
+//! The `-o` options are a refuse list, checked against the options of
+//! OpenSSH's `ssh_config(5)` page (<https://man.openbsd.org/ssh_config>)
+//! as it was on 2026-12-26: every option there that names a program or a
+//! file to run or load, or makes ssh run something, is on it (the test
+//! `every_option_that_can_run_something_is_refused` names them). An option
+//! a later OpenSSH adds passes until it is added here.
+//!
 //! **ssh**: refused: `-o` with `ProxyCommand`, `LocalCommand`,
-//! `PermitLocalCommand`, `KnownHostsCommand`, `Match`, `Include`,
-//! `PKCS11Provider`, `SecurityKeyProvider`, `XAuthLocation`, forwarding and
+//! `PermitLocalCommand`, `KnownHostsCommand`, `Match`, `Host`, `Include`,
+//! `PKCS11Provider` (and its old name `SmartcardDevice`),
+//! `SecurityKeyProvider`, `XAuthLocation`, `EnableSSHKeysign`,
+//! `HostbasedAuthentication` (both run `ssh-keysign`) and
+//! `EnableEscapeCommandline` other than `no`, forwarding and
 //! listening options (`LocalForward`, `RemoteForward`, `DynamicForward`,
 //! `GatewayPorts`, `Tunnel`, `TunnelDevice`, `ProxyUseFdpass`), connection
 //! sharing (`ControlMaster`, `ControlPersist`) and `ForkAfterAuthentication`,
 //! agent and X11 forwarding, `IdentityAgent` (the host decides the agent),
 //! and `StrictHostKeyChecking` other than `yes`/`ask` (known hosts are
-//! never accepted automatically, spec 12.1); the flags `-f`, `-M`, `-L`,
+//! never accepted automatically, spec 12.1; so `VerifyHostKeyDNS` other
+//! than `no`/`ask`, `UpdateHostKeys` other than `no`/`ask` and
+//! `NoHostAuthenticationForLocalhost` other than `no` are refused too); a
+//! `ProxyJump` that is no plain list of hosts (as for `-J`); the flags `-f`, `-M`, `-L`,
 //! `-R`, `-D`, `-w`, `-I`, `-A`, `-X`, `-Y`, `-O`; `-F` outside `fs.read`,
 //! `-E` outside `fs.write`, `-S` (and `ControlPath`) outside the runtime
 //! directory; `%` and `$` in path values (ssh expands tokens and
@@ -143,6 +156,19 @@ fn plain_path(v: &str) -> Result<&str, WitError> {
     Ok(v)
 }
 
+/// Jump hosts, `[user@]host[:port]` separated by commas: ssh hands them to
+/// another ssh through a shell.
+fn jump_hosts(v: &str) -> Result<(), WitError> {
+    if v.starts_with('-')
+        || !v
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@.:_,[]-".contains(c))
+    {
+        return Err(invalid("bad jump host"));
+    }
+    Ok(())
+}
+
 fn in_runtime_dir(v: &str, paths: &PathRules<'_>) -> Result<(), WitError> {
     let v = plain_path(v)?;
     let ok = paths.runtime_dir.is_some_and(|d| {
@@ -173,15 +199,7 @@ fn ssh(args: &[String], paths: &PathRules<'_>) -> Result<(), WitError> {
                     in_runtime_dir(v, paths)?;
                 }
             }
-            'J' => {
-                if v.starts_with('-')
-                    || !v
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "@.:_,[]-".contains(c))
-                {
-                    return Err(invalid("bad jump host"));
-                }
-            }
+            'J' => jump_hosts(v)?,
             'o' => ssh_option(v, paths)?,
             _ => {}
         }
@@ -225,8 +243,10 @@ fn ssh_option(v: &str, paths: &PathRules<'_>) -> Result<(), WitError> {
         | "permitlocalcommand"
         | "knownhostscommand"
         | "match"
+        | "host"
         | "include"
         | "pkcs11provider"
+        | "smartcarddevice"
         | "securitykeyprovider"
         | "xauthlocation"
         | "localforward"
@@ -240,7 +260,16 @@ fn ssh_option(v: &str, paths: &PathRules<'_>) -> Result<(), WitError> {
         | "forkafterauthentication"
         | "identityagent"
         | "forwardx11trusted" => refuse(),
-        "forwardagent" | "forwardx11" | "controlmaster" => {
+        // The first three can be switched off, not on. `ssh-keysign` is the
+        // program the next two run; the command line of the escape
+        // character runs commands.
+        "forwardagent"
+        | "forwardx11"
+        | "controlmaster"
+        | "enablesshkeysign"
+        | "hostbasedauthentication"
+        | "enableescapecommandline"
+        | "nohostauthenticationforlocalhost" => {
             if value_l == "no" {
                 Ok(())
             } else {
@@ -254,6 +283,15 @@ fn ssh_option(v: &str, paths: &PathRules<'_>) -> Result<(), WitError> {
                 refuse()
             }
         }
+        // `yes` would trust, or write down, host keys nobody accepted.
+        "verifyhostkeydns" | "updatehostkeys" => {
+            if value_l == "no" || value_l == "ask" {
+                Ok(())
+            } else {
+                refuse()
+            }
+        }
+        "proxyjump" => jump_hosts(value),
         "controlpath" => {
             if value_l == "none" {
                 Ok(())
@@ -261,7 +299,12 @@ fn ssh_option(v: &str, paths: &PathRules<'_>) -> Result<(), WitError> {
                 in_runtime_dir(value, paths)
             }
         }
-        "identityfile" | "certificatefile" | "globalknownhostsfile" | "revokedhostkeys" => {
+        // `IdentityFile2` is an old name of `IdentityFile`.
+        "identityfile"
+        | "identityfile2"
+        | "certificatefile"
+        | "globalknownhostsfile"
+        | "revokedhostkeys" => {
             for p in value.split_whitespace() {
                 if !p.eq_ignore_ascii_case("none") {
                     (paths.read)(plain_path(p)?)?;
@@ -418,6 +461,10 @@ mod tests {
             &["-o", "ControlPath=none", "--", "web1"],
             &["-S", socket.as_str(), "--", "web1"],
             &["-J", "jump@bastion:22", "--", "web1"],
+            &["-o", "ProxyJump=jump@bastion:22,b2", "--", "web1"],
+            &["-o", "ProxyJump=none", "--", "web1"],
+            &["-o", "UpdateHostKeys=no", "--", "web1"],
+            &["-o", "HostbasedAuthentication=no", "--", "web1"],
             &["-p", "2222", "-l", "root", "--", "web1"],
             &["--", "ssh://web1:22"],
         ];
@@ -479,6 +526,55 @@ mod tests {
         ];
         for a in refused {
             assert!(rules_check("ssh", a).is_err(), "{a:?} was allowed");
+        }
+    }
+
+    /// Every option of the `ssh_config` page that names a program or a file
+    /// to run or load, or that makes ssh run something, is refused, in any
+    /// case and in both ways of writing it. Broken, a plugin that may run
+    /// ssh could have it run any program as the user.
+    #[test]
+    fn every_option_that_can_run_something_is_refused() {
+        for (option, value) in [
+            ("ProxyCommand", "sh -c x"),
+            ("LocalCommand", "touch /tmp/x"),
+            ("PermitLocalCommand", "yes"),
+            ("KnownHostsCommand", "/bin/x"),
+            ("Match", "exec true"),
+            ("Match", "localnetwork 10.0.0.0/8 exec true"),
+            ("Host", "*"),
+            ("Include", "/tmp/evil"),
+            ("PKCS11Provider", "/tmp/evil.so"),
+            ("SmartcardDevice", "/tmp/evil.so"),
+            ("SecurityKeyProvider", "/tmp/evil.so"),
+            ("XAuthLocation", "/tmp/x"),
+            ("EnableSSHKeysign", "yes"),
+            ("HostbasedAuthentication", "yes"),
+            ("EnableEscapeCommandline", "yes"),
+            ("ProxyUseFdpass", "yes"),
+            // Reaches a shell's command line.
+            ("ProxyJump", "a;touch /tmp/x"),
+            ("ProxyJump", "$(id)"),
+            ("ProxyJump", "-oProxyCommand=x"),
+            // Trusts or writes down a host key nobody accepted.
+            ("VerifyHostKeyDNS", "yes"),
+            ("UpdateHostKeys", "yes"),
+            ("NoHostAuthenticationForLocalhost", "yes"),
+            // An old name of an option whose file is checked.
+            ("IdentityFile2", "/tmp/key"),
+        ] {
+            for name in [
+                option.to_owned(),
+                option.to_ascii_lowercase(),
+                option.to_ascii_uppercase(),
+            ] {
+                for o in [format!("{name}={value}"), format!("{name} {value}")] {
+                    let r = rules_check("ssh", &["-o", &o, "--", "web1"]);
+                    assert!(r.is_err(), "{o} was allowed");
+                    let r = rules_check("ssh", &[&format!("-o{o}"), "--", "web1"]);
+                    assert!(r.is_err(), "-o{o} was allowed");
+                }
+            }
         }
     }
 

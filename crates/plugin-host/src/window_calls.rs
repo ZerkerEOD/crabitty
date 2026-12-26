@@ -671,24 +671,16 @@ impl windows::Host for PluginCtx {
                 (Some(p), Vec::new(), None)
             }
             Some(windows::Launch::Argv(argv)) => {
-                if argv.is_empty()
-                    || argv.len() > 256
-                    || argv.iter().any(|a| a.contains('\0') || a.len() > 4096)
-                {
-                    return Err(Error::Invalid("argv: 1 to 256 arguments, no NUL".into()));
-                }
-                let base = Path::new(&argv[0])
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| Error::Invalid("bad executable".into()))?
-                    .to_owned();
-                // The same check `terminal.open` makes for a program.
+                // The same checks `terminal.open` makes for a program.
+                crate::ctx::check_argv(&argv)?;
+                let base = self.program_name(&argv[0])?;
                 match self.shared.grants.pane_open(Some(&base)) {
                     Check::Granted => {}
                     Check::Denied(n) => return Err(Error::Denied(n)),
                     Check::Ask => return Err(Error::Denied("pane.open".into())),
                 }
-                (None, argv, Some(base))
+                let logged = crate::ctx::logged_program(&argv[0]);
+                (None, argv, Some(logged))
             }
         };
         let cwd = folder_of(request.cwd.as_deref())?;

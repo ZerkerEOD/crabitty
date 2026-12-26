@@ -435,18 +435,8 @@ impl terminal::Host for PluginCtx {
     fn open(&mut self, request: terminal::OpenRequest) -> R<u64> {
         let exe = match &request.argv {
             Some(argv) => {
-                if argv.is_empty()
-                    || argv.len() > 256
-                    || argv.iter().any(|a| a.contains('\0') || a.len() > 4096)
-                {
-                    return Err(Error::Invalid("argv: 1 to 256 arguments, no NUL".into()));
-                }
-                let base = std::path::Path::new(&argv[0])
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| Error::Invalid("bad executable".into()))?
-                    .to_owned();
-                Some(base)
+                check_argv(argv)?;
+                Some(self.program_name(&argv[0])?)
             }
             None if request.profile.is_some() => None,
             None => return Err(Error::Invalid("needs a profile or argv".into())),
@@ -464,11 +454,56 @@ impl terminal::Host for PluginCtx {
         {
             return Err(Error::Invalid("bad profile name".into()));
         }
+        self.open_pane(request, false)
+    }
+
+    fn focus(&mut self, pane: u64) -> R<()> {
+        self.need(Capability::TerminalInfo)?;
+        self.snapshot(pane)?;
+        self.rate()?;
+        self.used("terminal.info", &pane.to_string());
+        self.request(PluginRequest::Focus(PaneId(pane)));
+        Ok(())
+    }
+}
+
+impl PluginCtx {
+    /// The base name of the program an argv starts, for the grant.
+    /// `pane.open` names programs, and a plugin that does not come with
+    /// the terminal may pass a name only, found on the person's `PATH`: a
+    /// path could name a file of the plugin's own (its program, or one it
+    /// wrote into its data folder), which would then run outside its box.
+    /// A refused path is logged.
+    pub(crate) fn program_name(&self, argv0: &str) -> R<String> {
+        if self.shared.trust != TrustLevel::Bundled && !is_program_name(argv0) {
+            self.shared.env.services.capability_log.denied(
+                &self.shared.id,
+                "pane.open",
+                &logged_program(argv0),
+            );
+            return Err(Error::Invalid(PROGRAM_RULE.into()));
+        }
+        std::path::Path::new(argv0)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Invalid("bad executable".into()))
+    }
+
+    /// Asks the window (or the session daemon) for the pane of a checked
+    /// request and waits for its answer. `own`: the program is the
+    /// plugin's own (`own-program.open`).
+    pub(crate) fn open_pane(&mut self, request: terminal::OpenRequest, own: bool) -> R<u64> {
         self.rate()?;
         let token = self.shared.env.next_id();
         let (tx, rx) = std::sync::mpsc::channel();
         lock(&self.shared.env.open_replies).insert(token, tx);
-        self.used("pane.open", exe.as_deref().unwrap_or(""));
+        // The program as given, so that a path is seen in the log.
+        let program = request.argv.as_ref().and_then(|a| a.first());
+        self.used(
+            "pane.open",
+            &program.map_or_else(String::new, |p| logged_program(p)),
+        );
         self.request(PluginRequest::OpenPane {
             plugin: self.shared.id.clone(),
             token,
@@ -482,6 +517,7 @@ impl terminal::Host for PluginCtx {
                 terminal::Placement::SplitDown => 2,
                 terminal::Placement::NewWindow => 3,
             },
+            own,
         });
         let start = Instant::now();
         let reply = rx.recv_timeout(OPEN_WAIT);
@@ -496,15 +532,50 @@ impl terminal::Host for PluginCtx {
             Err(_) => Err(Error::Other("the window did not answer".into())),
         }
     }
+}
 
-    fn focus(&mut self, pane: u64) -> R<()> {
-        self.need(Capability::TerminalInfo)?;
-        self.snapshot(pane)?;
-        self.rate()?;
-        self.used("terminal.info", &pane.to_string());
-        self.request(PluginRequest::Focus(PaneId(pane)));
-        Ok(())
+/// What a plugin is told when it names a program by a path.
+pub(crate) const PROGRAM_RULE: &str =
+    "the program must be a name without a folder; it is looked up on the user's PATH";
+
+/// Most characters of a program as the capability log keeps it.
+const LOGGED_PROGRAM: usize = 1024;
+
+/// `argv[0]` as the capability log keeps it: as given, on one line.
+pub(crate) fn logged_program(argv0: &str) -> String {
+    sanitize::line(argv0, LOGGED_PROGRAM)
+}
+
+/// Whether `argv0` is a program's name and nothing else, on every system:
+/// no path separator, no drive, no leading dot.
+pub(crate) fn is_program_name(argv0: &str) -> bool {
+    !argv0.is_empty() && !argv0.starts_with('.') && !argv0.contains(['/', '\\', ':'])
+}
+
+/// Whether the variable `name` decides which file a program's name starts,
+/// or what the system's loader puts into it.
+fn picks_the_program(name: &str) -> bool {
+    matches!(name, "PATH" | "PATHEXT") || name.starts_with("LD_") || name.starts_with("DYLD_")
+}
+
+/// Whether a plugin of `trust` may contribute a profile that starts `argv`
+/// with `env`: any for a bundled one; for others a name only, and no
+/// variable that would make the name start another file.
+pub(crate) fn may_start(trust: TrustLevel, argv: &[String], env: &[(String, String)]) -> bool {
+    trust == TrustLevel::Bundled
+        || (argv.first().is_some_and(|a| is_program_name(a))
+            && !env.iter().any(|(k, _)| picks_the_program(k)))
+}
+
+/// The bounds of an argument vector.
+pub(crate) fn check_argv(argv: &[String]) -> R<()> {
+    if argv.is_empty()
+        || argv.len() > 256
+        || argv.iter().any(|a| a.contains('\0') || a.len() > 4096)
+    {
+        return Err(Error::Invalid("argv: 1 to 256 arguments, no NUL".into()));
     }
+    Ok(())
 }
 
 /// What a plugin's `terminal.open` is told when no pane opened: a refused
@@ -582,16 +653,15 @@ impl PluginCtx {
             {
                 return Err(Error::Invalid(format!("profile name {:?}", p.name)));
             }
-            let exe = p
+            let argv0 = p
                 .argv
                 .first()
-                .and_then(|a| std::path::Path::new(a).file_name())
-                .and_then(|n| n.to_str())
                 .ok_or_else(|| Error::Invalid("profile argv is empty".into()))?;
-            if ssh.is_none()
-                && let Check::Denied(n) = self.shared.grants.pane_open(Some(exe))
-            {
-                return Err(Error::Denied(n));
+            if ssh.is_none() {
+                let exe = self.program_name(argv0)?;
+                if let Check::Denied(n) = self.shared.grants.pane_open(Some(&exe)) {
+                    return Err(Error::Denied(n));
+                }
             }
             if p.argv.iter().any(|a| a.contains('\0')) || p.argv.len() > 256 {
                 return Err(Error::Invalid("bad argv".into()));
@@ -602,6 +672,14 @@ impl PluginCtx {
                     .any(|kv| !env_name_ok(&kv.key) || kv.value.contains('\0'))
             {
                 return Err(Error::Invalid("env: at most 32 names of [A-Z0-9_]".into()));
+            }
+            if self.shared.trust != TrustLevel::Bundled
+                && let Some(kv) = p.env.iter().find(|kv| picks_the_program(&kv.key))
+            {
+                return Err(Error::Invalid(format!(
+                    "env: {} would change which program starts",
+                    kv.key
+                )));
             }
             out.push(CachedProfile {
                 name: p.name,
@@ -615,6 +693,11 @@ impl PluginCtx {
         }
         self.rate()?;
         self.used("profiles", "");
+        for p in out.iter().filter(|p| p.ssh.is_none()) {
+            if !is_program_name(&p.argv[0]) {
+                self.used("pane.open", &logged_program(&p.argv[0]));
+            }
+        }
         let _ = self.shared.env.tx.send(HostMsg::Profiles {
             plugin: self.shared.id.clone(),
             generation: self.shared.generation,
@@ -1347,7 +1430,7 @@ impl settings::Host for PluginCtx {
 /// shim. Built once per engine.
 pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginCtx>> {
     let mut linker = Linker::new(engine);
-    crate::bindings::plugin::PluginExt7::add_to_linker::<
+    crate::bindings::plugin::PluginExt8::add_to_linker::<
         PluginCtx,
         wasmtime::component::HasSelf<PluginCtx>,
     >(&mut linker, |c| c)?;
@@ -1358,6 +1441,53 @@ pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Plugin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Broken, a path would pass for a name (a third party's own file
+    /// would run outside its box), or a plain name would be refused.
+    #[test]
+    fn a_program_name_is_no_path_on_any_system() {
+        for ok in ["ssh", "wsl.exe", "g++", "python3.12", "a b"] {
+            assert!(is_program_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "./sh",
+            "../sh",
+            ".sh",
+            "/bin/sh",
+            "bin/sh",
+            "sh/",
+            "\\sh",
+            "a\\sh",
+            r"\\host\share\sh",
+            "C:sh",
+            r"C:\sh.exe",
+            "sh:x",
+        ] {
+            assert!(!is_program_name(bad), "{bad:?}");
+        }
+        let argv = |a: &str| vec![a.to_owned()];
+        let env = |k: &str| vec![(k.to_owned(), "x".to_owned())];
+        for trust in [
+            TrustLevel::Trusted,
+            TrustLevel::Signed,
+            TrustLevel::Unsigned,
+        ] {
+            assert!(may_start(trust, &argv("sh"), &env("TERM")));
+            assert!(!may_start(trust, &argv("/bin/sh"), &[]));
+            assert!(!may_start(trust, &[], &[]));
+            for k in ["PATH", "PATHEXT", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"] {
+                assert!(!may_start(trust, &argv("sh"), &env(k)), "{trust:?} {k}");
+            }
+        }
+        assert!(may_start(
+            TrustLevel::Bundled,
+            &argv("/bin/sh"),
+            &env("PATH")
+        ));
+    }
 
     /// Only a bundled plugin's own declared capabilities stay dark; every
     /// other trust level lights the indicator for every use, declared or

@@ -392,6 +392,12 @@ pub struct PluginShared {
     /// State of the API 1.1 interfaces (bus subscription, hooks, channels,
     /// `terminal2`).
     pub ext: crate::remote::ExtState,
+    /// The program a service plugin runs as, found from its manifest: what
+    /// `own-program.open` (API 1.8) starts in a pane. Set by the host
+    /// thread before the plugin starts; never set for a component.
+    pub program: std::sync::OnceLock<PathBuf>,
+    /// `git.pane-state` (API 1.8): its limits and what reads a folder.
+    pub git: crate::calls_1_8::GitCalls,
 }
 
 impl std::fmt::Debug for PluginShared {
@@ -441,6 +447,8 @@ impl PluginShared {
             pending_secrets: Mutex::new(HashMap::new()),
             last_high_risk: Mutex::new(None),
             ext: crate::remote::ExtState::default(),
+            program: std::sync::OnceLock::new(),
+            git: crate::calls_1_8::GitCalls::default(),
         }
     }
 
