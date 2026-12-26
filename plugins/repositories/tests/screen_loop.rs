@@ -568,7 +568,10 @@ fn an_empty_location_says_why() {
         let mut t = Tree::new();
         t.0.reading = reading;
         t.add(None, NodeKind::Location, &scratch.0);
-        t.add(None, NodeKind::Location, &gone);
+        // The reading side says that a location's folder is missing; the
+        // screen does not look at the disk itself.
+        let id = t.add(None, NodeKind::Location, &gone);
+        t.node(id).missing = true;
         t.done()
     };
     let s = Setup::new(settings(&[&scratch.0, &gone]), tree(true)).start();
