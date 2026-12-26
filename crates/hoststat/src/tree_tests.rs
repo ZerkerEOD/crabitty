@@ -83,3 +83,61 @@ fn dropping_a_tree_ends_nothing() {
     // It ends by itself.
     ended.recv_timeout(Duration::from_secs(60)).unwrap();
 }
+
+/// Broken (not created suspended), the program would run before the job
+/// holds it, and what it started in that moment would outlive every limit.
+#[cfg(windows)]
+#[test]
+fn windows_runs_nothing_before_it_is_held() {
+    let mut child = program(3, true).spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = [0u8; 1];
+        let _ = tx.send(out.read_exact(&mut first).map(|()| first[0]).ok());
+    });
+    let early = rx.recv_timeout(Duration::from_secs(2));
+    println!("OBSERVED: before the hold the program wrote: {early:?}");
+    println!(
+        "OBSERVED: its children before the hold: {:?}",
+        crate::sys::live_children(child.id())
+    );
+    let tree = Tree::hold(&mut child).unwrap();
+    let after = rx.recv_timeout(Duration::from_secs(20));
+    println!("OBSERVED: after the hold the program wrote: {after:?}");
+    tree.end(&mut child);
+    let _ = child.wait();
+    assert!(early.is_err(), "it ran before it was held: {early:?}");
+    assert_eq!(after, Ok(Some(b'g')));
+}
+
+/// Broken, git's helpers would go on after git was ended: the program's own
+/// child must be gone from the system's list, not only its output.
+#[cfg(windows)]
+#[test]
+fn windows_ending_a_tree_takes_the_grandchild_off_the_list() {
+    let mut child = program(60, true).spawn().unwrap();
+    let pid = child.id();
+    let tree = Tree::hold(&mut child).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    let started = loop {
+        let now = crate::sys::live_children(pid);
+        if !now.is_empty() || Instant::now() > until {
+            break now;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    println!("OBSERVED: the program {pid} started {started:?}");
+    tree.end(&mut child);
+    let _ = child.wait();
+    assert!(!started.is_empty(), "the program started nothing");
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = crate::sys::live_children(pid);
+        if left.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < until, "{left:?} outlived the program");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
