@@ -438,3 +438,136 @@ fn a_closed_folder_and_a_link_loop() {
         assert!(s.notes[0].contains("closed"));
     }
 }
+
+/// What only Windows has: names without regard to case, drives, and paths
+/// past the length its older calls allow.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    fn fresh(s: &Snapshot, name: &str) -> bool {
+        let r = &row(s, name).repo;
+        r.as_ref()
+            .is_some_and(|r| matches!(r.read, ReadState::Fresh(_)))
+    }
+
+    // Broken, a location typed in other letters than the disk has would
+    // show every repository twice, or lose its worktrees.
+    #[test]
+    fn a_location_in_other_letters_is_the_same_one() {
+        let Some(p) = Place::new() else { return };
+        let app = p.repository("code/App");
+        p.git(
+            &app,
+            &["worktree", "add", "--quiet", "-b", "side", "../Side"],
+        );
+        let loud = PathBuf::from(p.at("code").to_str().unwrap().to_uppercase());
+        let store = p.start(vec![loud, p.at("code")]);
+        let s = read_until(&store, "the worktree", |s| {
+            s.nodes.iter().any(|n| n.kind == NodeKind::Worktree)
+        });
+        for n in &s.nodes {
+            println!("OBSERVED: {:?} {} {}", n.kind, n.name, n.path.display());
+        }
+        assert_eq!(s.totals.repositories, 1);
+        let worktrees = s.nodes.iter().filter(|n| n.kind == NodeKind::Worktree);
+        assert_eq!(worktrees.count(), 1);
+        assert_eq!(row(&s, "Side").parent, Some(row(&s, "App").id));
+        assert!(fresh(&s, "App") && fresh(&s, "Side"), "{:#?}", s.nodes);
+    }
+
+    /// A drive letter that stands for a folder, given back at the end.
+    struct Drive(String);
+
+    impl Drive {
+        fn over(folder: &Path) -> Option<Self> {
+            for d in ('F'..='Z').rev() {
+                let d = format!("{d}:");
+                if Path::new(&format!(r"{d}\")).exists() {
+                    continue;
+                }
+                let made = Command::new("subst").arg(&d).arg(folder).status();
+                if made.is_ok_and(|s| s.success()) {
+                    return Some(Self(d));
+                }
+            }
+            None
+        }
+    }
+
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let _ = Command::new("subst").args([&self.0, "/D"]).status();
+        }
+    }
+
+    // Broken, a whole drive could not be a location: its path has no last
+    // name, and its separator belongs to it.
+    #[test]
+    fn a_location_on_a_drive_root() {
+        let Some(p) = Place::new() else { return };
+        let app = p.repository("code/app");
+        write(&app, "new", "x\n");
+        p.repository("code/shell/web");
+        p.repository("code/shell/api");
+        let Some(drive) = Drive::over(&p.at("code")) else {
+            println!("SKIPPED: no drive letter could be made with subst");
+            return;
+        };
+        let root = PathBuf::from(format!(r"{}\", drive.0));
+        println!("OBSERVED: the location {}", root.display());
+        let store = p.start(vec![root.clone()]);
+        let s = read(&store);
+        for n in &s.nodes {
+            println!("OBSERVED: {:?} {} {}", n.kind, n.name, n.path.display());
+        }
+        assert!(s.notes.is_empty(), "{:?}", s.notes);
+        assert_eq!(s.totals.repositories, 3);
+        assert_eq!(s.nodes.iter().filter(|n| n.name.is_empty()).count(), 0);
+        assert_eq!(row(&s, "app").parent, Some(s.roots[0]));
+        assert_eq!(row(&s, "app").path, root.join("app"));
+        assert!(fresh(&s, "app") && fresh(&s, "web"), "{:#?}", s.nodes);
+        assert_eq!(row(&s, "app").repo.as_ref().unwrap().untracked, 1);
+    }
+
+    // Broken, one repository deep in the folders would be missing without
+    // a word, or would keep the others from being read. Whether git itself
+    // reads it is the system's and git's affair; the branch comes without
+    // git.
+    #[test]
+    fn a_path_of_more_than_260_characters() {
+        let Some(p) = Place::new() else { return };
+        p.repository("code/near");
+        let far = p
+            .at("code")
+            .join("a".repeat(120))
+            .join("b".repeat(120))
+            .join("far");
+        let git = far.join(".git");
+        for d in ["objects", "refs/heads"] {
+            std::fs::create_dir_all(git.join(d)).unwrap();
+        }
+        write(&git, "HEAD", "ref: refs/heads/deep\n");
+        write(
+            &git,
+            "config",
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+        );
+        assert!(far.as_os_str().len() > 260);
+        let store = p.start(vec![p.at("code")]);
+        let s = read(&store);
+        assert!(fresh(&s, "near"), "{:#?}", s.nodes);
+        let n = s
+            .nodes
+            .iter()
+            .find(|n| n.name.ends_with("far"))
+            .unwrap_or_else(|| panic!("it is missing: {:?}", s.notes));
+        let r = n.repo.as_ref().unwrap();
+        println!(
+            "OBSERVED: {} characters: {:?}",
+            far.as_os_str().len(),
+            r.read
+        );
+        assert_eq!(r.head, HeadFact::Branch("deep".into()));
+    }
+}

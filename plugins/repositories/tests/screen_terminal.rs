@@ -167,3 +167,105 @@ fn ended(p: &Program) {
     p.hides("q quit");
     observed(p, "after leaving");
 }
+
+/// Broken, this shows the detail side missing on this system's terminal, in
+/// the wrong place for the terminal's size, or not closing again.
+#[test]
+fn the_detail_side_at_three_sizes() {
+    let private = filled("detail", "");
+    let at = private.root.join("code").join("group").join("beta");
+    let mut p = Program::start(&private, &["--at", &at.to_string_lossy()], 140, 40);
+    p.selected("beta");
+    // The branch of the row, and once more in its details.
+    let twice = |t: &crabitty_vt_core::Terminal| {
+        let all = screen_support::rows(t).join("\n");
+        all.matches("on-beta").count() >= 2
+    };
+    p.wait("the details beside the list", |t| {
+        twice(t)
+            && screen_support::rows(t)
+                .iter()
+                .any(|r| r.contains("NAME") && r.contains("beta"))
+    });
+    observed(&p, "details beside the list, 140x40");
+    p.resize(100, 34);
+    p.wait("the details below the list", |t| {
+        twice(t)
+            && !screen_support::rows(t)
+                .iter()
+                .any(|r| r.contains("NAME") && r.contains("beta"))
+    });
+    observed(&p, "details below the list, 100x34");
+    p.resize(80, 20);
+    p.wait("no details", |t| !twice(t));
+    p.shows("d details");
+    p.typed("d");
+    p.hides("NAME");
+    p.shows("on-beta");
+    observed(&p, "details as a page, 80x20");
+    p.typed("d");
+    p.shows("NAME");
+    p.selected("beta");
+    p.typed("q");
+    ended(&p);
+}
+
+/// Broken, this shows the shell of "here" on Windows not started, started
+/// in another folder, without the keys the person types, or the screen not
+/// coming back when it ends.
+#[cfg(windows)]
+#[test]
+fn here_is_the_command_interpreter_of_windows() {
+    let private = filled("comspec", "open_in = \"here\"");
+    let at = private.root.join("code").join("group").join("beta");
+    println!("OBSERVED: COMSPEC {:?}", std::env::var_os("COMSPEC"));
+    let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
+    p.selected("beta");
+    p.typed("\r");
+    p.hides("NAME");
+    // Says the folder's last name; the typed line itself does not hold it.
+    p.typed("for %I in (.) do @echo AT-%~nxI\r");
+    p.shows("AT-beta");
+    observed(&p, "the shell, here");
+    p.typed("exit\r");
+    p.shows("NAME");
+    p.selected("beta");
+    // The screen reads keys again.
+    p.typed("k");
+    p.selected("alpha");
+    p.typed("q");
+    ended(&p);
+}
+
+/// Broken, this shows an editor that npm, scoop or the like installed as a
+/// `.cmd` file said to be missing: the setting names it without the ending.
+#[cfg(windows)]
+#[test]
+fn an_editor_is_found_through_pathext() {
+    let mut private = filled("pathext", "");
+    private.speaker("speaker", "FOUND BY ITS NAME");
+    private.config(
+        &[&private.root.join("code")],
+        "open_in = \"here\"\neditor = \"speaker\"",
+        false,
+    );
+    let folders = std::iter::once(private.root.join("bin")).chain(
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .collect::<Vec<_>>(),
+    );
+    let path = std::env::join_paths(folders).expect("a PATH");
+    private.set("PATH", path);
+    println!("OBSERVED: PATHEXT {:?}", std::env::var_os("PATHEXT"));
+    let at = private.root.join("code").join("group").join("beta");
+    let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
+    p.selected("beta");
+    p.typed("e");
+    p.shows("FOUND BY ITS NAME");
+    observed(&p, "the editor");
+    p.shows("NAME");
+    p.selected("beta");
+    p.typed("q");
+    ended(&p);
+}

@@ -11,8 +11,9 @@ name: windows
 # main, and more: the pane host's probes first (the cheapest answers about
 # the newest code), the echo of keys typed ahead, live upgrade, a window
 # becoming a session, the in-terminal client, the start-at-login entry, the
-# session daemon driven by its commands, and a window of its
-# own as a session. Every test step runs whatever failed before it, each
+# session daemon driven by its commands, plugins inside the session daemon,
+# reading repositories with the runner's git, the Repositories plugin in its
+# box and its screen in a console, and a window of its own as a session. Every test step runs whatever failed before it, each
 # with a time limit of its own, and keeps its output in a log; the last
 # step adds up every `test result` line of those logs and names every
 # failed test. Another job makes ordinary accounts on the runner and runs
@@ -109,10 +110,12 @@ jobs:
       # The window tests include the history search in a window of the
       # real program (shells/windows/tests/history_e2e.rs), which lays the
       # launcher, its helpers and the audit log's program built above out
-      # in a folder of its own.
+      # in a folder of its own, and the Repositories plugin in a window
+      # (repositories_e2e.rs): the branch in the strip, the menu, the key,
+      # its settings, and the word `repos` of the console program.
       - name: the rest of the pty crate, the window and graphics tests (observations in the log)
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           rc=0
           cargo test --all-features --no-fail-fast -p crabitty-pty --lib --test windows -- --nocapture 2>&1 | tee test-logs/03-pty.log || rc=$?
@@ -137,7 +140,8 @@ jobs:
           -- --nocapture
           2>&1 | tee test-logs/06-upgrade.log
       # The in-terminal client inside a pseudoconsole: raw mode, keys,
-      # resize, the console restored, also after the client is killed.
+      # resize, the pointer, a paste, the focus, the start-up probe's
+      # answer, the console restored, also after the client is killed.
       - name: the in-terminal client in a console (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 15
@@ -145,6 +149,40 @@ jobs:
           cargo test --all-features --no-fail-fast -p crabitty-tui --test windows_console
           -- --nocapture --test-threads=1
           2>&1 | tee test-logs/07-console-client.log
+      # A started program held with everything it starts (the job object),
+      # and what uses it: the status bar's commands and every run of git.
+      # Then finding and reading repositories with the runner's own git:
+      # where it is, every form of a path, another drive, programs a
+      # repository names, a run that is cancelled.
+      - name: programs held in a job, and reading repositories with git (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          rc=0
+          cargo test --all-features --no-fail-fast -p crabitty-hoststat -- --nocapture 2>&1 | tee test-logs/08a-held-programs.log || rc=$?
+          cargo test --all-features --no-fail-fast -p crabitty-gitread -- --nocapture 2>&1 | tee test-logs/08b-git.log || rc=$?
+          exit $rc
+      # The whole package of the Repositories plugin: the real program in a
+      # pseudoconsole, the reading side over real repositories, and the
+      # plugin part in its AppContainer under the real plugin host.
+      - name: the Repositories plugin and its screen (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-plugin-repositories
+          -- --nocapture
+          2>&1 | tee test-logs/08c-repositories.log
+      # What runs in the panes of a real session daemon and beside them: a
+      # command script in a tab, the agents plugin inside the daemon with an
+      # agent in a pane, the client after the session picker, the
+      # Repositories screen opening tabs and giving the console back.
+      - name: panes and plugins of the session daemon (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-session --test windows_panes
+          -- --nocapture --test-threads=1
+          2>&1 | tee test-logs/08d-panes.log
       # The runner account's real Run key, under a test value of its own
       # that the test removes again.
       - name: the start-at-login entry in the real Run key (observations in the log)
@@ -179,12 +217,20 @@ jobs:
         run: >-
           cargo test --workspace --all-features --no-fail-fast
           --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu
+          --exclude crabitty-hoststat --exclude crabitty-gitread --exclude crabitty-plugin-repositories
           --
           --skip a_program_drives_sessions_on_windows
           --skip a_window_whose_pane_runs_cmd_becomes_a_session_on_windows
           --skip an_upgrade_keeps_the_program_and_a_dead_successor_leaves_the_old_daemon_serving
           --skip raw_mode_keys_resize_and_restore_inside_a_pseudoconsole
           --skip the_guardian_restores_the_console_after_the_client_is_killed
+          --skip pointer_paste_and_focus_inside_a_pseudoconsole
+          --skip the_probe_is_answered_inside_a_pseudoconsole
+          --skip a_command_script_runs_in_a_new_tab
+          --skip the_agents_plugin_in_the_session_daemon
+          --skip the_client_goes_on_after_the_session_picker
+          --skip the_repositories_screen_opens_tabs
+          --skip the_repositories_screen_gives_the_console_back
           --skip the_real_run_key_takes_a_test_value_and_gives_it_back
           --skip the_history_command_prints_this_computers_rows_and_says_by_its_status_what_it_found
           2>&1 | tee test-logs/10-workspace.log
@@ -201,7 +247,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: >-
-          cargo test --all-features --no-fail-fast -p crabitty-plugin-host --test service_windows
+          cargo test --all-features --no-fail-fast -p crabitty-plugin-host
+          --test service_windows --test broker_windows
           -- --nocapture --test-threads=1
           2>&1 | tee test-logs/11-plugin-service.log
       - name: shell integration and profile detection (observations in the log)
