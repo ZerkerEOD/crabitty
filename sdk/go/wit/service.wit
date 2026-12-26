@@ -53,8 +53,11 @@ interface fs {
 /// spawns, never the plugin). Only executables on the manifest's
 /// `process.spawn:<names>` list, resolved by the host (never through PATH
 /// lookups the plugin controls), with argv checked against the host's schema
-/// for that executable (for `ssh`: no `-o ProxyCommand`, `LocalCommand`,
-/// `PermitLocalCommand`, `-F`, and `--` before the host alias).
+/// for that executable (for `ssh`: no option that names a program or makes
+/// ssh run or load one, such as `ProxyCommand` or `LocalCommand`; a file
+/// named with `-F` or `-i` only within `fs.read`, one named with `-E` only
+/// within `fs.write`; `--` before the host alias). The program runs in the
+/// user's home folder; when that is not there, it is not started.
 interface process {
     use types.{error, key-value};
 
@@ -199,4 +202,97 @@ interface processes {
     /// At most 4 calls a second (`limited` beyond). Capability:
     /// `processes.list:<name>,...`.
     list-running: func(names: list<string>) -> result<list<process-info>, error>;
+}
+
+/// The plugin's own program in a pane, for service-tier plugins that come
+/// with the terminal (API 1.8). A plugin whose face is a full-screen
+/// terminal program ships one executable: the host runs it as the service,
+/// inside the plugin's sandbox, and this call starts the same executable
+/// in a pane, where it runs as the user, outside the sandbox, like
+/// anything started from a shell there. The arguments tell the two apart
+/// (the service is started without any).
+interface own-program {
+    use types.{error, pane-id, window-id};
+    use terminal.{placement};
+
+    /// Opens a pane running this plugin's own program with `args` (at most
+    /// 255, each at most 4096 bytes, without NUL). The plugin never names a
+    /// program or a path: the host finds the executable from the
+    /// manifest's `[entry]`, the one the service itself runs from. `cwd`,
+    /// `placement`, `window`, the answer and its errors are those of
+    /// `terminal.open`: a `cwd` that is not an absolute path of an
+    /// existing folder is `invalid` and nothing starts.
+    ///
+    /// The program is a file of this computer. When the window asked for
+    /// (or, without one, the window last focused) shows a session of
+    /// another computer, of another account or of tmux, the pane opens in a
+    /// new window of this computer instead.
+    ///
+    /// `denied` for a plugin that does not come with the terminal;
+    /// `unsupported` in the session daemon. Capability:
+    /// `pane.open:<name>`, the executable's file name.
+    open: func(args: list<string>, cwd: option<string>, placement: placement, window: option<window-id>) -> result<pane-id, error>;
+}
+
+/// The state of the repository a pane's folder is in, for service-tier
+/// plugins (API 1.8). The plugin names a pane, never a folder: the host
+/// takes the folder the pane reported, finds the repository and answers
+/// with facts, never with git's own output. Nothing in the repository is
+/// changed, and no program a repository names is run: git is asked only
+/// when the repository's own settings hold nothing that could name one.
+interface git {
+    use types.{error, pane-id};
+
+    /// Facts about a repository. The folder, the branch and what it
+    /// follows are text from the repository: untrusted, one line each,
+    /// without control characters.
+    record repository-state {
+        /// The top folder of the work tree.
+        root: string,
+        /// The branch (at most 256 characters); `none` when none is
+        /// checked out or it could not be read.
+        branch: option<string>,
+        /// The commit, its first 12 characters, when no branch is checked
+        /// out.
+        commit: option<string>,
+        /// The branch it follows, such as `origin/main`, when one is set.
+        follows: option<string>,
+        /// Commits not pushed; `none` when it follows nothing, or what it
+        /// follows is not there.
+        ahead: option<u32>,
+        /// Commits behind, as of the last fetch; `none` as for `ahead`.
+        behind: option<u32>,
+        /// Files with changes staged for the next commit.
+        staged: u32,
+        /// Files changed and not staged (a file may count in both).
+        changed: u32,
+        /// Files git does not know.
+        untracked: u32,
+        /// Files with conflicts.
+        conflicts: u32,
+        /// Stash entries.
+        stashes: u32,
+        /// Whether git was asked. When false, only `root`, `branch` and
+        /// `commit` mean anything; the counts are 0 and `why-not` says
+        /// why.
+        state-read: bool,
+        /// `settings` (the repository has settings of its own that may run
+        /// programs, so git was not run), `no-git` (no git was found),
+        /// `failed` or `timed-out` (after 5 seconds). Treat any other
+        /// text as `failed`.
+        why-not: option<string>,
+    }
+
+    /// The state of the repository the folder of `pane` is in: `ok(none)`
+    /// when the folder is in no repository. Only for a folder of this
+    /// computer that a pane running here, or in this account's own session
+    /// daemon, reported.
+    ///
+    /// Errors: `gone` (no such pane); `unsupported` (no folder is known,
+    /// it is on another computer or of another account, or the call is
+    /// made in the session daemon); `limited` (more than 4 calls a second,
+    /// or while another call of this plugin still runs; ask again later).
+    /// Capabilities: `process.spawn:git` and `terminal.info`. `git` stays
+    /// refused in `process.run`.
+    pane-state: func(pane: pane-id) -> result<option<repository-state>, error>;
 }

@@ -82,6 +82,20 @@ impl ui2::Host for PluginCtx {
         icon: Option<ui2::StatusIcon>,
         short: Option<String>,
     ) -> R<()> {
+        self.set_icon(item, window, icon.map(core_icon), short)
+    }
+}
+
+impl PluginCtx {
+    /// `ui2.set-status-icon` and `ui3.set-status-icon` (API 1.8, which has
+    /// one icon more): the checks and the message to the host thread.
+    pub(crate) fn set_icon(
+        &mut self,
+        item: String,
+        window: Option<u64>,
+        icon: Option<CoreIcon>,
+        short: Option<String>,
+    ) -> R<()> {
         self.no_ui()?;
         self.need(Capability::UiStatus)?;
         if !self.shared.manifest.status.iter().any(|s| s.id == item) {
@@ -90,7 +104,7 @@ impl ui2::Host for PluginCtx {
             )));
         }
         let look = icon.map(|i| StatusLook {
-            icon: core_icon(i),
+            icon: i,
             short: clean_short(short.as_deref()),
         });
         self.rate()?;

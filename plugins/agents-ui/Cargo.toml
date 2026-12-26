@@ -31,6 +31,8 @@ crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-packa
 crabitty-core = { version = "0.0.0", path = "../../crates/core" }
 crabitty-config = { version = "0.0.0", path = "../../crates/config" }
 toml.workspace = true
+# The stale-component check hashes the sources as build.sh does.
+sha2 = "0.11.1"
 
 [lints]
 workspace = true

@@ -22,8 +22,11 @@
 //!   allow-list from the plugin; `SSH_ASKPASS` and
 //!   `SSH_ASKPASS_REQUIRE=force` per ADR 0105; the agent socket only with
 //!   `agent.sock`), no terminal (pipes; its own process group), capped
-//!   output and time. Inside Flatpak the program runs on the host through
-//!   `flatpak-spawn --host`.
+//!   output and time. It runs in the home folder or not at all, and a
+//!   timeout ends everything it started. Inside Flatpak the program runs
+//!   on the host through `flatpak-spawn --host`.
+//! - `git` is not one of these programs: the state of a pane's repository
+//!   (API 1.8) has its own call ([`crate::calls_1_8`]).
 //! - **`agent.sock`**: the plugin never receives the socket. Spawned
 //!   programs get `SSH_AUTH_SOCK` only with the grant; without it ssh also
 //!   gets `-o IdentityAgent=none` first (the first value wins), so a user
@@ -162,6 +165,15 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// The home folder of the account the host runs as.
+pub(crate) fn default_home() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    env("HOME")
+        .or_else(|| env("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/nonexistent"))
+}
+
 /// What the broker needs to know about one plugin and this machine.
 #[derive(Clone)]
 pub struct BrokerConfig {
@@ -223,10 +235,7 @@ impl BrokerConfig {
         audit: Arc<dyn CapabilityAudit>,
     ) -> Self {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-        let home = env("HOME")
-            .or_else(|| env("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/nonexistent"));
+        let home = default_home();
         let mut protected = vec![
             layout.data.clone(),
             layout.state.clone(),
@@ -766,11 +775,12 @@ impl Broker {
             .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
     }
 
-    /// The environment of a spawned program.
-    pub fn environment(&self, cmd: &Command) -> BTreeMap<String, String> {
+    /// The environment of `program`, found for `cmd`.
+    pub fn environment(&self, cmd: &Command, program: &Path) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
-        #[cfg(unix)]
-        env.insert("PATH".to_owned(), PROGRAM_DIRS.join(":"));
+        if let Some(path) = child_path(program) {
+            env.insert("PATH".to_owned(), path);
+        }
         env.insert("HOME".to_owned(), self.cfg.home.display().to_string());
         for (k, v) in &self.cfg.inherit_env {
             env.insert(k.clone(), v.clone());
@@ -816,7 +826,7 @@ impl Broker {
         if agent {
             self.audit("agent.sock", &cmd.program, true);
         }
-        let mut env = self.environment(&cmd);
+        let mut env = self.environment(&cmd, &path);
         // The askpass endpoint lives exactly as long as this run.
         let _askpass = match (
             &self.cfg.askpass,
@@ -849,8 +859,14 @@ impl Broker {
             self.cfg.flatpak,
         );
         self.running.fetch_sub(1, Ordering::SeqCst);
-        let mut out = r.map_err(|e| {
-            WitError::Other(format!("could not run {}: {:?}", cmd.program, e.kind()))
+        let mut out = r.map_err(|e| match e {
+            RunError::Folder => WitError::Other(format!(
+                "could not run {}: the home folder it runs in is not there",
+                cmd.program
+            )),
+            RunError::Io(e) => {
+                WitError::Other(format!("could not run {}: {:?}", cmd.program, e.kind()))
+            }
         })?;
         if !self.has_askpass() && out.code != Some(0) && needed_a_prompt(&out.stderr) {
             out.stderr.extend_from_slice(NO_PROMPT_NOTE.as_bytes());
@@ -903,20 +919,80 @@ pub fn expand_checked_home(arg: &str, checked: &[String], home: &Path) -> String
     arg.to_owned()
 }
 
+/// The `PATH` of a program found at `program`: the folders programs are
+/// looked up in, and first the program's own when it is not one of them,
+/// so that what it starts by name is found where it was found itself.
+fn child_path(program: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut dirs: Vec<String> = PROGRAM_DIRS.iter().map(|d| (*d).to_owned()).collect();
+        // A folder with a colon cannot be named in a `PATH`.
+        if let Some(own) = program.parent().and_then(Path::to_str)
+            && !own.is_empty()
+            && !own.contains(':')
+            && !dirs.iter().any(|d| d == own)
+        {
+            dirs.insert(0, own.to_owned());
+        }
+        Some(dirs.join(":"))
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let dirs = program
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain([root.join("System32"), root]);
+        std::env::join_paths(dirs).ok()?.into_string().ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = program;
+        None
+    }
+}
+
 /// The argument vector for `flatpak-spawn --host`: the environment is
-/// passed explicitly and cleared on the host side.
+/// passed explicitly and cleared on the host side, the program runs in
+/// `cwd` as the host has it (a folder missing there is an error there),
+/// and it ends when `flatpak-spawn` does (`--watch-bus`), so that ending
+/// `flatpak-spawn` at a timeout ends the program on the host too.
 pub fn flatpak_argv(
     program: &Path,
     args: &[String],
     env: &BTreeMap<String, String>,
+    cwd: &Path,
 ) -> Vec<String> {
-    let mut v = vec!["--host".to_owned(), "--clear-env".to_owned()];
+    let mut v = vec![
+        "--host".to_owned(),
+        "--clear-env".to_owned(),
+        "--watch-bus".to_owned(),
+        format!("--directory={}", cwd.display()),
+    ];
     for (k, val) in env {
         v.push(format!("--env={k}={val}"));
     }
     v.push(program.display().to_string());
     v.extend(args.iter().cloned());
     v
+}
+
+/// Why a program did not run to its end.
+#[derive(Debug)]
+enum RunError {
+    /// The folder it was to run in is not there. It is never run in
+    /// another one.
+    Folder,
+    /// It could not be started or waited for.
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for RunError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
 fn run(
@@ -927,23 +1003,23 @@ fn run(
     stdin: Vec<u8>,
     timeout: Duration,
     flatpak: bool,
-) -> std::io::Result<Output> {
+) -> Result<Output, RunError> {
     use std::process::Stdio;
+    if !flatpak && !cwd.is_dir() {
+        return Err(RunError::Folder);
+    }
     let mut c = if flatpak {
         let mut c = std::process::Command::new("flatpak-spawn");
-        c.args(flatpak_argv(program, args, env));
+        c.args(flatpak_argv(program, args, env, cwd));
         c
     } else {
         let mut c = std::process::Command::new(program);
-        c.args(args).env_clear().envs(env);
+        c.args(args).env_clear().envs(env).current_dir(cwd);
         c
     };
     c.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if cwd.is_dir() {
-        c.current_dir(cwd);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -956,32 +1032,37 @@ fn run(
         c.creation_flags(0x0800_0000 | 0x0000_0200);
     }
     let mut child = c.spawn()?;
+    let tree = Tree::of(&child);
     let mut input = child.stdin.take();
-    let feeder = std::thread::spawn(move || {
+    // Not waited for: a descendant that keeps the pipe open and never
+    // reads it must not hold the plugin's call.
+    std::thread::spawn(move || {
         if let Some(i) = input.as_mut() {
             let _ = i.write_all(&stdin);
         }
         drop(input);
     });
     let capture = |r: Option<Box<dyn Read + Send>>| {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let sink = kept.clone();
         std::thread::spawn(move || {
-            let mut kept = Vec::new();
             if let Some(mut r) = r {
                 let mut buf = [0u8; 16 * 1024];
                 loop {
                     match r.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            let mut kept = crate::env::lock(&sink);
                             let room = MAX_OUTPUT.saturating_sub(kept.len());
                             kept.extend_from_slice(&buf[..n.min(room)]);
                         }
                     }
                 }
             }
-            let _ = tx.send(kept);
+            drop(tx);
         });
-        rx
+        (rx, kept)
     };
     let out = capture(
         child
@@ -1003,17 +1084,20 @@ fn run(
         }
         if start.elapsed() >= timeout {
             timed_out = true;
-            kill_tree(&mut child);
+            tree.end(&mut child);
             break child.wait().ok();
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let _ = feeder.join();
     // A descendant that kept the pipes open must not hold the plugin's
-    // call forever.
+    // call forever; what was written by then is kept.
     let grace = Duration::from_secs(2);
-    let stdout = out.recv_timeout(grace).unwrap_or_default();
-    let stderr = err.recv_timeout(grace).unwrap_or_default();
+    let taken = |(ended, kept): (std::sync::mpsc::Receiver<()>, Arc<Mutex<Vec<u8>>>)| {
+        let _ = ended.recv_timeout(grace);
+        std::mem::take(&mut *crate::env::lock(&kept))
+    };
+    let stdout = taken(out);
+    let stderr = taken(err);
     let code = if timed_out {
         None
     } else {
@@ -1027,14 +1111,39 @@ fn run(
     })
 }
 
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+/// A started program with everything it starts: its process group on Unix
+/// (it was started as the group's leader), a job object on Windows. The
+/// job takes the program in just after it started; what the program had
+/// already started by then is not in it (a few microseconds, before its
+/// own first instructions as a rule).
+struct Tree {
+    #[cfg(windows)]
+    job: Option<crate::service_windows::ProgramJob>,
+}
+
+impl Tree {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn of(child: &std::process::Child) -> Self {
+        Self {
+            #[cfg(windows)]
+            job: crate::service_windows::ProgramJob::holding(child).ok(),
         }
     }
-    let _ = child.kill();
+
+    /// Ends all of it.
+    fn end(&self, child: &mut std::process::Child) {
+        #[cfg(unix)]
+        {
+            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.end();
+        }
+        let _ = child.kill();
+    }
 }
 
 #[cfg(test)]
@@ -1435,15 +1544,65 @@ mod tests {
         assert_eq!(e("/abs/x"), "/abs/x");
     }
 
+    /// Broken, `git` would become a program any plugin may run with
+    /// arguments of its own choosing.
+    #[test]
+    fn git_is_no_program_of_process_run() {
+        let root = scratch("git");
+        let b = broker_in(&root, &["process.spawn:git"]);
+        assert!(!service_argv::PROGRAMS.contains(&"git"));
+        assert!(matches!(
+            b.prepare(&Command {
+                program: "git".into(),
+                args: vec!["--version".into()],
+                ..Command::default()
+            }),
+            Err(WitError::Unsupported(_))
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Broken, a program found in an added folder would not find what lies
+    /// beside it, or the usual folders would change their order.
+    #[test]
+    fn the_childs_path_names_the_programs_folder() {
+        #[cfg(unix)]
+        {
+            let usual = PROGRAM_DIRS.join(":");
+            for d in PROGRAM_DIRS {
+                let p = Path::new(d).join("ssh");
+                assert_eq!(child_path(&p).as_deref(), Some(usual.as_str()));
+            }
+            assert_eq!(
+                child_path(Path::new("/opt/x/bin/ssh")),
+                Some(format!("/opt/x/bin:{usual}"))
+            );
+            assert_eq!(child_path(Path::new("/opt/a:b/ssh")), Some(usual));
+        }
+        #[cfg(windows)]
+        {
+            let p = child_path(Path::new(r"C:\Tools\ssh.exe")).unwrap();
+            assert!(p.starts_with(r"C:\Tools;"), "{p}");
+            assert!(p.to_ascii_lowercase().contains("system32"), "{p}");
+        }
+    }
+
     #[test]
     fn flatpak_wrapping() {
         let mut env = BTreeMap::new();
         env.insert("HOME".to_owned(), "/home/u".to_owned());
         assert_eq!(
-            flatpak_argv(Path::new("/usr/bin/ssh"), &["-G".into()], &env),
+            flatpak_argv(
+                Path::new("/usr/bin/ssh"),
+                &["-G".into()],
+                &env,
+                Path::new("/home/u")
+            ),
             [
                 "--host",
                 "--clear-env",
+                "--watch-bus",
+                "--directory=/home/u",
                 "--env=HOME=/home/u",
                 "/usr/bin/ssh",
                 "-G"

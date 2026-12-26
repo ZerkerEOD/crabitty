@@ -645,6 +645,92 @@ fn a_service_names_an_icon_for_its_status_item() {
     });
 }
 
+/// Broken, a service that comes with the terminal could not open its own
+/// program in a pane (or would have to know its path), the same plugin
+/// from elsewhere could, the icon `branch` would not reach the segment, or
+/// a pane without a known folder would read as one in no repository.
+#[test]
+fn a_service_reaches_the_calls_of_api_1_8() {
+    use crabitty_core::plugins::StatusIcon;
+    use crabitty_plugin_rpc::api::WitError;
+    use crabitty_plugin_rpc::hosts::Placement;
+    use crabitty_plugin_rpc::own as ro;
+    let caps = [
+        "ui.status",
+        "pane.open:svc",
+        "process.spawn:git",
+        "terminal.info",
+    ];
+    let mut text = manifest(&caps, &[]);
+    text.push_str("\n[[status]]\nid = \"state\"\ntitle = \"State\"\n");
+    let start = |trust: TrustLevel| {
+        Testkit::load_service(bin("plugin-rpc-test-service"))
+            .manifest(text.clone())
+            .trust(trust)
+            .grant_all()
+            .pane(FakePanes::pane(1, "shell"), &[])
+            .start()
+            .unwrap()
+    };
+    let open: ro::OpenOwnProgramArgs = (vec!["screen".into()], None, Placement::NewTab, None);
+    let call = format!("{}|{}", ro::names::OPEN_OWN_PROGRAM, hex(&open.to_bytes()));
+
+    let mut kit = start(TrustLevel::Bundled);
+    kit.start_action("call", Some(&call), Invocation::default());
+    let (token, argv, own) = kit.wait_request("an open request", |r| match r {
+        PluginRequest::OpenPane {
+            token, argv, own, ..
+        } => Some((*token, argv.clone().unwrap(), *own)),
+        _ => None,
+    });
+    assert!(own);
+    assert_eq!(argv[1..], ["screen"]);
+    let program = Path::new(&argv[0]);
+    assert!(program.is_absolute() && program.ends_with("bin/svc"));
+    assert!(program.is_file(), "{}", program.display());
+    crabitty_core::plugins::PluginBridge::pane_opened(kit.host(), ID, token, Ok(PaneId(7)));
+    kit.wait_idle();
+
+    // The pane's folder is not known to this window: no answer about a
+    // repository, and not "in none".
+    let r = host_call(&mut kit, ro::names::PANE_STATE, &(1u64,).to_bytes());
+    assert!(matches!(
+        ro::PaneStateResult::from_bytes(&r),
+        Ok(Err(WitError::Unsupported(_)))
+    ));
+    let r = host_call(&mut kit, ro::names::PANE_STATE, &(99u64,).to_bytes());
+    assert_eq!(ro::PaneStateResult::from_bytes(&r), Ok(Err(WitError::Gone)));
+
+    let mut status = ("state".to_owned(), None::<u64>).to_bytes();
+    status.push(1);
+    status.extend("main".to_owned().to_bytes());
+    status.extend([0, 0, 0]);
+    assert_eq!(host_call(&mut kit, "ui.set-status", &status), [0]);
+    let icon: ro::SetStatusIconArgs = (
+        "state".into(),
+        None,
+        Some(ro::StatusIcon::Branch),
+        Some("main".into()),
+    );
+    assert_eq!(
+        host_call(&mut kit, ro::names::SET_STATUS_ICON, &icon.to_bytes()),
+        [0]
+    );
+    kit.wait_for("the branch icon", |k| {
+        k.contributions()
+            .status
+            .iter()
+            .any(|s| s.plugin == ID && s.icon == Some(StatusIcon::Branch))
+    });
+
+    let mut kit = start(TrustLevel::Trusted);
+    let r = host_call(&mut kit, ro::names::OPEN_OWN_PROGRAM, &open.to_bytes());
+    assert!(matches!(
+        ro::OpenOwnProgramResult::from_bytes(&r),
+        Ok(Err(WitError::Denied(_)))
+    ));
+}
+
 /// A link with a registered scheme reaches a service's `links.on-uri`.
 #[test]
 fn uri_links_reach_a_service() {

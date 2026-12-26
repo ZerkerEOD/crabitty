@@ -285,6 +285,7 @@ pub const fn status_icon(icon: StatusIcon) -> PillIcon {
         StatusIcon::Alert => ChromeIcon::Alert,
         StatusIcon::Bell => ChromeIcon::Bell,
         StatusIcon::Search => ChromeIcon::Search,
+        StatusIcon::Branch => ChromeIcon::Branch,
     };
     PillIcon::plain(shape)
 }
@@ -3165,6 +3166,7 @@ mod tests {
             (S::Alert, ChromeIcon::Alert),
             (S::Bell, ChromeIcon::Bell),
             (S::Search, ChromeIcon::Search),
+            (S::Branch, ChromeIcon::Branch),
         ] {
             assert_eq!(status_icon(named), PillIcon::plain(shape));
         }

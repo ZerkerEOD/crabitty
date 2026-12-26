@@ -5,7 +5,7 @@ Component plugins in Rust: `wit-bindgen` 0.63 bindings generated at build time f
 `Plugin` trait with a default for every export, `export!`, one module per host interface with the
 SDK's `Error` type and builders for UI elements.
 
-The bindings are for the WIT world `plugin-ext7`: the 1.0 world `plugin`, the API 1.1 interfaces
+The bindings are for the WIT world `plugin-ext8`: the 1.0 world `plugin`, the API 1.1 interfaces
 of remote sessions (modules `bus`, `hooks`, `channels`, `notify`, `sessions`, `terminal2`; `Plugin`
 methods `on_bus_events`, `on_hook`, `on_channel`, `validate_channel`, `deliver`,
 `on_terminal_events` with defaults), the API 1.2 interfaces of windows (module `windows`,
@@ -18,7 +18,8 @@ in the session daemon that runs it), the API 1.6 interfaces (`host::shares`, `ho
 `host::terminal3`, `host::profiles2`; `Plugin` methods `on_pane_via`, `on_ssh_marks_failed`,
 `selected_at_first` with defaults) and the API 1.7 interface that names an icon and a short text
 for a status item (`ui::set_status_icon`, `ui::StatusIcon`; a component that calls it loads only
-on a terminal that serves API 1.7). In the terminal
+on a terminal that serves API 1.7) and that of API 1.8, the same with the icon `branch`
+(`ui::set_status_icon3`, `ui::StatusIcon3`; only on a terminal that serves API 1.8). In the terminal
 window, `channels3.open-host` opens a channel to the local session daemon or to a host by its ssh
 alias (only for plugins that come with the terminal; its session daemon may be started for it and
 ends again by its own idle rule), and

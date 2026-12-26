@@ -44,11 +44,12 @@ record profile2 {
     /// Program and arguments, never run through a shell. Ignored when
     /// `ssh` is given (the host builds them). Otherwise the
     /// executable's basename must be on the manifest's
-    /// `pane.open:<names>` list.
+    /// `pane.open:<names>` list, and it is held to the rules of
+    /// `profiles.set-profiles`.
     argv: list<string>,
     /// Starting directory; inherited otherwise.
     cwd: option<string>,
-    /// Extra environment (names `[A-Z0-9_]`, at most 32 entries).
+    /// Extra environment, by the rules of `profiles.set-profiles`.
     env: list<key-value>,
     /// Keywords for the palette (tags, groups).
     keywords: string,

@@ -17,6 +17,8 @@ use std::process::ExitCode;
 use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
 mod access;
+// `agents …`: the kept record of agent runs, asked of the agents plugin.
+mod agents;
 // `sessiond --at-login on|off|status`.
 mod at_login;
 mod capture;
@@ -90,6 +92,7 @@ pub(crate) fn help(args: &[OsString]) -> Option<String> {
         }
         "relay" => (relay::usage, rest),
         "history" => (history::usage, rest),
+        "agents" => (agents::usage, rest),
         _ => return crabitty_core::launch::session_command_help(args),
     };
     crabitty_core::launch::asks_for_help(words).then(|| format!("{}\n", usage()))
@@ -117,6 +120,9 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Some("sync") => return sync::main(&args[1..]),
         // Reads logs itself; never a control request to a daemon.
         Some("history") => return history::main(&args[1..]),
+        // Asks the agents plugin over its channel; never a control request,
+        // and never starts this computer's daemon.
+        Some("agents") => return agents::main(&args[1..]),
         Some("notify") if args.get(1).and_then(|a| a.to_str()) == Some("push") => {
             return notify_push::main(&args[2..]);
         }

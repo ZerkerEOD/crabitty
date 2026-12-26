@@ -2527,16 +2527,11 @@ fn dial_kind(e: &ClientError) -> ReachKind {
     }
 }
 
-/// The daemon's reasons for refusing a channel, by its words (the
-/// session client hands them on as text): the plugin or channel is not
-/// there or plugins do not run there, or this connection may not open it.
-const NO_PLUGIN_WORDS: [&str; 5] = [
-    "the plugin is not running",
-    "no such plugin",
-    "the plugin serves no such channel",
-    "plugins are not running",
-    "plugin channels are not available",
-];
+// The daemon's reasons for refusing a channel, by its words (the session
+// client hands them on as text): the plugin or channel is not there or
+// plugins do not run there (the session client's list), or this connection
+// may not open it (the list below).
+use crabitty_session_client::NO_PLUGIN_WORDS;
 const REFUSED_WORDS: [&str; 4] = [
     "read-only clients cannot open this channel",
     "not attached",

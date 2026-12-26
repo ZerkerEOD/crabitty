@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agents --json, version 1: one object a line",
+  "description": "Each line is one object with v first and type second: status (the first line: whether the agents plugin could be asked), run (agents runs), agent (agents list), end (the last line). A usage error or a refusal is the single line {\"v\":1,\"error\":{...}}. Keys are only added within version 1; consumers ignore keys they do not know. Text that an agent's files, a program in a pane or another computer can choose is listed by key in untrusted, cleaned of control and direction-changing characters.",
+  "type": "object",
+  "required": ["v"],
+  "properties": {
+    "v": { "const": 1 },
+    "type": { "enum": ["status", "run", "agent", "end"] },
+    "error": {
+      "type": "object",
+      "required": ["name", "message"],
+      "properties": {
+        "name": { "enum": ["usage", "refused"] },
+        "message": { "type": "string" }
+      }
+    },
+    "state": { "enum": ["on", "off", "no-daemon", "not-reachable", "working", "waiting", "ended"], "description": "status: on, off (switched off in the configuration; nothing was contacted), no-daemon (the session daemon does not run) or not-reachable; run: working, waiting or ended." },
+    "message": { "type": ["string", "null"], "description": "status: a sentence for a person, null when on." },
+    "keep_days": { "type": ["integer", "null"], "minimum": 0, "description": "status: how many days the plugin keeps runs, 0 for none; null when it was not asked." },
+    "as_of_ms": { "type": ["integer", "null"], "minimum": 0, "description": "status: the plugin's clock when it answered runs, in milliseconds since 1970, UTC." },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "agent": { "type": "string", "description": "The agent's name, such as claude, codex, copilot, opencode or agy." },
+    "name": { "type": "string", "description": "agent: the same name as agent in a run." },
+    "title": { "type": "string", "description": "The name shown to people." },
+    "cwd": { "type": "string", "description": "The folder the agent was started in (absolute)." },
+    "started_ms": { "type": "integer", "minimum": 0, "description": "Milliseconds since 1970, UTC." },
+    "start_from": { "enum": ["command", "hook", "file", "seen"], "description": "How the start is known, best first; seen: the first time the program was seen running, so it may have started earlier." },
+    "ended_ms": { "type": ["integer", "null"], "minimum": 0 },
+    "end_known": { "type": "boolean", "description": "false: the end was not seen, and ended_ms is the last time the program was known to run." },
+    "session_ids": { "type": "array", "items": { "type": "string" }, "description": "The agent's own session ids, oldest first." },
+    "resume": { "type": ["array", "null"], "items": { "type": "string" }, "description": "The command line that resumes its newest session, the program's name first." },
+    "in_pane": { "type": "boolean" },
+    "changed_ms": { "type": "integer", "minimum": 0 },
+    "start": { "type": "array", "items": { "type": "string" }, "description": "agent: the command line that starts it in a folder." },
+    "count": { "type": "integer", "minimum": 0, "description": "end: how many run or agent lines were printed." },
+    "more": { "type": "boolean", "description": "end: more runs match than --limit let through." },
+    "left_out": { "type": "integer", "minimum": 0, "description": "end: entries of the answer that were not valid and are not printed." },
+    "untrusted": { "type": "array", "items": { "type": "string" } }
+  }
+}

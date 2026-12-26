@@ -114,6 +114,8 @@ struct OpenAsked {
     /// it, and `argv` is its plain form (what a session on another
     /// computer, or an older daemon, runs instead).
     remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
+    /// The plugin's own program: a path of this computer.
+    own: bool,
 }
 
 /// A plugin's open a session window sent to its daemon, waiting for the
@@ -226,6 +228,12 @@ fn clip_chars(s: &str, max: usize) -> String {
 }
 
 impl TerminalWindow {
+    /// This computer's name, as reports of a pane's folder are compared
+    /// with it (for the pane registry, which plugin threads ask).
+    pub(crate) fn computer_name() -> Option<String> {
+        super::actions::local_host_name()
+    }
+
     // ---------------------------------------------------------- lifecycle
 
     /// The shell presented the window's first frame (after it recorded the
@@ -1056,6 +1064,7 @@ impl TerminalWindow {
                 argv,
                 cwd,
                 placement,
+                own,
                 ..
             } => {
                 let asked = OpenAsked {
@@ -1064,6 +1073,7 @@ impl TerminalWindow {
                     cwd,
                     placement,
                     remote: None,
+                    own,
                 };
                 // `None`: answered later, with the same token (a shell
                 // that opens the new window, or the session's daemon).
@@ -1092,6 +1102,7 @@ impl TerminalWindow {
                     cwd: None,
                     placement,
                     remote: Some(Box::new(launch)),
+                    own: false,
                 };
                 match self.plugin_open_pane(host, &plugin, token, asked, now) {
                     Some(result) => {
@@ -1276,14 +1287,22 @@ impl TerminalWindow {
     /// gets the folder as asked, and its daemon starts nothing when the
     /// folder is not there (the pane says why). A tmux session starts its
     /// own shell wherever tmux likes, so a plugin cannot open a pane there.
+    ///
+    /// A plugin's own program is a file of this computer: a window whose
+    /// session is not this computer's own daemon's opens a new window for
+    /// it, and the path never leaves this process for another computer,
+    /// another account or tmux.
     fn plugin_open_pane(
         &mut self,
         host: &mut dyn Host,
         plugin: &str,
         token: u64,
-        asked: OpenAsked,
+        mut asked: OpenAsked,
         now: Instant,
     ) -> Option<Result<PaneId, PaneOpenError>> {
+        if asked.own && self.is_session() && !self.session_of_this_machine() {
+            asked.placement = 3;
+        }
         let new_window = asked.placement == 3;
         if self.plugin_read_only() && !new_window {
             return Some(Err(PaneOpenError::Other(OPEN_READ_ONLY.into())));
@@ -1304,6 +1323,7 @@ impl TerminalWindow {
             cwd,
             placement,
             remote,
+            own: _,
         } = asked;
         let cwd = cwd.map(std::path::PathBuf::from);
         // A connection's window is opened here, below: the shell's own

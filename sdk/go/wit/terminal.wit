@@ -71,7 +71,10 @@ interface terminal {
         /// this plugin contributed (`profiles`).
         profile: option<string>,
         /// Explicit program and arguments. Never run through a shell. Only
-        /// executables on the manifest's `pane.open:<names>` list.
+        /// executables on the manifest's `pane.open:<names>` list. From a
+        /// plugin that does not come with the terminal the program is a
+        /// name, looked up on the user's `PATH`: one with `/`, `\` or `:`
+        /// in it, or starting with a dot, fails the call with `invalid`.
         argv: option<list<string>>,
         /// Starting folder, an absolute path. When it is given, the pane starts
         /// there or does not open: a path that is not a folder that exists fails
@@ -84,7 +87,8 @@ interface terminal {
         window: option<window-id>,
     }
 
-    /// Opens a tab, split or window. Capability: `pane.open` (with `argv`:
+    /// Opens a tab, split or window. The program runs as the user, outside
+    /// the plugin's sandbox. Capability: `pane.open` (with `argv`:
     /// `pane.open:<executable>` for that executable's basename).
     open: func(request: open-request) -> result<pane-id, error>;
 
@@ -105,11 +109,16 @@ interface profiles {
         /// 1 to 64 characters, no `/`, no control characters.
         name: string,
         /// Program and arguments, never run through a shell. The executable's
-        /// basename must be on the manifest's `pane.open:<names>` list.
+        /// basename must be on the manifest's `pane.open:<names>` list, and
+        /// from a plugin that does not come with the terminal it is a name
+        /// without a folder, as for `terminal.open`.
         argv: list<string>,
         /// Starting directory; inherited otherwise.
         cwd: option<string>,
-        /// Extra environment (names `[A-Z0-9_]`, at most 32 entries).
+        /// Extra environment (names `[A-Z0-9_]`, at most 32 entries). A
+        /// plugin that does not come with the terminal may not set `PATH`,
+        /// `PATHEXT` or a name starting with `LD_` or `DYLD_` (`invalid`):
+        /// they decide which file the program's name starts.
         env: list<key-value>,
         /// Keywords for the palette (tags, groups).
         keywords: string,

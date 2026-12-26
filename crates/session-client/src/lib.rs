@@ -77,7 +77,7 @@ pub use phase6::{
     OwnKeyRotation, PairArgs, PairTarget, Paired, PairedVia, RequestError, Route, Secret,
     SecretBytes, SecretText, ServiceStatus, TicketIssued, WatchPairedGrant, fingerprint, key_id,
 };
-pub use phase7::{NoticeReply, NoticeSink, UnattachedChannel};
+pub use phase7::{NO_PLUGIN_WORDS, NoticeReply, NoticeSink, UnattachedChannel};
 pub use wire::ServerInfo;
 
 use wire::{Chan, Wire};
