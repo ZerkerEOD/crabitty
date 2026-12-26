@@ -35,7 +35,7 @@ failed=0
 running=
 cleanup() {
     if [ -n "$running" ]; then
-        "$running" kill-server >/dev/null 2>&1 || true
+        "$running" kill-server -y >/dev/null 2>&1 || true
     fi
     rm -rf "$work" "$root/target/$without"
 }
@@ -144,7 +144,12 @@ opens() {
     fi
     echo "OBSERVED: the pane shows:"
     printf '%s\n' "$text" | head -n 24
-    "$exe" kill-server >/dev/null 2>&1 || true
+    # Without -y the command asks, and with nobody to answer it refuses:
+    # the next bundle's launcher would then reach this bundle's daemon.
+    "$exe" kill-server -y >/dev/null 2>&1 || true
+    if "$exe" ls >/dev/null 2>&1 && "$exe" ls 2>/dev/null | grep -q repos; then
+        bad "the session daemon of the bundle with programs in Contents/$where did not end"
+    fi
     running=
 }
 exe=$(launcher "$app")
