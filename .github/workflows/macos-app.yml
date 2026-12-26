@@ -143,6 +143,21 @@ jobs:
             ls -t ~/Library/Logs/DiagnosticReports/plugin_windows* 2>/dev/null | head -n 1 | xargs -I{} head -c 20000 {} || true
             exit 1
           fi
+      # The bundled Repositories plugin in the window: its card and settings,
+      # the branch in the tab bar, its entries in the menus, and its screen
+      # opened with the key, by the entries' action and with a press on the
+      # branch. Each check prints `ok` or `FAILED`.
+      - name: the Repositories plugin in the window end to end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          SMOKE_SHOTS: ${{ github.workspace }}/out/shots
+        run: cargo test --no-fail-fast -p crabitty-shell-macos --test repositories
+      # The list of bundled plugins the Plugins page knows.
+      - name: tests of the plugin pages every shell shares
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --no-fail-fast -p crabitty-plugin-ui --lib
       # What Notification Centre answers an unsigned app: the probe runs in
       # a bundle of its own and prints the system's answers; the step fails
       # only when the probe could not ask.
@@ -162,6 +177,14 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: scripts/macos/bundle.sh debug out/bundle
+      # Every bundled plugin is in the bundle, bundle.sh stops when the
+      # program of one was not built, and the launcher's word for the
+      # Repositories screen opens it from both places a bundle can keep the
+      # plugins' programs in.
+      - name: the plugins of the bundle, and a build that forgot one
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: scripts/macos/bundle-plugins-check.sh out/bundle/*.app debug
       # Ad hoc: no certificate and no timestamp, otherwise as a release (the
       # hardened runtime, the same identifiers and entitlement files), then
       # the strict checks of the signature.
