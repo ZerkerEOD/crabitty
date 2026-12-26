@@ -868,18 +868,35 @@ fn the_plugin_in_a_window() {
                     failed.push("the editor typed into its field was not saved".to_owned());
                 }
                 // Another location behind the one that is there. The page
-                // was drawn again after the first change.
+                // is built again once more when the program has read the
+                // saved change, some time after it is in the file: the
+                // field is the one to type into when it stayed the same
+                // for two seconds.
                 let other = sandbox.root.join("other").display().to_string();
-                let page = texts(i);
-                let field = page
-                    .iter()
-                    .skip_while(|(_, _, t)| t != "Locations")
-                    .find(|(_, class, _)| class.eq_ignore_ascii_case("edit"));
-                if let Some((h, ..)) = field {
+                let field_now = || -> Option<HWND> {
+                    children(settings)
+                        .into_iter()
+                        .skip_while(|h| text_of(*h) != "Locations")
+                        .find(|h| class_of(*h).eq_ignore_ascii_case("edit"))
+                };
+                let mut last = (None, Instant::now());
+                let settled = until(Duration::from_secs(30), || {
+                    let now = field_now();
+                    if now != last.0 {
+                        last = (now, Instant::now());
+                    }
+                    now.filter(|_| last.1.elapsed() > Duration::from_secs(2))
+                });
+                println!("OBSERVED: the field Locations stays: {}", settled.is_some());
+                if let Some(h) = settled {
                     // EM_SETSEL: the caret behind what is there.
-                    let end = text_of(*h).encode_utf16().count();
-                    send(*h, 0x00B1, end, end as isize);
+                    let end = text_of(h).encode_utf16().count();
+                    send(h, 0x00B1, end, end as isize);
                 }
+                let page: Vec<(HWND, String, String)> = children(settings)
+                    .into_iter()
+                    .map(|h| (h, class_of(h), text_of(h)))
+                    .collect();
                 let holds = fill(settings, &page, "Locations", &format!(", {other}"));
                 println!("OBSERVED: the field Locations holds {holds:?}");
                 let both = until(Duration::from_secs(20), || {

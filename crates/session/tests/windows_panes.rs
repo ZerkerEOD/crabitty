@@ -5,7 +5,8 @@
 //! private folders for the profile and a pipe of its own.
 //!
 //! - a command script (`.cmd`, the form npm installs programs in) in a new
-//!   tab, by its full path, with arguments;
+//!   tab, by its full path, with arguments, none of which it can be made to
+//!   run; a program that cannot start is a failure and leaves no pane;
 //! - the agents plugin in the daemon: an agent in a pane is found by
 //!   `agents runs`, ends in it, and with the plugin switched off there is
 //!   neither an answer nor a process;
@@ -535,6 +536,114 @@ fn a_command_script_runs_in_a_new_tab() {
     assert!(failed.is_empty(), "did not run as given: {failed:#?}");
 }
 
+/// Broken, a repository's or a session's name given to a program that npm
+/// installed as a `.cmd` file could run a command of its own, or reach the
+/// program as something else; or a tab whose program was never started would
+/// be reported as open.
+#[test]
+fn a_command_script_never_runs_its_arguments() {
+    let root = Root::new("inject", "[plugins]\nenabled = false\n");
+    let first = root.start("work");
+    let folder = root.at(r"work\a & b");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let script = folder.join("tell.cmd");
+    // The arguments as the script gets them, quotes and all, in a file.
+    std::fs::write(
+        &script,
+        "@echo [%1] [%2]>\"%~dp0said.txt\"\r\n@ping -n 60 127.0.0.1 >nul\r\n",
+    )
+    .expect("the script");
+    let (said, marker) = (folder.join("said.txt"), root.at(r"tmp\marker.txt"));
+    let script = script.display().to_string();
+    let target = format!("%{first}");
+    let mut failed = Vec::new();
+
+    // Taken: the script gets exactly this.
+    let makes = format!("&echo.>{}", marker.display());
+    let pipes = format!("x|more>{}", marker.display());
+    let folder_like = format!(r"C:\a&calc^&echo.>{}&", marker.display());
+    for arg in [
+        makes.as_str(),
+        &pipes,
+        &folder_like,
+        "&calc",
+        "a^b",
+        "<nul",
+        "(x)",
+        "!PATH!",
+        "a,b;c=d",
+        "two  words",
+    ] {
+        let _ = std::fs::remove_file(&said);
+        let r = root.ctl(&[
+            "new-tab", "-t", "=work", "-d", "--json", "--", &script, arg, "last",
+        ]);
+        let want = format!("[\"{arg}\"] [last]");
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut got = String::new();
+        while Instant::now() < end && got.trim_end() != want {
+            std::thread::sleep(Duration::from_millis(100));
+            got = std::fs::read_to_string(&said).unwrap_or_default();
+        }
+        println!("OBSERVED: {arg:?}: the script got {got:?}; {r}");
+        if got.trim_end() != want {
+            failed.push(format!("{arg:?} arrived as {got:?}"));
+        }
+        if marker.exists() {
+            failed.push(format!("{arg:?} ran a command"));
+            let _ = std::fs::remove_file(&marker);
+        }
+    }
+
+    // Refused: a sentence, a failure, no pane and no script.
+    let _ = std::fs::remove_file(&said);
+    let quoted = format!("\" & echo.>{} & \"", marker.display());
+    let missing = root.at("tools").join("nope.exe").display().to_string();
+    let missing_script = root.at("tools").join("nope.cmd").display().to_string();
+    let before = root.panes().len();
+    for (program, arg) in [
+        (&script, quoted.as_str()),
+        (&script, "say \"hi\""),
+        (&script, "%PATH%"),
+        (&script, "100%"),
+        (&script, "a\nb"),
+        (&script, "a\rb"),
+        (&script, "a\u{7}b"),
+        (&script, "C:\\two words\\"),
+        (&missing, "x"),
+        (&missing_script, "x"),
+    ] {
+        for start in [
+            &["new-tab", "-t", "=work", "-d"][..],
+            &["split", "-t", target.as_str(), "-d"],
+            &["new", "-d", "-s", "other"],
+        ] {
+            let mut line = start.to_vec();
+            line.extend(["--json", "--", program.as_str(), arg]);
+            let r = root.ctl(&line);
+            let message = r
+                .lines()
+                .first()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            println!("OBSERVED: {} {arg:?}: {r}", start[0]);
+            // What the command line itself does not take is said on stderr.
+            if r.code == 0 || (message.is_empty() && r.err.trim().is_empty()) {
+                failed.push(format!("{} {program} {arg:?} did not say so", start[0]));
+            }
+        }
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let after = root.panes();
+    if after.len() != before {
+        failed.push(format!("panes were left: {after:?}"));
+    }
+    if said.exists() || marker.exists() {
+        failed.push("a refused argument was run".to_owned());
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// Broken, on Windows the agents plugin would not start in the session
 /// daemon, would not find an agent that runs in a pane or would not see it
 /// end, and switching it off would leave it running or look like a fault.
@@ -782,6 +891,48 @@ fn the_repositories_screen_opens_tabs() {
         },
         || root.screen(screen),
     );
+}
+
+/// Broken, an argument the editor's command line has would run a command in
+/// the repository, or a tab that did not open would look like nothing had
+/// happened: the screen passes a `.cmd` editor on by its full path.
+#[test]
+fn the_repositories_screen_passes_arguments_to_a_command_script() {
+    for (tag, args, opens) in [
+        ("args", r#""two words" "&echo.>ran.txt""#, true),
+        ("refused", r#""two words" "%PATH%""#, false),
+    ] {
+        let root = Root::new(tag, "");
+        let alpha = repositories(&root, &format!("editor = 'myeditor {args}'"));
+        let program = root.plugin(REPOSITORIES, "repositories", None);
+        std::fs::write(
+            root.at("tools").join("myeditor.cmd"),
+            "@echo EDITING [%1] [%2]\r\n@ping -n 60 127.0.0.1 >nul\r\n",
+        )
+        .expect("the editor");
+        let first = root.start("work");
+        let (program, at) = (program.display().to_string(), alpha.display().to_string());
+        let v = root.done(&[
+            "new-tab", "-t", "=work", "--json", "--", &program, "screen", "--at", &at,
+        ]);
+        let screen = v["pane"].as_u64().expect("a pane");
+        root.shows(screen, "on-alpha");
+        root.done(&["send", "-t", &format!("%{screen}"), "--json", "e"]);
+        if opens {
+            let editor = root.new_pane(&[first, screen], &alpha);
+            let shown = root.shows(editor, "EDITING");
+            println!("OBSERVED: the editor:\n{shown}");
+            assert!(
+                shown.contains(r#"EDITING ["two words"] ["&echo.>ran.txt"]"#),
+                "{shown}"
+            );
+        } else {
+            let shown = root.shows(screen, "did not open");
+            println!("OBSERVED: the screen says:\n{shown}");
+            assert_eq!(root.panes().len(), 2, "{:?}", root.panes());
+        }
+        assert!(!alpha.join("ran.txt").exists(), "an argument was run");
+    }
 }
 
 /// The variable that makes this executable the holder of a console, below.

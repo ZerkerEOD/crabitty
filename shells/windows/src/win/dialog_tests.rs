@@ -1704,6 +1704,55 @@ fn settings_rows_say_why_a_setting_does_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Broken, a person who goes from one field to the next loses what they
+// typed: the change of the first field is read again a moment later, the
+// page is built again, and the second field is empty with the keyboard gone.
+#[test]
+fn a_field_keeps_what_is_typed_when_the_page_is_built_again() {
+    let dir = scratch("settings-typing");
+    let (instance, file) = process_with(&dir, "[window]\npadding = 3\n");
+    let input = settings_input(&instance, &file);
+    let model = input.model.clone();
+    let Some(shown) = open_settings("settings typing", input) else {
+        return;
+    };
+    let w = &shown.0;
+    let hwnd = w.hwnd;
+    select_page(w, &model, "window.padding");
+    let old = row_shown(w, "window.padding").control.expect("a field");
+    ui::focus(old);
+    assert_eq!(ui::focused(), Some(old), "the field takes the keyboard");
+    ui::set_text(old, "12");
+    ui::select(old, (1, 1));
+
+    // Another setting was saved: the process reads the file again.
+    std::fs::write(&file, "[window]\npadding = 3\nopacity = 0.9\n").expect("rewritten");
+    let again = instance_on(&file, None);
+    let input = settings_input(&again, &file);
+    let _ = w.with(|s, _| s.refresh(hwnd, input));
+
+    let new = row_shown(w, "window.padding").control.expect("a field");
+    say("typing: the field was made again", new != old);
+    say("typing: it holds", ui::text(new));
+    assert_eq!(ui::text(new), "12");
+    assert_eq!(ui::selection(new), (1, 1), "the caret stays");
+    assert_eq!(ui::focused(), Some(new), "the keyboard stays");
+
+    // Leaving the field saves it.
+    let search = w
+        .with(|s, _| s.search_field())
+        .flatten()
+        .expect("search field");
+    ui::focus(search);
+    testing::pump(Duration::from_millis(100));
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    say("typing: the file", text.replace('\n', " | "));
+    assert!(text.contains("padding = 12"), "{text}");
+    assert!(text.contains("opacity = 0.9"), "{text}");
+    drop(shown);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The pixels of `cell` in `img`, row by row.
 fn cell_pixels(img: &Image, cell: [u32; 4]) -> Vec<[u8; 4]> {
     let mut out = Vec::new();

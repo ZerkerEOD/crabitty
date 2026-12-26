@@ -206,6 +206,37 @@ pub(crate) fn focus(hwnd: HWND) {
     let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd)) };
 }
 
+/// The control of this thread that has the keyboard (`GetFocus`).
+pub(crate) fn focused() -> Option<HWND> {
+    // SAFETY: no arguments; a plain query of this thread's state.
+    let h = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+    (!h.is_invalid()).then_some(h)
+}
+
+/// The start and the end of an edit's selection; both are the caret when
+/// nothing is selected.
+pub(crate) fn selection(hwnd: HWND) -> (usize, usize) {
+    /// `EM_GETSEL` (Microsoft Learn): the low and the high word of the
+    /// answer, for a text of at most 65 535 characters.
+    const EM_GETSEL: u32 = 0x00B0;
+    let v = send(hwnd, EM_GETSEL, 0, 0).cast_unsigned();
+    (v & 0xFFFF, (v >> 16) & 0xFFFF)
+}
+
+/// Selects in an edit from `start` to `end` and shows the caret.
+pub(crate) fn select(hwnd: HWND, (start, end): (usize, usize)) {
+    /// `EM_SETSEL` and `EM_SCROLLCARET` (Microsoft Learn).
+    const EM_SETSEL: u32 = 0x00B1;
+    const EM_SCROLLCARET: u32 = 0x00B7;
+    send(hwnd, EM_SETSEL, start, end.cast_signed());
+    send(hwnd, EM_SCROLLCARET, 0, 0);
+}
+
+/// Chooses entry `at` of a drop-down list (no notification is sent).
+pub(crate) fn combo_select(hwnd: HWND, at: usize) {
+    send(hwnd, CB_SETCURSEL, at, 0);
+}
+
 /// Raises an edit's text limit (`EM_SETLIMITTEXT`; the default is 32 767
 /// characters for a one-line edit).
 pub(crate) fn set_text_limit(hwnd: HWND, chars: usize) {

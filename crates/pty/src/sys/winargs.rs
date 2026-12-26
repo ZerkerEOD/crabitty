@@ -80,9 +80,11 @@ fn push_arg(out: &mut Vec<u16>, arg: &[u16]) {
 /// quote inside it cannot be represented), then each argument quoted as
 /// [`push_arg`] describes.
 ///
-/// `cmd.exe /c` re-parses its command line with its own rules; callers
-/// passing a script to `cmd.exe` get the C-runtime quoting, which `cmd`
-/// strips again for the common case (Microsoft Learn, `cmd`, "/c").
+/// `cmd.exe /c` re-parses its command line with its own rules; a caller
+/// that starts `cmd.exe` itself gets the C-runtime quoting, which `cmd`
+/// strips again for the common case (Microsoft Learn, `cmd`, "/c"). A
+/// program that is a command script is never started with this line:
+/// [`script_command_line`].
 pub(crate) fn command_line(program: &[u16], args: &[Vec<u16>]) -> io::Result<Vec<u16>> {
     if program.contains(&QUOTE) {
         return Err(invalid("the program name contains a quote"));
@@ -94,6 +96,120 @@ pub(crate) fn command_line(program: &[u16], args: &[Vec<u16>]) -> io::Result<Vec
     for arg in args {
         out.push(SPACE);
         push_arg(&mut out, arg);
+    }
+    wide_nul(&out)
+}
+
+/// The longest command line `cmd.exe` takes (Microsoft Learn, "Command
+/// prompt line string limitation"); it cuts or refuses a longer one.
+const SCRIPT_LINE_MAX: usize = 8191;
+
+/// Whether `CreateProcessW` would give the file `program` to the command
+/// interpreter: its name ends in `.cmd` or `.bat`. Dots and spaces at the
+/// end do not count, because Windows drops them when it opens the file.
+pub(crate) fn is_command_script(program: &[u16]) -> bool {
+    let end = program
+        .iter()
+        .rposition(|&c| c != SPACE && c != u16::from(b'.'))
+        .map_or(0, |i| i + 1);
+    let name = &program[..end];
+    name.len() > 4
+        && [".cmd", ".bat"].iter().any(|e| {
+            let e: Vec<u16> = e.encode_utf16().collect();
+            same_name(&name[name.len() - 4..], &e)
+        })
+}
+
+/// Why `text` cannot stand in a line for a command script, as the end of
+/// a sentence; `None` when it can.
+fn refused_in_script(text: &[u16]) -> Option<&'static str> {
+    text.iter().find_map(|&c| match c {
+        QUOTE => Some("a double quote"),
+        0x25 => Some("a percent sign"),
+        0x0a | 0x0d => Some("a line break"),
+        0..=0x1f | 0x7f..=0x9f => Some("a control character"),
+        _ => None,
+    })
+}
+
+/// Whether `arg` means itself to `cmd` and to a script without quotes:
+/// only ASCII letters, digits and marks that neither of them reads as a
+/// separator or an operator.
+fn plain_in_script(arg: &[u16]) -> bool {
+    !arg.is_empty()
+        && arg.iter().all(|&c| {
+            u8::try_from(c)
+                .is_ok_and(|c| c.is_ascii_alphanumeric() || br"#$*+-./:?@\_".contains(&c))
+        })
+}
+
+/// The NUL-terminated command line that makes the command interpreter
+/// `cmd` (its full path) run the command script `script` with `args`.
+///
+/// Two readers split this line, neither by the rules of [`push_arg`]:
+/// `cmd` looks for operators and variables in it, then the script splits
+/// what is left at spaces, commas, semicolons and equals signs. So:
+/// - `/d` runs no AutoRun command, `/e:ON` gives scripts the extensions
+///   they are written for, `/v:OFF` makes `!` an ordinary character;
+/// - all after `/c` is in one more pair of quotes, which `cmd` takes away
+///   (Microsoft Learn, `cmd`: with more than two quotes on the line the
+///   first and the last go). Without that pair it took away the script's
+///   own first quote as soon as an argument had quotes too;
+/// - an argument is in quotes unless [`plain_in_script`]; inside quotes
+///   `&`, `|`, `<`, `>`, `^`, brackets and separators mean themselves.
+///
+/// What quotes do not make safe is refused, never rewritten: a `"` ends
+/// the quotes, `%NAME%` is replaced inside them, a line break ends the
+/// command. A backslash before the closing quote is refused as well: the
+/// script would read it as itself, but the program the script passes it on
+/// to would read an open quote. So is a line longer than `cmd` takes.
+pub(crate) fn script_command_line(
+    cmd: &[u16],
+    script: &[u16],
+    args: &[Vec<u16>],
+) -> io::Result<Vec<u16>> {
+    let refuse = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+    if let Some(what) = refused_in_script(script) {
+        return Err(refuse(format!(
+            "the path of a command script (.cmd or .bat) cannot contain {what}"
+        )));
+    }
+    let mut out = Vec::new();
+    out.push(QUOTE);
+    out.extend_from_slice(cmd);
+    out.push(QUOTE);
+    out.extend(" /e:ON /v:OFF /d /c \"\"".encode_utf16());
+    out.extend_from_slice(script);
+    out.push(QUOTE);
+    for (i, arg) in args.iter().enumerate() {
+        let n = i + 1;
+        if let Some(what) = refused_in_script(arg) {
+            return Err(refuse(format!(
+                "argument {n} contains {what}, which cannot be passed safely to a command \
+                 script (.cmd or .bat)"
+            )));
+        }
+        out.push(SPACE);
+        if plain_in_script(arg) {
+            out.extend_from_slice(arg);
+            continue;
+        }
+        if arg.last() == Some(&BACKSLASH) {
+            return Err(refuse(format!(
+                "argument {n} needs quotes and ends with a backslash, which cannot be passed \
+                 safely to a command script (.cmd or .bat)"
+            )));
+        }
+        out.push(QUOTE);
+        out.extend_from_slice(arg);
+        out.push(QUOTE);
+    }
+    out.push(QUOTE);
+    if out.len() > SCRIPT_LINE_MAX {
+        return Err(refuse(format!(
+            "the arguments are too long for a command script (.cmd or .bat): Windows takes \
+             {SCRIPT_LINE_MAX} characters"
+        )));
     }
     wide_nul(&out)
 }
@@ -337,6 +453,106 @@ mod tests {
             parsed,
             cases.iter().map(|c| c.to_string()).collect::<Vec<_>>()
         );
+    }
+
+    const CMD: &str = r"C:\Windows\System32\cmd.exe";
+
+    fn script_line(script: &str, args: &[&str]) -> io::Result<String> {
+        let args: Vec<Vec<u16>> = args.iter().map(|a| w(a)).collect();
+        let mut out = script_command_line(&w(CMD), &w(script), &args)?;
+        assert_eq!(out.pop(), Some(0));
+        Ok(s(&out))
+    }
+
+    // Broken, a script under another spelling of its name would be started
+    // by the system itself, with a line made for other programs.
+    #[test]
+    fn command_scripts_are_known_by_their_names() {
+        for yes in [r"C:\x\a.cmd", r"C:\x\a.BAT", r"C:\x\a.Cmd. .", "a.b.bat "] {
+            assert!(is_command_script(&w(yes)), "{yes:?}");
+        }
+        for no in [
+            r"C:\x\a.exe",
+            r"C:\x.cmd\a",
+            r"C:\x\a.cmdx",
+            "cmd",
+            ".cmd",
+            "",
+            " . ",
+        ] {
+            assert!(!is_command_script(&w(no)), "{no:?}");
+        }
+    }
+
+    // Broken, a script would not be found once an argument has a space, or
+    // an operator in an argument would be read by the command interpreter.
+    #[test]
+    fn script_lines() {
+        let head = r#""C:\Windows\System32\cmd.exe" /e:ON /v:OFF /d /c "#;
+        let script = r"C:\a & b\x.cmd";
+        for (args, rest) in [
+            (&[][..], r#"""C:\a & b\x.cmd"""#),
+            (&["--resume", "id-1"], r#"""C:\a & b\x.cmd" --resume id-1""#),
+            (
+                &["two words", "last"],
+                r#"""C:\a & b\x.cmd" "two words" last""#,
+            ),
+            (&["", r"C:\dir\"], r#"""C:\a & b\x.cmd" "" C:\dir\""#),
+            (
+                &["&calc", "a|b", "a^b", "<in", ">out", "(x)", "!PATH!"],
+                r#"""C:\a & b\x.cmd" "&calc" "a|b" "a^b" "<in" ">out" "(x)" "!PATH!"""#,
+            ),
+            (
+                &["a,b", "a;b", "a=b", "caf\u{e9}", "~"],
+                "\"\"C:\\a & b\\x.cmd\" \"a,b\" \"a;b\" \"a=b\" \"caf\u{e9}\" \"~\"\"",
+            ),
+        ] {
+            assert_eq!(
+                script_line(script, args).unwrap(),
+                format!("{head}{rest}"),
+                "{args:?}"
+            );
+        }
+    }
+
+    // Broken, a folder's or a session's name could run a command of its
+    // own, or be replaced by a variable's value, in a script's line.
+    #[test]
+    fn what_a_script_cannot_be_given_is_refused() {
+        let script = r"C:\x\a.cmd";
+        for (arg, what) in [
+            ("say \"hi\"", "a double quote"),
+            ("\" & calc", "a double quote"),
+            ("%PATH%", "a percent sign"),
+            ("100%", "a percent sign"),
+            ("a\nb", "a line break"),
+            ("a\rb", "a line break"),
+            ("a\0b", "a control character"),
+            ("a\tb", "a control character"),
+            ("a\u{1a}b", "a control character"),
+            ("a\u{7f}b", "a control character"),
+            ("a\u{85}b", "a control character"),
+            (r"C:\two words\", "ends with a backslash"),
+        ] {
+            let e = script_line(script, &["first", arg]).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{arg:?}");
+            let e = e.to_string();
+            assert!(e.contains("argument 2"), "{arg:?}: {e}");
+            assert!(e.contains(what), "{arg:?}: {e}");
+        }
+        for path in [r"C:\100%\a.cmd", "C:\\a\"b\\a.cmd", "C:\\a\nb\\a.cmd"] {
+            let e = script_line(path, &[]).unwrap_err().to_string();
+            assert!(e.contains("the path of a command script"), "{path:?}: {e}");
+        }
+        // The longest line that goes, and one character more.
+        let used = script_line(script, &["x"]).unwrap().len();
+        let fits = "x".repeat(SCRIPT_LINE_MAX - used + 1);
+        assert_eq!(
+            script_line(script, &[&fits]).unwrap().len(),
+            SCRIPT_LINE_MAX
+        );
+        let e = script_line(script, &[&format!("{fits}x")]).unwrap_err();
+        assert!(e.to_string().contains("too long"), "{e}");
     }
 
     #[test]

@@ -227,9 +227,11 @@ jobs:
           --skip pointer_paste_and_focus_inside_a_pseudoconsole
           --skip the_probe_is_answered_inside_a_pseudoconsole
           --skip a_command_script_runs_in_a_new_tab
+          --skip a_command_script_never_runs_its_arguments
           --skip the_agents_plugin_in_the_session_daemon
           --skip the_client_goes_on_after_the_session_picker
           --skip the_repositories_screen_opens_tabs
+          --skip the_repositories_screen_passes_arguments_to_a_command_script
           --skip the_repositories_screen_gives_the_console_back
           --skip the_real_run_key_takes_a_test_value_and_gives_it_back
           --skip the_history_command_prints_this_computers_rows_and_says_by_its_status_what_it_found

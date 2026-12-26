@@ -213,6 +213,19 @@ enum Extra {
     Add(&'static str),
 }
 
+/// The control of a settings row that has the keyboard, kept while the rows
+/// are built again: the configuration is read again shortly after every
+/// saved change, when the person may be typing in the next field already.
+struct Typing {
+    path: &'static str,
+    /// In the "Add" field of the row's list, with the entry chosen beside
+    /// it; else in the row's own control.
+    adding: Option<Option<usize>>,
+    /// What was typed and is not saved yet.
+    text: Option<String>,
+    selection: (usize, usize),
+}
+
 /// A question asked after the state's borrow is released.
 pub(crate) enum Op {
     /// "Type it…" for row `at` of `list`, with the field's label.
@@ -567,6 +580,7 @@ impl Settings {
         // posts again (a posted rebuild that a modal loop of another
         // window dropped must not stop every later one).
         self.rebuild_posted = false;
+        let typing = self.typing();
         self.clear_rows();
         let page = self
             .pages
@@ -702,18 +716,76 @@ impl Settings {
         // The place stays across a rebuild after a change (layout keeps it
         // in range); a new page or search starts at the top.
         self.layout(hwnd);
-        self.after_rebuild(hwnd);
+        self.after_rebuild(hwnd, typing);
+    }
+
+    /// The control of a settings row that has the keyboard now.
+    fn typing(&self) -> Option<Typing> {
+        let h = ui::focused()?;
+        if let Some((path, (pick, field, _))) = self.adds.iter().find(|(_, (_, f, _))| *f == h) {
+            return Some(Typing {
+                path,
+                adding: Some(ui::combo_selected(*pick)),
+                text: Some(ui::text(*field)),
+                selection: ui::selection(*field),
+            });
+        }
+        let r = self
+            .rows
+            .iter()
+            .find(|r| r.plugin.is_none() && r.control == Some(h))?;
+        let text = ui::text(h);
+        Some(Typing {
+            path: r.path,
+            adding: None,
+            // A drop-down's text is its entry, not something typed.
+            text: (r.options.is_empty() && text != r.text).then_some(text),
+            selection: ui::selection(h),
+        })
+    }
+
+    /// Gives the keyboard back to the control of the same setting, with
+    /// what was typed and is not saved yet. A page that does not show the
+    /// setting keeps nothing.
+    fn go_on_typing(&self, t: Typing) {
+        let field = if let Some(chosen) = t.adding {
+            let Some((pick, field, _)) = self.adds.get(t.path) else {
+                return;
+            };
+            if let Some(at) = chosen {
+                ui::combo_select(*pick, at);
+                self.show_add_field(t.path);
+            }
+            *field
+        } else {
+            let row = self
+                .rows
+                .iter()
+                .find(|r| r.plugin.is_none() && r.path == t.path);
+            let Some(h) = row.and_then(|r| r.control) else {
+                return;
+            };
+            h
+        };
+        if let Some(text) = &t.text {
+            ui::set_text(field, text);
+        }
+        ui::focus(field);
+        ui::select(field, t.selection);
     }
 
     /// Gives the keyboard back after a rebuild: to the window itself while
     /// "Add a key" records (its key messages come here), else to the
-    /// filter that had it.
-    fn after_rebuild(&mut self, hwnd: HWND) {
+    /// filter that had it, else to the setting that had it.
+    fn after_rebuild(&mut self, hwnd: HWND, typing: Option<Typing>) {
         if self.recorder.recording() {
             ui::focus(hwnd);
             return;
         }
         let Some(list) = self.refocus.take() else {
+            if let Some(t) = typing {
+                self.go_on_typing(t);
+            }
             return;
         };
         let field = self.rows.iter().find_map(|r| match &r.below {
