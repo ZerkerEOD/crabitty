@@ -258,6 +258,7 @@ const PLAIN: &[(&str, Sub, &[&str], Rule)] = &[
             "eol",
             "filemode",
             "fscache",
+            "fsmonitorhookversion",
             "hidedotfiles",
             "ignorecase",
             "logallrefupdates",

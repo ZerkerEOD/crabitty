@@ -72,6 +72,7 @@ plain! {
     core_eol: "core.eol" = "lf", "line ends, converted by git's own code";
     core_filemode: "core.filemode" = "true", "whether the executable bit counts";
     core_fscache: "core.fscache" = "true", "a cache inside git on Windows";
+    core_fsmonitorhookversion: "core.fsmonitorhookversion" = "2", "a number for a monitor that every command switches off";
     core_hidedotfiles: "core.hidedotfiles" = "dotGitOnly", "a file attribute on Windows";
     core_ignorecase: "core.ignorecase" = "true", "a fact about the file system, written by init";
     core_logallrefupdates: "core.logallrefupdates" = "true", "whether git keeps its reflogs";
