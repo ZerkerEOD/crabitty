@@ -231,7 +231,8 @@ pub struct Node {
     pub parent: Option<NodeId>,
     /// What it is.
     pub kind: NodeKind,
-    /// The name shown (a folded group shows `a/b`).
+    /// The name shown (a folded group shows `a/b`, with the separator the
+    /// system writes).
     pub name: String,
     /// Its folder.
     pub path: PathBuf,

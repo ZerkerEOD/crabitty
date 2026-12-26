@@ -320,7 +320,10 @@ fn emit(
     };
     let name = before + &own;
     if d.folded {
-        return emit(drafts, d.below[0], parent, name + "/", input, nodes);
+        // Joined as the system writes a path: a person on Windows reads
+        // `a\b` here as everywhere else on the screen.
+        let joined = format!("{name}{}", std::path::MAIN_SEPARATOR);
+        return emit(drafts, d.below[0], parent, joined, input, nodes);
     }
     let id = NodeId::try_from(nodes.len()).unwrap_or(NodeId::MAX);
     let mut runs: Vec<&Run> = d.runs.clone();
@@ -403,7 +406,7 @@ fn order_name(drafts: &[Draft<'_>], mut i: usize) -> String {
         if !drafts[i].folded {
             return name;
         }
-        name.push('/');
+        name.push(std::path::MAIN_SEPARATOR);
         i = drafts[i].below[0];
     }
 }
@@ -588,11 +591,12 @@ mod tests {
         let a = known().arrange();
         let home = format!("Location ~{}code", std::path::MAIN_SEPARATOR);
         let srv = format!("Location {}", abs("srv").display());
+        let bank = format!("  Repository fin{}bank", std::path::MAIN_SEPARATOR);
         assert_eq!(
             drawn(&a),
             [
                 home.as_str(),
-                "  Repository fin/bank",
+                bank.as_str(),
                 "  Group shell",
                 "    Repository app",
                 "      Worktree w",
@@ -685,7 +689,8 @@ mod tests {
         assert_eq!(by("app").last_used_from, Some(UsedFrom::Agent));
         assert_eq!(by("x").last_used_ms, Some(3_005));
         // `fin` is only a step on the way: its command counts above it.
-        assert_eq!(by("fin/bank").last_command_ms, Some(5_000));
+        let folded = format!("fin{}bank", std::path::MAIN_SEPARATOR);
+        assert_eq!(by(&folded).last_command_ms, Some(5_000));
         assert_eq!(a.nodes[a.roots[0] as usize].last_command_ms, Some(7_000));
 
         // A run of its own makes the step a group again.

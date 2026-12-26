@@ -361,7 +361,8 @@ fn worktrees_groups_and_two_locations() {
     );
     assert_eq!(row(&s, "outside").repo.as_ref().unwrap().untracked, 1);
     // `fin` holds one repository and is only the beginning of its name.
-    assert_eq!(row(&s, "fin/bank").parent, Some(s.roots[1]));
+    let folded = format!("fin{}bank", std::path::MAIN_SEPARATOR);
+    assert_eq!(row(&s, &folded).parent, Some(s.roots[1]));
     assert!(!s.nodes.iter().any(|n| n.name == "fin"));
 }
 
