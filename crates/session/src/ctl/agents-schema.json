@@ -34,7 +34,7 @@
     "changed_ms": { "type": "integer", "minimum": 0 },
     "start": { "type": "array", "items": { "type": "string" }, "description": "agent: the command line that starts it in a folder." },
     "count": { "type": "integer", "minimum": 0, "description": "end: how many run or agent lines were printed." },
-    "more": { "type": "boolean", "description": "end: more runs match than --limit let through. With --limit 5000, the most there is, a full answer is always true here: there may be more." },
+    "more": { "type": "boolean", "description": "end: more runs match than --limit let through." },
     "left_out": { "type": "integer", "minimum": 0, "description": "end: entries of the answer that were not valid and are not printed." },
     "untrusted": { "type": "array", "items": { "type": "string" } }
   }

@@ -156,12 +156,16 @@ fn plugin(runs: Vec<Run>) -> impl FnMut(&RunsRequest) -> Vec<Vec<u8>> + 'static 
                             .is_none_or(|u| r.cwd == u || r.cwd.starts_with(&format!("{u}/")))
                     })
                     .filter(|r| since_ms.is_none_or(|s| r.changed_ms >= s))
-                    .take(usize::from(*limit))
                     .cloned()
                     .collect();
-                let to = (from + runs_schema::MAX_RUNS).min(all.len());
+                let bound = all.len().min(usize::from(*limit));
+                let to = (from + runs_schema::MAX_RUNS)
+                    .min(bound)
+                    .max(from.min(bound));
+                // As the service: `next` whenever runs are left, also when
+                // the limit is used up.
                 let next = (to < all.len()).then(|| to.to_string());
-                page(all[from..to].to_vec(), next.as_deref())
+                page(all[from.min(to)..to].to_vec(), next.as_deref())
             }
             RunsRequest::Agents => RunsReply::Agents {
                 agents: vec![
@@ -525,8 +529,7 @@ fn runs_are_asked_for_page_by_page_up_to_the_limit() {
     assert_eq!(r.out.lines().count(), 4);
     assert!(r.err.contains(MORE), "{}", r.err);
     // The channel's own bound: never more than it allows is asked for, and
-    // a full answer says that there may be more, although the plugin's last
-    // page has no `next`. One run fewer is all there is.
+    // the plugin's `next` on the last page says whether runs are left.
     let most: Vec<Run> = (0..5100).map(a_run).collect();
     let r = asked_of(
         &["runs", "--json", "--limit", "5000"],
@@ -547,6 +550,14 @@ fn runs_are_asked_for_page_by_page_up_to_the_limit() {
     );
     let end = count(&r);
     assert_eq!((&end["count"], &end["more"]), (&4999.into(), &false.into()));
+    // Exactly as many as the bound: all of them, and nothing is left.
+    let r = asked_of(
+        &["runs", "--json", "--limit", "5000"],
+        80,
+        plugin(most[..5000].to_vec()),
+    );
+    let end = count(&r);
+    assert_eq!((&end["count"], &end["more"]), (&5000.into(), &false.into()));
 }
 
 #[test]

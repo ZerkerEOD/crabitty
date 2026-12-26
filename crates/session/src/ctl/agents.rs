@@ -104,9 +104,7 @@ pub(crate) fn usage() -> String {
          \x20               such as 2026-12-01.\n\
          \x20 --since-ms N  The same as an exact time, in milliseconds since 1970: a\n\
          \x20               program that asks again gives the as_of_ms of its last answer.\n\
-         \x20 --limit N     Runs at most: {DEFAULT_LIMIT} unless given. {MAX_LIMIT} is the most the\n\
-         \x20               plugin gives for one question; when it gives that many there may\n\
-         \x20               be older ones, so narrow the question to see them.\n\
+         \x20 --limit N     Runs at most: {DEFAULT_LIMIT} unless given, {MAX_LIMIT} at most.\n\
          \x20 -H HOST       Ask HOST over ssh, as if the command ran there. DIR is then a\n\
          \x20               whole path on HOST.\n\
          \x20 --json        One JSON object a line.\n\
@@ -682,11 +680,9 @@ fn pages(
             }
         }
         // One more than wanted could not be asked for at the channel's own
-        // bound, and the plugin ends its list there whether or not runs are
-        // left: a full answer says that there may be more, so that nobody
-        // takes it for everything.
+        // bound: there the plugin's `next` says whether runs are left.
         if seen.len() == usize::from(limit) {
-            got.more |= limit == wanted;
+            got.more |= limit == wanted && go_on.is_some();
             return Ok(());
         }
         if go_on.is_none() {

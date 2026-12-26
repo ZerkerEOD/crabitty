@@ -204,7 +204,9 @@ impl Service {
             size += n;
             runs.push(run);
         }
-        let more = found.len() > runs.len() && room > runs.len();
+        // Also when the limit is used up: the asker learns from `next` that
+        // runs are left, and asks no further.
+        let more = found.len() > runs.len();
         let next = runs.last().filter(|_| more).map(|r| {
             Cursor {
                 changed: r.changed_ms,

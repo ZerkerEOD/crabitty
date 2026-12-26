@@ -443,8 +443,8 @@ With `--json` each line is one object (`agents-schema.json`) with `"v":1` first 
 | `agent` | `name`, `title`, `start` (the command line that starts it) |
 | `end` (last) | `count`; `more`: `true` when more runs match than `--limit` let through; `left_out`: entries that were not valid |
 
-5000 is the most the plugin gives for one question. When it gives that many, `more` is `true`,
-because there may be older ones: narrow the question with `--under` to see them.
+5000 is the most the plugin gives for one question. When `more` is `true` there, narrow the
+question with `--under` or `--since` to see the rest.
 
 A program that shows the runs and wants to stay up to date asks again with `--since-ms` and the
 `as_of_ms` of its last answer. It gets every run that changed since, a run that ended among them,
