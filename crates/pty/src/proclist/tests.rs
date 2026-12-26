@@ -354,6 +354,22 @@ fn the_first_script_argument() {
         cmd_script(&a(&["cmd", "/d", "/c", "\"C:\\a b\\x.cmd\" y"])).as_deref(),
         Some("C:\\a b\\x.cmd")
     );
+    // The line a pane's command script is started with, as the C runtime's
+    // rules split it.
+    assert_eq!(
+        cmd_script(&a(&[
+            "C:\\Windows\\System32\\cmd.exe",
+            "/e:ON",
+            "/v:OFF",
+            "/d",
+            "/c",
+            "C:\\a",
+            "b\\x.cmd two",
+            "words last",
+        ]))
+        .as_deref(),
+        Some("C:\\a b\\x.cmd")
+    );
     assert_eq!(cmd_script(&a(&["cmd", "/c", "dir"])), None);
 }
 

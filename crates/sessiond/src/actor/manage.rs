@@ -392,6 +392,44 @@ impl Actor {
         Ok(None)
     }
 
+    /// Applies `intent`, which starts one program, or leaves the session as
+    /// it was when that program cannot start: the caller gets the reason
+    /// (after `what`) instead of a pane. A person's own new tab shows the
+    /// reason in the pane; a program that asked for one would take the
+    /// pane's id for a success.
+    fn start_or_undo(
+        &mut self,
+        sid: SessionId,
+        intent: &Intent,
+        gone: &str,
+        what: &str,
+    ) -> Result<Vec<PaneId>, (ErrorCode, String)> {
+        let before = self.sessions.get(&sid).map(|s| s.layout.clone());
+        let new = self
+            .apply_quiet(sid, intent)
+            .map_err(|e| step_error(&e, gone))?;
+        // Nothing but a failed start has ended a pane within this step.
+        let why = new.iter().find_map(|p| {
+            let st = self.panes.get(p).filter(|s| s.exited.is_some())?;
+            Some(st.hold.clone().unwrap_or_default())
+        });
+        let Some(why) = why else {
+            return Ok(new);
+        };
+        for p in &new {
+            self.end_pane(*p);
+        }
+        let mut sizes = Vec::new();
+        if let (Some(layout), Some(s)) = (before, self.sessions.get_mut(&sid)) {
+            s.layout = layout;
+            // A split made room for the pane.
+            sizes = s.layout.resize_all(s.size.cols, s.size.rows);
+        }
+        self.carry_out(sid, sizes);
+        self.after_change(sid, &[]);
+        Err((ErrorCode::Failed, format!("{what}: {why}")))
+    }
+
     /// Adds a tab after the last one; it is shown when `select`.
     fn manage_new_tab(
         &mut self,
@@ -404,9 +442,7 @@ impl Actor {
         self.check_pane_limit(sid, &intent)
             .map_err(|m| (ErrorCode::Limit, m))?;
         let before = self.sessions.get(&sid).and_then(|s| s.layout.active_tab());
-        let new = self
-            .apply_quiet(sid, &intent)
-            .map_err(|e| step_error(&e, NO_SUCH_SESSION))?;
+        let new = self.start_or_undo(sid, &intent, NO_SUCH_SESSION, "the tab did not open")?;
         let made = self.sessions.get(&sid).and_then(|s| {
             let pane = *new.first()?;
             let tab = wire_tab(s.layout.tab_of(core_pane(pane))?);
@@ -483,9 +519,7 @@ impl Actor {
         };
         self.check_pane_limit(sid, &intent)
             .map_err(|m| (ErrorCode::Limit, m))?;
-        let new = self
-            .apply_quiet(sid, &intent)
-            .map_err(|e| step_error(&e, NO_SUCH_PANE))?;
+        let new = self.start_or_undo(sid, &intent, NO_SUCH_PANE, "the pane was not split")?;
         let Some(made) = new.first().copied() else {
             return Err((ErrorCode::Failed, "the pane could not be split".into()));
         };

@@ -79,6 +79,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
     LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
@@ -523,6 +524,56 @@ pub(crate) struct Launch {
     cwd: Option<Vec<u16>>,
 }
 
+/// The full path of the command interpreter, in the folder the system names
+/// itself: `ComSpec`, `SystemRoot` and `PATH` are the caller's to change.
+fn command_interpreter() -> io::Result<Vec<u16>> {
+    let mut buf = vec![0u16; 260];
+    loop {
+        let room = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buf` is valid for `room` units and alive for the call.
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), room) } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Without enough room, `n` is the size to come back with.
+        if n < buf.len() {
+            buf.truncate(n);
+            buf.extend(r"\cmd.exe".encode_utf16());
+            return Ok(buf);
+        }
+        buf.resize(n + 1, 0);
+    }
+}
+
+/// What to start: the application and its command line. A command script
+/// (`.cmd`, `.bat`) is run by the command interpreter, with a line made for
+/// it ([`winargs::script_command_line`]) or not at all. `CreateProcessW`
+/// would take the script itself and put the interpreter before a line made
+/// for other programs, in which an argument can run a command.
+fn image(
+    program: &[u16],
+    application: Vec<u16>,
+    args: &[Vec<u16>],
+) -> io::Result<(Vec<u16>, Vec<u16>)> {
+    if !winargs::is_command_script(&application) {
+        let line = winargs::command_line(program, args)?;
+        return Ok((application, line));
+    }
+    // From our folder, as the system finds a program given by a relative
+    // path: the interpreter starts in the pane's folder.
+    let script = std::path::absolute(OsString::from_wide(&application))?;
+    // The interpreter would start, say so in a pane and end at once.
+    if !script.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the command script does not exist",
+        ));
+    }
+    let cmd = command_interpreter()?;
+    let line = winargs::script_command_line(&cmd, &winargs::wide(script.as_os_str()), args)?;
+    Ok((cmd, line))
+}
+
 pub(crate) fn prepare(command: &crate::Command) -> io::Result<Launch> {
     let inherited: Vec<(Vec<u16>, Vec<u16>)> = if command.inherit_env {
         std::env::vars_os()
@@ -555,8 +606,9 @@ pub(crate) fn prepare(command: &crate::Command) -> io::Result<Launch> {
         ));
     };
     let args: Vec<Vec<u16>> = command.args.iter().map(|a| winargs::wide(a)).collect();
+    let (application, command_line) = image(&program, application, &args)?;
     Ok(Launch {
-        command_line: winargs::command_line(&program, &args)?,
+        command_line,
         application: winargs::wide_nul(&application)?,
         environment: winargs::environment_block(&vars),
         cwd: command

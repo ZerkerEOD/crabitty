@@ -260,6 +260,61 @@ fn a_pane_closes_with_nobody_attached_and_the_last_one_ends_the_session() {
     assert_eq!(panes_of(&tree(&c, sid).unwrap()), [p]);
 }
 
+// Broken, a program that asks for a tab or a split gets the id of a pane in
+// which nothing runs, as if it had worked, or the session keeps that pane.
+#[test]
+fn a_program_that_cannot_start_leaves_the_session_as_it_was() {
+    let td = daemon("");
+    let c = ctl(&td);
+    let (sid, tab, p1) = new2(&c, "kept", None, None);
+    let (_, p2) = split(&c, sid, p1, true);
+    let (v, before) = viewer(&td, sid);
+    for (op, what) in [
+        (
+            ManageOp::NewTab {
+                launch: Launch::default(),
+                title: Some("never".into()),
+                select: true,
+            },
+            "the tab did not open: no such program",
+        ),
+        (
+            ManageOp::Split {
+                pane: p1,
+                axis: SplitAxis::Below,
+                launch: Launch::default(),
+                select: true,
+            },
+            "the pane was not split: no such program",
+        ),
+    ] {
+        td.scripts().fail_next_spawn("no such program");
+        assert_eq!(
+            manage(&c, sid, op),
+            Err((ErrorCode::Failed, what.to_owned()))
+        );
+        assert_eq!(panes_of(&tree(&c, sid).unwrap()), [p1, p2], "{what}");
+    }
+    // The next one works, and the viewer sees the old panes and that one.
+    let (tab2, p3, _) = manage(
+        &c,
+        sid,
+        ManageOp::NewTab {
+            launch: Launch::default(),
+            title: None,
+            select: false,
+        },
+    )
+    .unwrap();
+    let doc = doc_where(&v, "the third pane", |d| {
+        doc_panes(d).contains(&p3.unwrap())
+    });
+    assert_eq!(doc_panes(&doc), [p1, p2, p3.unwrap()]);
+    assert_eq!(doc.tabs.len(), 2);
+    assert_eq!((doc.active_tab, before.active_tab), (tab, tab));
+    assert_ne!(tab2, Some(tab));
+}
+
 #[test]
 fn an_attached_client_sees_the_pane_and_the_tab_go_as_at_a_persons_close() {
     let td = daemon("");
