@@ -49,10 +49,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetDlgCtrlID, GetForegroundWindow,
     GetMenuItemCount, GetMenuItemRect, GetMenuStringW, GetSystemMetrics, GetWindow,
     GetWindowThreadProcessId, HMENU, IsWindowVisible, LB_GETCOUNT, LB_GETTEXT, LB_GETTEXTLEN,
-    LB_SETCURSEL, MF_BYPOSITION, PostMessageW, SM_CMONITORS, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, WM_CHAR, WM_COMMAND, WM_GETTEXT,
-    WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP,
+    LB_SETCURSEL, MF_BYPOSITION, PostMessageW, SM_CMONITORS, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetCursorPos, SetForegroundWindow, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 use windows::core::PCWSTR;
 
@@ -365,7 +364,8 @@ fn children(hwnd: HWND) -> Vec<HWND> {
 
 fn control_id(hwnd: HWND) -> u16 {
     // SAFETY: scalar argument.
-    unsafe { GetDlgCtrlID(hwnd) } as u16
+    let id = unsafe { GetDlgCtrlID(hwnd) };
+    u16::try_from(id & 0xFFFF).unwrap_or(0)
 }
 
 fn post(hwnd: HWND, msg: u32, w: usize, l: isize) {
@@ -575,9 +575,7 @@ impl Desk {
                 let mut buf = [0u16; 256];
                 // SAFETY: as above, a position in the menu, a writable
                 // buffer whose length the slice carries.
-                let len = unsafe {
-                    GetMenuStringW(menu, i as u32, Some(&mut buf), MF_BYPOSITION)
-                };
+                let len = unsafe { GetMenuStringW(menu, i as u32, Some(&mut buf), MF_BYPOSITION) };
                 String::from_utf16_lossy(&buf[..usize::try_from(len).unwrap_or(0)])
             })
             .collect();
