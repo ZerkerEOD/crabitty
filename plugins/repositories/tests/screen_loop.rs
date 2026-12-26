@@ -748,6 +748,22 @@ fn outside_a_session_only_windows_and_here() {
     assert_eq!(s.end(), Outcome::Left);
 }
 
+/// Broken, End and Home would do nothing in a list of choices although
+/// they move in every other list of the screen: End then Enter would open a
+/// tab where the person meant "here", the last entry.
+#[test]
+fn home_and_end_move_in_a_list_of_choices() {
+    let s = usual_setup().start();
+    s.shows("tools");
+    s.typed("c/term\r");
+    s.selected("term");
+    // The editor, asking where; End is the last entry, "here".
+    s.typed("E");
+    s.shows("Here, and come back afterwards");
+    s.typed("\x1b[F\x1b[H\x1b[F\r");
+    assert!(matches!(s.end(), Outcome::Here(_)), "the last entry");
+}
+
 /// Broken, this shows "here" running in the wrong folder, or a screen that
 /// comes back at another row or without the filter that was on.
 #[test]

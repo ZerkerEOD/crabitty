@@ -1434,6 +1434,8 @@ impl App {
             ) => match s {
                 _ if up => *sel = sel.saturating_sub(1),
                 _ if down => *sel = (*sel + 1).min(count.saturating_sub(1)),
+                Stroke::Named(NamedKey::Home, _) => *sel = 0,
+                Stroke::Named(NamedKey::End, _) => *sel = count.saturating_sub(1),
                 Stroke::Named(NamedKey::Enter, _) => {
                     let i = *sel;
                     self.choose(i, now);
