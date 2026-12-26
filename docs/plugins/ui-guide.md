@@ -76,8 +76,10 @@ ui.Notify("Build", "finished: 2 failures", ui.NormalUrgency)
 ## Status items
 
 A segment in the window's status strip, declared in the manifest and empty until the plugin sets
-it. Text up to 48 characters (longer text is cut at the end; the strip shows up to about 180
-pixels and cuts again with "…", so shorten a path from the front yourself when its end matters),
+it. Text up to 48 characters (longer text is cut at the end). The strip shows up to about 180
+pixels of it, and less when the strip is short of room: the text is then cut in the middle with
+"…", the first word first, so that what follows it stays whole, and the tooltip shows all of it;
+only when not even a few characters fit is the item left out. It also has
 an optional tooltip (256), an optional action run on click (one of the plugin's own action names,
 optionally `name:argument`; the host and the test kit show it as the full id
 `<plugin id>.<name>`) and a tone (`normal`, `accent`, `warning`, `error`). A click runs the action
