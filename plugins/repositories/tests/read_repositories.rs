@@ -20,6 +20,10 @@ use crabitty_plugin_repositories::settings::Settings;
 use crabitty_plugin_repositories::store::outside::Outside;
 use crabitty_plugin_repositories::store::{Parts, Store};
 
+#[cfg(target_os = "macos")]
+#[path = "read_support/on_a_mac.rs"]
+mod on_a_mac;
+
 /// The product's command line and `gh` are not there.
 struct Nothing;
 
@@ -438,7 +442,3 @@ fn a_closed_folder_and_a_link_loop() {
         assert!(s.notes[0].contains("closed"));
     }
 }
-
-#[cfg(target_os = "macos")]
-#[path = "read_support/on_a_mac.rs"]
-mod on_a_mac;
