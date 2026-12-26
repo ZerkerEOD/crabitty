@@ -1,0 +1,7 @@
+﻿[User] Name = "A \"B\" # C" ; words
+	Email = a@example.com\
+.org
+[branch "a \\ \"b"] merge
+[remote.Old]
+url = host:path
+[color "status"]added=green

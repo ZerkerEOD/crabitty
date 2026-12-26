@@ -1,0 +1,8 @@
+[core]
+	fsmonitor = ./x
+[filter "f"]
+	clean = ./x
+[hook "h"]
+	command = ./x
+[include]
+	path = other
