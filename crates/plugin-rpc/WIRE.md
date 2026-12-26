@@ -536,6 +536,45 @@ bidirectional-formatting characters are removed. A host older than API 1.7 answe
 `unknown function ui2.set-status-icon`; a service goes on without the icon then. The session
 daemon answers `error.unsupported`, as for every `ui` call.
 
+### 5.11 Functions of API 1.8 (own program, a pane's repository, the icon `branch`)
+
+The world `service-ext8` (`crates/plugin-api/wit/worlds.wit`): everything of 5.10 plus the
+interfaces `own-program` and `git` of `service.wit` and `ui3` of `ui3.wit`. Same envelope, same
+encoding; nothing in sections 2 to 4 changes and `protocol` stays 1 (section 8). The Rust shapes,
+and the calls on `PluginConn`, are `plugin_rpc::own`; the Go service package has
+`Conn.OpenOwnProgram`, `Conn.PaneState` and `Conn.SetStatusIcon3`. No fixtures are pinned for them
+yet.
+
+| Name | Called by | Arguments | Result |
+|---|---|---|---|
+| `own-program.open` | plugin | `args: list<string>`, `cwd: option<string>`, `placement: placement`, `window: option<u64>` | `result<u64, error>` |
+| `git.pane-state` | plugin | `pane: u64` | `result<option<repository-state>, error>` |
+| `ui3.set-status-icon` | plugin | `item: string`, `window: option<u64>`, `icon: option<status-icon>`, `short: option<string>` | `result<_, error>` |
+
+Types (case indices from 0 in declaration order):
+
+| Type | Layout |
+|---|---|
+| `placement` (enum, of `terminal`) | 0 `new-tab`, 1 `split-right`, 2 `split-down`, 3 `new-window` |
+| `repository-state` | `root: string`, `branch: option<string>`, `commit: option<string>`, `follows: option<string>`, `ahead: option<u32>`, `behind: option<u32>`, `staged: u32`, `changed: u32`, `untracked: u32`, `conflicts: u32`, `stashes: u32`, `state-read: bool`, `why-not: option<string>` |
+| `status-icon` of `ui3` (enum) | 0 to 10 as in 5.10, 11 `branch` |
+
+`own-program.open` starts the plugin's own executable, which the host finds from the manifest, with
+`args`. It answers `error.denied` unless the plugin comes with the terminal and holds
+`pane.open:<the executable's file name>`, `error.invalid` for arguments or a folder
+`terminal.open` would refuse, and `error.unsupported` in the session daemon.
+
+`git.pane-state` needs `process.spawn:git` and `terminal.info` (`error.denied` otherwise). A pane
+whose folder is in no repository answers `ok` with `none` (the bytes `00 00`). It answers
+`error.gone` for a pane the host does not have, `error.unsupported` when no folder of this
+computer is known for the pane and in the session daemon, and `error.limited` beyond 4 calls a
+second or while another call of the plugin runs. `why-not` is `settings`, `no-git`, `failed` or
+`timed-out`; a service treats any other text as `failed`.
+
+`ui3.set-status-icon` is `ui2.set-status-icon` (5.10) with one icon more; an index past 11 does not
+decode. A host older than API 1.8 answers each of the three with status 1 and
+`unknown function <name>`.
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -580,7 +619,7 @@ byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
 (call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6, the API 1.4
-ones in 5.7; API 1.5, API 1.6 and API 1.7 have none yet),
+ones in 5.7; API 1.5 to API 1.8 have none yet),
 `value-integers`.
 
 ## 8. Versioning
