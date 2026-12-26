@@ -27,21 +27,7 @@ const PROMPT_SCAN_ROWS: u64 = 200_000;
 /// This machine's host name, for OSC 7 and `file:` host checks (spec
 /// sections 3.6 and 14.2).
 pub(super) fn local_host_name() -> Option<String> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| {
-        let from_file = |p: &str| {
-            std::fs::read_to_string(p)
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        };
-        crate::elevation::kernel_host_name()
-            .or_else(|| from_file("/proc/sys/kernel/hostname"))
-            .or_else(|| from_file("/etc/hostname"))
-            .or_else(|| std::env::var("COMPUTERNAME").ok())
-            .or_else(|| std::env::var("HOSTNAME").ok())
-    })
-    .clone()
+    crate::elevation::local_host_name()
 }
 
 /// The text a refused layout intent shows.

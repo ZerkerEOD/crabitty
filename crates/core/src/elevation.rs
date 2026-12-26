@@ -174,6 +174,27 @@ pub fn kernel_host_name() -> Option<String> {
     None
 }
 
+/// This computer's name, as reports of a pane's folder are compared with
+/// it, looked up once: the kernel's on macOS, the files that hold it on
+/// Linux, the environment on Windows.
+pub fn local_host_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let from_file = |p: &str| {
+            std::fs::read_to_string(p)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        kernel_host_name()
+            .or_else(|| from_file("/proc/sys/kernel/hostname"))
+            .or_else(|| from_file("/etc/hostname"))
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .or_else(|| std::env::var("HOSTNAME").ok())
+    })
+    .clone()
+}
+
 fn read(path: &Path) -> Option<String> {
     use std::io::Read;
     let f = std::fs::File::open(path).ok()?;

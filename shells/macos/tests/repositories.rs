@@ -283,6 +283,19 @@ mod mac {
             })
         });
         say("prompt", prompt);
+        // A wide window first: the window's own label takes up to 320
+        // pixels of the two fifths the strip gives to status items, and a
+        // runner's computer name is long enough to fill that. The steps
+        // below make it narrower again.
+        let (x0, y0, w_before, h_before) = on_main(move || tw::frame_of(key));
+        if w_before < 1500.0 {
+            on_main(move || tw::move_window(key, x0, y0, 1500.0, h_before));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        say(
+            "wide",
+            format!("{w_before} -> {}", on_main(move || tw::frame_of(key)).2),
+        );
         say("strip_before", format!("{:?}", strip(key)));
         on_main(|| testing::type_line(&format!("cd {FOLDER}")));
         let mut shown = StripStatus::default();

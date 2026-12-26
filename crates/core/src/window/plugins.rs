@@ -228,12 +228,6 @@ fn clip_chars(s: &str, max: usize) -> String {
 }
 
 impl TerminalWindow {
-    /// This computer's name, as reports of a pane's folder are compared
-    /// with it (for the pane registry, which plugin threads ask).
-    pub(crate) fn computer_name() -> Option<String> {
-        super::actions::local_host_name()
-    }
-
     // ---------------------------------------------------------- lifecycle
 
     /// The shell presented the window's first frame (after it recorded the

@@ -676,7 +676,7 @@ impl PaneAccess for PaneRegistry {
         let Some(reported) = reported else {
             return Some(PaneFolder::Unknown);
         };
-        let ours = crate::TerminalWindow::computer_name().unwrap_or_default();
+        let ours = crate::elevation::local_host_name().unwrap_or_default();
         Some(
             crate::integration::validated_cwd(&reported, &ours)
                 .map_or(PaneFolder::Elsewhere, PaneFolder::Here),
