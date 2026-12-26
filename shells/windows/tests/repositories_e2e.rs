@@ -587,7 +587,7 @@ impl Desk {
 fn click_item(menu: HMENU, i: usize) -> bool {
     let mut r = RECT::default();
     // SAFETY: an open menu's handle, a position in it, a valid out-pointer.
-    if !unsafe { GetMenuItemRect(None, menu, i as u32, &mut r) }.as_bool() {
+    if unsafe { GetMenuItemRect(None, menu, i as u32, &mut r) }.is_err() {
         return false;
     }
     let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
