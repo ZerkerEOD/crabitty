@@ -72,6 +72,9 @@ pub struct Meta {
     pub session_id: Option<String>,
     /// The working directory.
     pub cwd: Option<String>,
+    /// The record's time (ms since the epoch); of a file's first record,
+    /// when the agent session began.
+    pub time_ms: Option<u64>,
 }
 
 /// One transcript's entries and counters.

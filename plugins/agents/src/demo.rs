@@ -80,6 +80,9 @@ fn script(agent: Agent) -> Vec<Draft> {
                 "Three commits: the line splitter now strips carriage returns, with a new test file.",
             ),
         ],
+        // No scripted session: `IDS` has the two agents whose transcripts
+        // the plugin reads.
+        Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => Vec::new(),
     }
 }
 
@@ -93,6 +96,7 @@ pub fn populate(reg: &mut Registry, now_ms: u64) {
         s.state = match agent {
             Agent::Claude => State::Permission,
             Agent::Codex => State::Waiting,
+            Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => State::Working,
         };
         let mut t = Tail::new(String::new(), Format::Claude);
         t.failed = true; // nothing to poll

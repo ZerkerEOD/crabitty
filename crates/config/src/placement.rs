@@ -44,6 +44,14 @@ pub const HOST_ONLY: &[&str] = &[
     // The daemon's own list of commands a bar may run on this host; under
     // `sessiond` already, named so that the rule stays when that changes.
     "sessiond.status_command",
+    // Plugins' settings, `[plugin."<id>"]`, that name folders or programs
+    // of this machine: where agents may be started from another device
+    // (synced, the list would admit the same folders everywhere), the
+    // launcher their hooks run, and the folders the Repositories plugin
+    // looks in.
+    "plugin.io.zerkersec.agents.workspaces",
+    "plugin.io.zerkersec.agents.launcher",
+    "plugin.io.zerkersec.repositories.folders",
 ];
 
 /// The keys a managed document may set (spec 12: `[notify]`'s rule,
@@ -59,8 +67,9 @@ pub const MANAGED_KEYS: &[&str] = &[
 ];
 
 /// Whether `path` (a dotted key path, a [`SETTINGS`](crate::SETTINGS)
-/// path or below one, such as `session.host.prod1.read_only`) is never
-/// synced.
+/// path or below one, such as `session.host.prod1.read_only`, or a key of
+/// a plugin's table as `plugin.<plugin id>.<key>`, without quotes) is
+/// never synced.
 pub fn is_host_only(path: &str) -> bool {
     HOST_ONLY.iter().any(|t| {
         path == *t
@@ -220,6 +229,9 @@ mod tests {
             "status_bar.command",
             "sessiond.status_command",
             "sessiond.status_command.weather",
+            "plugin.io.zerkersec.agents.workspaces",
+            "plugin.io.zerkersec.agents.launcher",
+            "plugin.io.zerkersec.repositories.folders",
         ] {
             assert!(is_host_only(p), "{p}");
         }
@@ -244,11 +256,17 @@ mod tests {
             "status_bar.commands",
             "overview.expand",
             "mouse.right_click",
+            // A plugin's other settings travel.
+            "plugin",
+            "plugin.io.zerkersec.agents",
+            "plugin.io.zerkersec.agents.keep_runs_days",
+            "plugin.io.zerkersec.agents-ui.workspaces",
         ] {
             assert!(is_synced(p), "{p}");
         }
-        // Every host-only table is a real section or key of the schema.
-        for t in HOST_ONLY {
+        // Every host-only table is a real section or key of the schema
+        // (a plugin's keys are its manifest's).
+        for t in HOST_ONLY.iter().filter(|t| !t.starts_with("plugin.")) {
             assert!(
                 crate::SETTINGS
                     .iter()

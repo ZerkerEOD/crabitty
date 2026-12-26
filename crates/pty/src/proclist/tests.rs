@@ -92,6 +92,69 @@ fn the_matching_table() {
             program(None, Some("node"), &["node", "codex.js"]),
             Some(scr),
         ),
+        // Copilot CLI: a native program (its first thread may give the
+        // process table another name), below npm's `node` when npm
+        // installed it (`an_installed_link_names_its_script`).
+        (
+            "copilot",
+            program(
+                Some("copilot"),
+                Some("MainThread"),
+                &["/x/@github/copilot-linux-x64/copilot"],
+            ),
+            Some(prog),
+        ),
+        (
+            "copilot",
+            program(
+                Some("node"),
+                Some("node"),
+                &["node", "/x/@github/copilot/npm-loader.js"],
+            ),
+            None,
+        ),
+        // opencode: npm names the file `opencode.exe` on every system. It
+        // is found by its first argument when it is started by its name,
+        // else only when `opencode.exe` is declared too.
+        (
+            "opencode",
+            program(Some("opencode"), Some("opencode"), &["opencode", "."]),
+            Some(prog),
+        ),
+        (
+            "opencode",
+            program(Some("opencode.exe"), Some("opencode.exe"), &["opencode"]),
+            Some(prog),
+        ),
+        (
+            "opencode",
+            program(
+                Some("opencode.exe"),
+                Some("opencode.exe"),
+                &["/x/bin/opencode.exe"],
+            ),
+            None,
+        ),
+        (
+            "opencode.exe",
+            program(
+                Some("opencode.exe"),
+                Some("opencode.exe"),
+                &["/x/bin/opencode.exe"],
+            ),
+            Some(prog),
+        ),
+        // Antigravity's terminal command, not its editor's.
+        (
+            "agy",
+            program(Some("agy"), Some("agy"), &["/home/u/.local/bin/agy", "-c"]),
+            Some(prog),
+        ),
+        (
+            "agy",
+            program(Some("agy-ide"), Some("agy-ide"), &["agy-ide"]),
+            None,
+        ),
         // Look-alikes that must not match.
         (
             "claude",
@@ -210,6 +273,17 @@ fn the_matching_table() {
             "claude",
             program(Some("cmd.exe"), None, &["cmd", "/k", "\"claude.bat\""]),
             Some(cmd),
+        ),
+        (
+            "copilot",
+            program(Some("copilot.exe"), None, &[]),
+            Some(prog),
+        ),
+        ("agy", program(Some("agy.exe"), None, &[]), Some(prog)),
+        (
+            "opencode",
+            program(Some("opencode.exe"), None, &[]),
+            Some(prog),
         ),
         // Look-alikes and what Windows does not look at.
         (

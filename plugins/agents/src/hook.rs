@@ -183,7 +183,10 @@ pub fn parse(hook: &str, args: &[String], payload: &[u8]) -> Result<HookEvent, H
     match Agent::from_name(hook) {
         Some(Agent::Claude) => parse_claude(payload),
         Some(Agent::Codex) => parse_codex(args, payload),
-        None => Err(HookError::NoEvent),
+        // The plugin installs no hook for the others (README).
+        Some(Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other) | None => {
+            Err(HookError::NoEvent)
+        }
     }
 }
 

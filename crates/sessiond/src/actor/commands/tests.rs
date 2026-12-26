@@ -1478,3 +1478,94 @@ fn a_daemon_pane_without_the_secret_follows_every_mark_as_before() {
     assert_eq!(e[0].outcome.state, EndState::Superseded);
     assert_eq!(e[1].outcome.state, EndState::Finished);
 }
+
+/// A plugin host that only notes which commands started.
+#[derive(Clone, Default)]
+struct Starts(std::sync::Arc<std::sync::Mutex<Vec<crabitty_core::plugins::CommandStart>>>);
+
+impl crabitty_core::plugins::PluginBridge for Starts {
+    fn start(
+        &mut self,
+        _: crabitty_core::plugins::BridgeStart,
+    ) -> Result<(), crabitty_core::plugins::BridgeError> {
+        Ok(())
+    }
+    fn contributions(&self) -> std::sync::Arc<crabitty_core::plugins::Contributions> {
+        std::sync::Arc::default()
+    }
+    fn run_action(
+        &mut self,
+        a: &crabitty_config::ActionRef,
+        _: crabitty_core::plugins::Invocation,
+    ) -> Result<(), crabitty_core::action::ActionError> {
+        Err(crabitty_core::action::ActionError::Unknown(a.id().into()))
+    }
+    fn ui_event(&mut self, _: &str, _: crabitty_core::plugins::UiEvent) {}
+    fn core_event(&mut self, _: crabitty_core::plugins::CoreEvent) {}
+    fn set_enabled(&mut self, _: &str, _: bool) {}
+    fn take_requests(&mut self) -> Vec<crabitty_core::plugins::PluginRequest> {
+        Vec::new()
+    }
+    fn shutdown(&mut self) {}
+    fn command_started(&mut self, start: crabitty_core::plugins::CommandStart) {
+        self.0.lock().unwrap().push(start);
+    }
+}
+
+impl crabitty_core::plugins::BridgeFactory for Starts {
+    fn create(
+        &self,
+        _: &crabitty_core::plugins::PluginsConfig,
+    ) -> Box<dyn crabitty_core::plugins::PluginBridge> {
+        Box::new(self.clone())
+    }
+}
+
+/// Broken, a command that starts on another computer would be announced to
+/// plugins with the last folder of this one (an agent started over ssh
+/// would be recorded as run here), or one that starts here would lose its
+/// folder.
+#[test]
+fn a_command_that_starts_on_another_computer_has_no_local_folder() {
+    use crabitty_session_proto::intent::IntentOutcome;
+    use crabitty_session_proto::remote::SshMarks;
+    let starts = Starts::default();
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        plugin_factory: Some(std::sync::Arc::new(starts.clone())),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let plugins = td.ports().host.clone().expect("the plugin host");
+    plugins.session_activity(1);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    let started = |p: PaneId, line: &str| -> Option<String> {
+        out(&td, p, &format!("{A}$ {B}{line}\r\n{C}"));
+        let find = || {
+            let all = starts.0.lock().unwrap();
+            all.iter()
+                .find(|s| s.pane.0 == p.0 && s.command_line.as_deref() == Some(line))
+                .map(|s| s.cwd.clone())
+        };
+        eventually("the started command", || find().is_some());
+        let cwd = find().unwrap();
+        out(&td, p, D0);
+        cwd
+    };
+    out(&td, p, &folder_report("/srv/app"));
+    assert_eq!(started(p, "here"), Some(abs("/srv/app")));
+    out(&td, p, "\x1b]7;file://far.example/home/guest\x07");
+    assert_eq!(started(p, "there"), None);
+    out(&td, p, &folder_report("/srv/app/src"));
+    assert_eq!(started(p, "back"), Some(abs("/srv/app/src")));
+    // A pane the daemon connected with ssh, whose shell reports nothing.
+    assert!(matches!(
+        open_ssh(&c, 1, connection(SshMarks::Posix)),
+        IntentOutcome::Applied { .. }
+    ));
+    let far = *td.scripts().started().last().unwrap();
+    assert_ne!(far, p);
+    assert_eq!(started(far, "remote"), None);
+}

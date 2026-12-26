@@ -87,8 +87,8 @@ pub trait Host {
     /// `fs2.list-dir-timed` (API 1.5): the entries with their kind, size
     /// and time, newest first.
     fn list_dir_timed(&mut self, path: &str) -> Result<Vec<DirEntry>, FsError>;
-    /// `processes.list-running` (API 1.5) for every declared name (`claude`,
-    /// `codex`). `Err` when the host cannot tell (an older host, a system
+    /// `processes.list-running` (API 1.5) for every declared name (the
+    /// known agents' programs). `Err` when the host cannot tell (an older host, a system
     /// without the list, the rate limit): the text says why.
     fn processes(&mut self) -> Result<Vec<ProcessInfo>, String>;
     /// The process id of a pane's program (`sessions.pane-info2`; needs
@@ -96,6 +96,10 @@ pub trait Host {
     fn pane_pid(&mut self, pane: u64) -> Option<u32>;
     /// `fs.replace-if`.
     fn replace_if(&mut self, path: &str, contents: &[u8], expected: &str) -> Result<bool, String>;
+    /// `events.subscribe` with [`crate::events`]'s kinds, for every pane.
+    fn subscribe(&mut self, kinds: u8) -> Result<(), String>;
+    /// `terminal2.subscribe` to `command-started`, for every pane.
+    fn subscribe_command_starts(&mut self) -> Result<(), String>;
     /// Forgets cached file handles under `path` (the transcript is no
     /// longer tailed).
     fn forget(&mut self, path: &str) {
@@ -403,6 +407,20 @@ impl Host for RpcHost {
             .ok_or("fs.replace-if failed")?;
         FsReplaceIfResult::from_bytes(&b)
             .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    fn subscribe(&mut self, kinds: u8) -> Result<(), String> {
+        self.unit(
+            "events.subscribe",
+            &(rr::Kinds(kinds), None::<Vec<u64>>).to_bytes(),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn subscribe_command_starts(&mut self) -> Result<(), String> {
+        let args: rr::Terminal2SubscribeArgs = (rr::Kinds2(rr::Kinds2::COMMAND_STARTED), None);
+        self.unit(rn::TERMINAL2_SUBSCRIBE, &args.to_bytes())
             .map_err(|e| e.to_string())
     }
 

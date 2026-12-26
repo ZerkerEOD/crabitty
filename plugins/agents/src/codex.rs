@@ -114,6 +114,7 @@ pub fn parse_line(line: &[u8]) -> (Parsed, Meta) {
     match ty {
         "session_meta" => {
             let meta = Meta {
+                time_ms: time,
                 session_id: p
                     .get("id")
                     .and_then(Value::as_str)
@@ -127,8 +128,20 @@ pub fn parse_line(line: &[u8]) -> (Parsed, Meta) {
             };
             (Parsed::Entries(Vec::new()), meta)
         }
-        "response_item" => (response_item(p, time), Meta::default()),
-        _ => (Parsed::Unknown, Meta::default()),
+        "response_item" => (
+            response_item(p, time),
+            Meta {
+                time_ms: time,
+                ..Meta::default()
+            },
+        ),
+        _ => (
+            Parsed::Unknown,
+            Meta {
+                time_ms: time,
+                ..Meta::default()
+            },
+        ),
     }
 }
 
@@ -175,6 +188,11 @@ mod tests {
         );
         assert_eq!(p, Parsed::Entries(Vec::new()));
         assert_eq!(m.session_id.as_deref(), Some("0199-aa"));
+        assert_eq!(m.time_ms, None);
+        let (_, m) = parse_line(
+            br#"{"timestamp":"2026-11-17T09:30:00Z","type":"session_meta","payload":{"id":"a"}}"#,
+        );
+        assert_eq!(m.time_ms, Some(1_794_907_800_000));
         assert_eq!(
             parse_line(br#"{"type":"event_msg","payload":{}}"#).0,
             Parsed::Unknown
