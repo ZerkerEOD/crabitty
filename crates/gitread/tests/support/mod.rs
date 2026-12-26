@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crabitty_gitread::find::Repo;
-use crabitty_gitread::run::{Finder, Git, Runner};
+use crabitty_gitread::run::{Cancel, Finder, Git, Runner};
 
 /// A folder of its own, removed at the end of the test.
 pub struct Temp(PathBuf);
@@ -91,6 +91,7 @@ impl Place {
             git,
             empty_dir: temp.folder("empty"),
             home: temp.folder("home"),
+            cancel: Cancel::never(),
         };
         Some(Self { temp, runner })
     }

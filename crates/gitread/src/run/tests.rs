@@ -29,6 +29,7 @@ impl Temp {
             git: Git { program },
             empty_dir: self.0.join("empty"),
             home: self.0.clone(),
+            cancel: Cancel::never(),
         }
     }
 }
@@ -321,6 +322,39 @@ mod unix {
         }
     }
 
+    /// Broken, a screen that closes would leave git running for up to two
+    /// minutes, or later runs would still start.
+    #[test]
+    fn a_cancelled_run_ends_at_once_with_everything_it_started() {
+        let t = Temp::new();
+        let mut r = script(&t, "echo x > \"$HOME/began\"\nsleep 300 | cat");
+        r.cancel = Cancel::new();
+        let ended = std::thread::scope(|scope| {
+            let running = scope.spawn(|| run(&t, &r, limits(60_000, 1000)).err());
+            let until = Instant::now() + Duration::from_secs(20);
+            while !t.0.join("began").exists() {
+                assert!(Instant::now() < until, "it never began");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let start = Instant::now();
+            // A clone of the flag, as another thread holds it.
+            r.cancel.clone().cancel();
+            let ended = running.join().unwrap();
+            (ended, start.elapsed())
+        });
+        assert_eq!(ended.0, Some(RunError::Cancelled));
+        // Meant to be a few hundredths of a second; a busy test computer
+        // gets more.
+        assert!(ended.1 < Duration::from_secs(2), "{:?}", ended.1);
+        println!("OBSERVED: a cancelled run ended after {:?}", ended.1);
+
+        std::fs::remove_file(t.0.join("began")).unwrap();
+        let again = run(&t, &r, limits(60_000, 1000)).err();
+        assert_eq!(again, Some(RunError::Cancelled));
+        assert!(!t.0.join("began").exists(), "it was started all the same");
+        assert!(!Cancel::never().is_cancelled());
+    }
+
     /// Broken, a repository could fill the memory, or a shortened answer
     /// would be taken for a whole one.
     #[test]
@@ -442,8 +476,44 @@ fn the_time_limit_ends_the_tree_on_windows() {
             time: Duration::from_secs(1),
             output: 1000,
         },
+        &Cancel::never(),
     );
     assert_eq!(ended.err(), Some(RunError::TimedOut));
     std::thread::sleep(Duration::from_secs(8));
+    assert!(!marker.exists(), "the inner program outlived its run");
+}
+
+/// Broken, closing the screen on Windows would leave git and what it
+/// started running: the inner program would write its file afterwards.
+#[cfg(windows)]
+#[test]
+fn a_cancelled_run_ends_the_tree_on_windows() {
+    let t = Temp::new();
+    let marker = t.0.join("marker");
+    let inner = t.write(
+        "inner.bat",
+        &format!(
+            "@ping -n 5 127.0.0.1 >nul\r\n@echo ran>\"{}\"\r\n",
+            marker.display()
+        ),
+    );
+    let mut c = Command::new("cmd");
+    c.args(["/D", "/C"]).arg(inner).stdin(Stdio::null());
+    let cancel = Cancel::new();
+    let flag = cancel.clone();
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        flag.cancel();
+        std::time::Instant::now()
+    });
+    let limits = Limits {
+        time: Duration::from_secs(60),
+        output: 1000,
+    };
+    let ended = process::run(c, limits, &cancel);
+    let took = later.join().unwrap().elapsed();
+    assert_eq!(ended.err(), Some(RunError::Cancelled));
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    std::thread::sleep(Duration::from_secs(7));
     assert!(!marker.exists(), "the inner program outlived its run");
 }

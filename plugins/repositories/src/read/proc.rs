@@ -8,9 +8,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use crabitty_hoststat::tree::{self, Tree};
+
 /// Most bytes of error output kept.
 const MAX_ERR: usize = 16 << 10;
-/// How long the pipes may stay open after the program itself ended.
+/// How long error output may stay open after the program itself ended.
 const PIPES: Duration = Duration::from_secs(1);
 /// Between two looks at the clock and at whether the answer is wanted.
 const STEP: Duration = Duration::from_millis(15);
@@ -97,22 +99,19 @@ pub fn run(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A group of its own, so that all of it can be ended.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    // CREATE_NO_WINDOW: it gets no part of the console the screen draws on.
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let mut child = cmd.spawn().map_err(|e| {
+    tree::prepare(&mut cmd);
+    let not_started = |e: &std::io::Error| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Stop::NotFound
         } else {
             Stop::Start(super::text::clean(&e.to_string(), super::text::SUBJECT))
         }
-    })?;
+    };
+    let mut child = cmd.spawn().map_err(|e| not_started(&e))?;
+    let tree = Tree::hold(&mut child).map_err(|e| not_started(&e))?;
     let (tx, rx) = mpsc::channel();
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
-        end(&mut child);
+        end(&tree, child);
         return Err(Stop::Start("its output cannot be read".to_owned()));
     };
     let tx2 = tx.clone();
@@ -120,12 +119,13 @@ pub fn run(
     std::thread::spawn(move || read_err(err, &tx2));
 
     let (mut out, mut err) = (None, None);
-    let mut code = None;
-    let mut ended: Option<Instant> = None;
+    // It is not waited for before its output has ended: until then its
+    // number is its own and all of it can be ended by it.
+    let mut ended: Option<(Option<i32>, Instant)> = None;
     loop {
         match rx.recv_timeout(STEP) {
             Ok(Said::Out(None)) => {
-                end(&mut child);
+                end(&tree, child);
                 return Err(Stop::TooMuch);
             }
             Ok(Said::Out(o)) => out = o,
@@ -133,70 +133,46 @@ pub fn run(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(STEP),
         }
-        if ended.is_none() {
+        if out.is_some() && ended.is_none() {
             match child.try_wait() {
-                Ok(Some(s)) => {
-                    code = s.code();
-                    ended = Some(Instant::now());
-                }
+                Ok(Some(s)) => ended = Some((s.code(), Instant::now())),
                 Ok(None) => {}
                 Err(e) => {
-                    end(&mut child);
-                    return Err(Stop::Start(e.to_string()));
+                    end(&tree, child);
+                    return Err(not_started(&e));
                 }
             }
         }
-        if ended.is_some() && out.is_some() && err.is_some() {
-            return Ok(Output {
-                code,
-                out: out.unwrap_or_default(),
-                err: err.unwrap_or_default(),
-            });
+        if let Some((code, at)) = ended {
+            // Something it left behind on purpose may hold its error
+            // output; the answer does not wait for that.
+            if err.is_some() || at.elapsed() > PIPES {
+                return Ok(Output {
+                    code,
+                    out: out.unwrap_or_default(),
+                    err: err.unwrap_or_default(),
+                });
+            }
+            continue;
         }
         let stop = if cancelled() {
             Stop::Cancelled
-        } else if Instant::now() >= deadline || ended.is_some_and(|t| t.elapsed() > PIPES) {
+        } else if Instant::now() >= deadline {
             Stop::TimedOut
         } else {
             continue;
         };
-        if ended.is_none() {
-            end(&mut child);
-        }
+        end(&tree, child);
         return Err(stop);
     }
 }
 
 /// Ends `child`, which has not been waited for yet, and everything it
-/// started that stayed with it. The workspace allows no direct system call
-/// here, so the system's own tools do it.
-fn end(child: &mut Child) {
-    let id = child.id().to_string();
-    #[cfg(unix)]
-    let mut tool = {
-        let mut c = Command::new("/bin/sh");
-        c.args(["-c", "kill -s KILL -- \"-$1\"", "sh", &id]);
-        c
-    };
-    #[cfg(not(unix))]
-    let mut tool = {
-        let root = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        let mut c = Command::new(root.join("System32").join("taskkill.exe"));
-        c.args(["/F", "/T", "/PID", &id]);
-        c
-    };
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut tool, 0x0800_0000);
-    let _ = tool
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
+/// started. Its end is taken on a thread of its own: a program stuck in
+/// the system (a dead network disk) must not hold the screen.
+fn end(tree: &Tree, mut child: Child) {
+    tree.end(&mut child);
+    std::thread::spawn(move || child.wait());
 }
 
 #[cfg(all(test, unix))]
@@ -247,6 +223,27 @@ mod tests {
         std::thread::sleep(Duration::from_secs(4));
         assert!(!mark.exists(), "what it started went on");
     }
+
+    // Broken, a program that leaves another one behind on purpose would
+    // hold its own answer back, or that other one would be ended.
+    #[test]
+    fn something_left_behind_does_not_hold_the_answer() {
+        let t = super::super::files::testing::Temp::new("proc-left");
+        let mark = t.path().join("mark");
+        let line = format!(
+            "(sleep 3; echo x > '{}') > /dev/null & echo done",
+            mark.display()
+        );
+        let begun = Instant::now();
+        let got = run(sh(&line), LONG, 100, &|| false).expect("an answer");
+        assert_eq!((got.code, got.out.as_slice()), (Some(0), &b"done\n"[..]));
+        assert!(begun.elapsed() < Duration::from_millis(2_800));
+        let until = Instant::now() + LONG;
+        while !mark.exists() {
+            assert!(Instant::now() < until, "it was ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -274,5 +271,34 @@ mod tests {
         );
         assert_eq!(hang, Err(Stop::TimedOut));
         assert!(begun.elapsed() < Duration::from_secs(15));
+        assert_eq!(
+            run(Command::new("no-such-program.exe"), long, 10, &|| false),
+            Err(Stop::NotFound)
+        );
+    }
+
+    // Broken, what a program had started would go on after the screen
+    // closed: the inner one would write its file.
+    #[test]
+    fn what_it_started_ends_with_it() {
+        let t = super::super::files::testing::Temp::new("proc");
+        let mark = t.path().join("mark");
+        let inner = t.file(
+            "inner.bat",
+            &format!(
+                "@ping -n 5 127.0.0.1 >nul\r\n@echo x>\"{}\"\r\n",
+                mark.display()
+            ),
+        );
+        let begun = Instant::now();
+        let mut c = Command::new("cmd.exe");
+        c.args(["/D", "/C"]).arg(inner);
+        let got = run(c, Duration::from_secs(60), 100, &|| {
+            begun.elapsed() > Duration::from_secs(1)
+        });
+        assert_eq!(got, Err(Stop::Cancelled));
+        assert!(begun.elapsed() < Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(7));
+        assert!(!mark.exists(), "what it started went on");
     }
 }

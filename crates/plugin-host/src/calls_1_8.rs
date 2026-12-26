@@ -274,6 +274,7 @@ fn read_folder(places: &GitPlaces, folder: &Path) -> Option<Seen> {
         git,
         empty_dir: places.empty.clone(),
         home: places.home.clone(),
+        cancel: run::Cancel::never(),
     };
     run::folder_state(&runner, folder, Limits::HOST).map(seen_of)
 }

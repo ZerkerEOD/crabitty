@@ -81,6 +81,21 @@ fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Asks git again when it was ended for another reason than `over`; an
+/// answer that failed is empty.
+fn until_whole<T: Default>(
+    over: &dyn Fn() -> bool,
+    ask: impl Fn() -> Result<T, RunError>,
+) -> Option<T> {
+    while !over() {
+        match ask() {
+            Err(RunError::Cancelled) => std::thread::yield_now(),
+            answer => return Some(answer.unwrap_or_default()),
+        }
+    }
+    None
+}
+
 impl Shared {
     /// Before the threads start; the first snapshot has the locations.
     pub fn new(settings: Settings, wake: Wake, parts: Parts) -> Self {
@@ -116,6 +131,21 @@ impl Shared {
         let out = f(&mut open(&self.state), &self.signals);
         self.bell.notify_all();
         out
+    }
+
+    /// Changes the state, ends every git that runs when `f` says so, and
+    /// rings the bell. What is still wanted is asked again by the new
+    /// state.
+    pub fn change_and_end(&self, f: impl FnOnce(&mut State, &Signals) -> bool) {
+        if self.change(f) {
+            self.parts.git.end_running(false);
+        }
+    }
+
+    /// The store closes: every thread leaves, every program ends.
+    pub fn close(&self) {
+        self.change(|_, s| s.gone.store(true, Ordering::Relaxed));
+        self.parts.git.end_running(true);
     }
 
     /// Waits for the bell, or until `until` on the store's clock.
@@ -343,7 +373,20 @@ impl Shared {
                 self.change(|st, _| st.queue.done(&id, now));
                 continue;
             };
-            let answer = repo::read(&*self.parts.git, &found, &permission);
+            let Some(answer) = repo::read(&*self.parts.git, &found, &permission) else {
+                // Ended in the middle, for the store closes or reads
+                // everything again; a word of the person's still counts.
+                self.change(|st, _| {
+                    if let Some(e) = st.entries.get_mut(&id)
+                        && e.permission.is_none()
+                        && matches!(permission, Permission::Once | Permission::FromNow)
+                    {
+                        e.permission = Some(permission);
+                    }
+                    st.queue.again(&id);
+                });
+                continue;
+            };
             let now = self.now();
             let trust =
                 self.change(|st, sig| st.put_read(&id, found, &permission, answer, now, sig));
@@ -549,7 +592,11 @@ impl Shared {
     pub fn want_details(&self, path: &Path) {
         let now = self.now();
         // The screen asks after every snapshot; most ask nothing new.
-        let is_same = |st: &State| st.want_details.as_ref().is_some_and(|w| w.path == path);
+        let is_same = |st: &State| {
+            st.want_details
+                .as_ref()
+                .is_some_and(|w| w.path.as_os_str() == path.as_os_str())
+        };
         if is_same(&open(&self.state)) {
             return;
         }
@@ -608,7 +655,7 @@ impl Shared {
             };
 
             if known.commits.is_none()
-                && let Some(c) = self.commits(entry.as_ref())
+                && let Some(c) = self.commits(entry.as_ref(), &over)
             {
                 put(&|k, now| k.commits = Some((now, c.clone())));
             }
@@ -631,8 +678,13 @@ impl Shared {
         }
     }
 
-    /// The newest commits; `None` while the row itself is being read.
-    fn commits(&self, entry: Option<&Entry>) -> Option<Vec<crate::model::CommitFact>> {
+    /// The newest commits; `None` while the row itself is being read, or
+    /// when they are not wanted any more.
+    fn commits(
+        &self,
+        entry: Option<&Entry>,
+        over: &dyn Fn() -> bool,
+    ) -> Option<Vec<crate::model::CommitFact>> {
         let Some(e) = entry else {
             return Some(Vec::new());
         };
@@ -651,9 +703,7 @@ impl Shared {
         else {
             return Some(Vec::new());
         };
-        let list = git
-            .recent(&e.found.repo, trust, repo::COMMITS)
-            .unwrap_or_default();
+        let list = until_whole(over, || git.recent(&e.found.repo, trust, repo::COMMITS))?;
         Some(list.iter().take(COMMITS).map(repo::commit_fact).collect())
     }
 
@@ -749,7 +799,8 @@ impl Shared {
         let now = self.now();
         let is_new = self.change(|st, sig| {
             let fresh = st.want_activity.as_ref().is_some_and(|w| {
-                w.scope.as_deref() == scope
+                // To the letter: the screen compares the answer so.
+                w.scope.as_deref().map(Path::as_os_str) == scope.map(Path::as_os_str)
                     && w.everybody == everybody
                     && w.done
                         .is_none_or(|d| now.saturating_sub(d) < activity::KEEP_MS)
@@ -883,15 +934,20 @@ impl Shared {
                         };
                         // Without an address no commit is known to be the
                         // person's, and nobody else's is shown as theirs.
-                        let times = e
+                        let trust = e
                             .access
                             .trust(git, r)
-                            .filter(|_| want.everybody || email.is_some())
-                            .and_then(|t| {
+                            .filter(|_| want.everybody || email.is_some());
+                        let times = match trust {
+                            Some(t) => until_whole(over, || {
                                 git.commit_times(r, t, activity::DAYS, email.as_deref())
-                                    .ok()
-                            });
-                        let _ = tx.send((e, times.unwrap_or_default()));
+                            }),
+                            None => Some(Vec::new()),
+                        };
+                        let Some(times) = times else {
+                            return;
+                        };
+                        let _ = tx.send((e, times));
                     }
                 });
             }

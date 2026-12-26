@@ -132,6 +132,14 @@ impl Queue {
         }
     }
 
+    /// Its read was ended in the middle: it is due again.
+    pub fn again(&mut self, id: &Path) {
+        if let Some(i) = self.items.get_mut(id) {
+            i.running = false;
+            i.urgent = true;
+        }
+    }
+
     /// When the next one is due; `None` when none ever is.
     #[must_use]
     pub fn next_at(&self, pace: &Pace) -> Option<u64> {
