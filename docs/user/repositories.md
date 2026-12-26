@@ -206,8 +206,8 @@ For a repository whose `origin` is on github.com, the details show the first eig
 requests and how many more there are, and the last CI run of the branch. They come from GitHub's
 own program `gh`, with your sign-in there. `gh` is asked only when the details of a repository are
 shown, and an answer is kept for five minutes. Without `gh` the section says so. When you are not
-signed in, `gh` still answers for public repositories; for the others the section shows what `gh`
-said. "Pull requests and CI from GitHub" switches it off.
+signed in, `gh` still answers for public repositories; for the others the section says that you
+are not signed in, or shows what `gh` said. "Pull requests and CI from GitHub" switches it off.
 
 ## The branch in the tab bar
 
