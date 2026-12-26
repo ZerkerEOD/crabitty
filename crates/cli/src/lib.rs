@@ -31,8 +31,13 @@ use crabitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
 
 pub mod helper;
 mod layout;
+mod repos;
 
 pub use layout::{EXIT_REFUSED, LAYOUT_WORD, layout_words, run_layout_command};
+pub use repos::{
+    REPOS_WORD, REPOSITORIES_ID, REPOSITORIES_PROGRAM, Repos, bundled_program_candidates,
+    parse_repos, repos_usage, repos_words, repositories_on, run_repos_command,
+};
 
 /// This build's version, as the IPC hello carries it.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

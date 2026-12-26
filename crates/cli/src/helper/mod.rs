@@ -308,11 +308,12 @@ fn refuse(word: &str) -> Plan {
 }
 
 /// A word the launcher takes first: a session command or an alias, the
-/// commands it hands to the session executable, and `layout`.
+/// commands it hands to the session executable, `layout` and `repos`.
 pub fn is_launcher_word(word: &str) -> bool {
     crabitty_core::launch::session_command_word(word).is_some()
         || crate::PHASE6_WORDS.contains(&word)
         || word == crate::LAYOUT_WORD
+        || word == crate::REPOS_WORD
 }
 
 /// The answer to a second word a group does not take.
@@ -593,27 +594,9 @@ pub fn audit_data_folders(data: &Path) -> [PathBuf; 2] {
 
 /// The places the audit log's program is looked for, in order, for an
 /// executable in `bin` on the system `os` (a `std::env::consts::OS` value)
-/// of build `version`: `<id>/bin/<program>` in each folder of bundled
-/// plugins (`crabitty_config::dirs::bundled_candidates_on`, the folders
-/// every program searches), then on macOS the bundle's programs folder
-/// (`crabitty_config::dirs::bundled_program_dir`) when that is another.
+/// of build `version` ([`crate::bundled_program_candidates`]).
 pub fn audit_program_candidates(bin: &Path, os: &str, version: &str) -> Vec<PathBuf> {
-    let file = if os == "windows" {
-        format!("{AUDIT_LOG_PROGRAM}.exe")
-    } else {
-        AUDIT_LOG_PROGRAM.to_owned()
-    };
-    let mut v: Vec<PathBuf> = crabitty_config::dirs::bundled_candidates_on(bin, os, version)
-        .into_iter()
-        .map(|d| d.join(AUDIT_LOG_ID).join("bin").join(&file))
-        .collect();
-    if os == "macos" {
-        let p = crabitty_config::dirs::bundled_program_dir(bin, AUDIT_LOG_ID).join(&file);
-        if !v.contains(&p) {
-            v.push(p);
-        }
-    }
-    v
+    crate::bundled_program_candidates(bin, AUDIT_LOG_ID, AUDIT_LOG_PROGRAM, os, version)
 }
 
 /// The audit log's program for the executable `exe`: the first of
@@ -680,7 +663,7 @@ pub fn audit_argv(
 /// The paths this executable is known by: what the system says, then the
 /// same with links resolved when that is another place (a link on `PATH`
 /// to an installed copy).
-fn own_paths() -> Vec<PathBuf> {
+pub(crate) fn own_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Ok(real) = std::fs::canonicalize(&exe)

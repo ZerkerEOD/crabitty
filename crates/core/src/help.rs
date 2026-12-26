@@ -75,6 +75,11 @@ pub const PAGES: &[PageSource] = &[
         text: include_str!("help/agents.md"),
     },
     PageSource {
+        name: "repositories",
+        title: "Repositories",
+        text: include_str!("help/repositories.md"),
+    },
+    PageSource {
         name: "mouse",
         title: "The mouse",
         text: include_str!("help/mouse.md"),

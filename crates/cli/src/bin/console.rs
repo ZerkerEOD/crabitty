@@ -49,6 +49,7 @@ fn plan(args: &[OsString]) -> Plan {
         || crabitty_launch::ctl_help_argv(args).is_some()
         || launch::session_command_help(args).is_some()
         || crabitty_launch::layout_words(args).is_some()
+        || crabitty_launch::repos_words(args).is_some()
     {
         return Plan::Console;
     }
@@ -101,6 +102,10 @@ fn console(args: &[OsString]) -> ExitCode {
     }
     if let Some(words) = crabitty_launch::layout_words(args) {
         return crabitty_launch::run_layout_command(words);
+    }
+    if let Some(words) = crabitty_launch::repos_words(args) {
+        wait_for_children();
+        return crabitty_launch::run_repos_command(words);
     }
     if let Some(parsed) = launch::parse_session_command(args) {
         let cmd = match parsed {
@@ -285,6 +290,8 @@ mod tests {
             &["access", "ls"],
             &["relay", "--help"],
             &[crabitty_launch::LAYOUT_WORD, "list"],
+            &[crabitty_launch::REPOS_WORD],
+            &[crabitty_launch::REPOS_WORD, "--page", "activity"],
             // A command line that does not parse is answered here, with
             // the usage and status 2, as the launcher answers it.
             &["--no-such-option"],

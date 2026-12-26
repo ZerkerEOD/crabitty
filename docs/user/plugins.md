@@ -5,6 +5,10 @@ indicator in the tab bar) and choose **Plugins** in the list on the left. The pa
 installed plugin, one card each, then the `[plugins]` settings. **Install from file…** installs a
 plugin package.
 
+These plugins come with Crabitty and are on until you switch them off: SSH Manager, Agents
+([The agents plugin](agents.md)), Audit Log ([The audit log's history](audit-log.md)), Repositories
+([Repositories](repositories.md)), Layouts and Notification Channels.
+
 ## One card per plugin
 
 Some plugins come in two parts: one that runs in the window and one that runs in the session

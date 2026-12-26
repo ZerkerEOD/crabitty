@@ -54,6 +54,12 @@ fn main() -> ExitCode {
         attach_console();
         return crabitty_launch::run_layout_command(words);
     }
+    // The screen of the bundled Repositories plugin, in this terminal.
+    if let Some(words) = crabitty_launch::repos_words(&args) {
+        #[cfg(windows)]
+        attach_console();
+        return crabitty_launch::run_repos_command(words);
+    }
     // Session commands (remote-sessions spec 8): bare words first.
     if let Some(parsed) = launch::parse_session_command(&args) {
         #[cfg(windows)]

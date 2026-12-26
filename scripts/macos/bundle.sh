@@ -9,9 +9,10 @@
 # replaces itself with the one beside it), the window app, the session
 # daemon, the plugin tool and the helper program people run inside
 # a pane; Contents/Info.plist from the brand crate (the `info_plist` example
-# of the macOS shell); the bundled plugins in Contents/Resources/plugins when
-# they were built; and, when the tracked icon can be drawn at 1024 pixels on
-# this Mac, Contents/Resources/AppIcon.icns.
+# of the macOS shell); the bundled plugins in Contents/Resources/plugins (a
+# plugin program that was not built stops the bundle, by name); and, when the
+# tracked icon can be drawn at 1024 pixels on this Mac,
+# Contents/Resources/AppIcon.icns.
 #
 # Plugin data (`plugin.toml`, `.wasm`) never goes into Contents/MacOS:
 # codesign refuses to seal a bundle with files there that are not programs.
@@ -72,36 +73,35 @@ is_macho() {
     return 1
 }
 
-# The bundled plugins, when their executables were built (cargo build -p
-# crabitty-plugin-...): laid out in a scratch folder first, then copied
-# into the bundle, data to Contents/Resources and programs where the layout
-# says. The window app's plugin host and the session daemon
-# find them at `<exe dir>/../Resources/plugins`.
-plugins=no
+# The bundled plugins: laid out in a scratch folder first, then copied into
+# the bundle, data to Contents/Resources and programs where the layout says.
+# The window app's plugin host and the session daemon find them at
+# `<exe dir>/../Resources/plugins`. A plugin whose program was not built
+# (cargo build -p crabitty-plugin-...) stops the bundle: without this the app
+# would come without any plugin.
 stage="$work/plugins"
-if scripts/stage-bundled-plugins.sh "target/$profile" "$stage" >/dev/null 2>&1; then
-    plugins=yes
-    data_root="$app/Contents/Resources/plugins"
-    code_root="$app/Contents/MacOS/plugins"
-    mkdir -p "$data_root"
-    for dir in "$stage"/*/; do
-        dir=${dir%/}
-        id=$(basename "$dir")
-        # Every file of the plugin, by its path inside the plugin's folder.
-        (cd "$dir" && find . -type f) | while IFS= read -r rel; do
-            rel=${rel#./}
-            src="$dir/$rel"
-            dest_root=$data_root
-            if [ "$layout" = macos ] && is_macho "$src"; then
-                dest_root=$code_root
-            fi
-            mkdir -p "$dest_root/$id/$(dirname "$rel")"
-            cp "$src" "$dest_root/$id/$rel"
-        done
-    done
-else
-    echo "bundle: no bundled plugins (their executables are not built)" >&2
+if ! scripts/stage-bundled-plugins.sh "target/$profile" "$stage" >"$work/stage.log" 2>&1; then
+    echo "bundle: the bundled plugins could not be laid out: $(tail -n 1 "$work/stage.log")" >&2
+    exit 1
 fi
+data_root="$app/Contents/Resources/plugins"
+code_root="$app/Contents/MacOS/plugins"
+mkdir -p "$data_root"
+for dir in "$stage"/*/; do
+    dir=${dir%/}
+    id=$(basename "$dir")
+    # Every file of the plugin, by its path inside the plugin's folder.
+    (cd "$dir" && find . -type f) | while IFS= read -r rel; do
+        rel=${rel#./}
+        src="$dir/$rel"
+        dest_root=$data_root
+        if [ "$layout" = macos ] && is_macho "$src"; then
+            dest_root=$code_root
+        fi
+        mkdir -p "$dest_root/$id/$(dirname "$rel")"
+        cp "$src" "$dest_root/$id/$rel"
+    done
+done
 # Nothing but programs may sit in Contents/MacOS.
 stray=$(find "$app/Contents/MacOS" -type f | while IFS= read -r f; do
     is_macho "$f" || echo "$f"
@@ -139,4 +139,4 @@ else
 fi
 printf 'APPL????' >"$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"
-echo "bundle: $app (icon: $icon, plugins: $plugins, plugin programs: $layout, unsigned)"
+echo "bundle: $app (icon: $icon, plugin programs: $layout, unsigned)"
