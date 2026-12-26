@@ -91,7 +91,7 @@ crabitty agents runs --under ~/work --since 7d    # below one folder, in the las
 crabitty agents list                              # the known agents and how each is started
 ```
 
-- The start is the moment the command was typed, when [shell integration](shell-integration.md)
+- The start is the moment the command was typed, when shell integration
   marks it; else what the agent's hook or session file says; else the first time the plugin saw
   the program, shown with `~` because it may have started earlier.
 - A run that was going when the daemon stopped, and is gone when it starts again, has no known
