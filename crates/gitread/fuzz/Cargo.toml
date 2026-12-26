@@ -1,0 +1,62 @@
+# cargo-fuzz project for the crate that reads git repositories.
+#
+# Kept out of the repository workspace like the other fuzz projects: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny`
+# and `just ci` never see libFuzzer. The bodies are in the crate's
+# `src/fuzz.rs`, which the stable test `tests/fuzz_replay.rs` also runs
+# over `seeds/` and `regressions/`.
+#
+#   cd crates/gitread/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       config -- -max_total_time=60 corpus/config seeds/config
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "crabitty-gitread-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+crabitty-gitread = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "status"
+path = "fuzz_targets/status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worktree_list"
+path = "fuzz_targets/worktree_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dot_git_file"
+path = "fuzz_targets/dot_git_file.rs"
+test = false
+doc = false
+bench = false

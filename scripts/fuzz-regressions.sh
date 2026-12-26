@@ -14,6 +14,8 @@ cargo test -p crabitty-config --test account_fuzz_replay -- account_fuzz_seeds_a
 cargo test -p crabitty-plugin-tool --test plain_http_fuzz_replay
 cargo test -p crabitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
 cargo test -p crabitty-placement --test fuzz_replay
+# What git prints and what a repository's own files hold.
+cargo test -p crabitty-gitread --test fuzz_replay
 # The session executable has no library: its replay test includes the MCP
 # server's pure modules as files.
 cargo test -p crabitty-session --test fuzz_replay
