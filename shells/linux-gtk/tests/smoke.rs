@@ -1775,6 +1775,11 @@ fn check_plugins(run: &Run) {
     // Ordered by plugin id (equal priorities, both on the right).
     assert_eq!(run.want("status_shown"), "true rec[31m|hosts: 3");
     assert_eq!(run.want("status_click"), "true", "the click ran the action");
+    // Broken, a long item would lose its end or its whole text, or vanish.
+    assert_eq!(
+        run.want("status_cut"),
+        "ellipsis=true start=true tail=true tooltip=true"
+    );
     assert_eq!(
         run.want("indicator_strip"),
         "shown=true red=true label=Some(Some(\"Audit Log is reading commands\"))"

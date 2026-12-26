@@ -47,11 +47,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetDlgCtrlID, GetForegroundWindow,
-    GetMenuItemCount, GetMenuItemRect, GetMenuStringW, GetSystemMetrics, GetWindow,
+    GetMenuItemCount, GetMenuItemRect, GetMenuStringW, GetSystemMetrics, GetWindow, GetWindowRect,
     GetWindowThreadProcessId, HMENU, IsWindowVisible, LB_GETCOUNT, LB_GETTEXT, LB_GETTEXTLEN,
-    LB_SETCURSEL, MF_BYPOSITION, PostMessageW, SM_CMONITORS, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    SetCursorPos, SetForegroundWindow, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    LB_SETCURSEL, MF_BYPOSITION, PostMessageW, SM_CMONITORS, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 use windows::core::PCWSTR;
 
@@ -62,7 +63,7 @@ const SLOW: Duration = Duration::from_secs(150);
 
 const ID: &str = "io.zerkersec.repositories";
 /// The branch of the test's repository: nothing else on the screen says it.
-const BRANCH: &str = "winmark";
+const BRANCH: &str = "winmark-pill";
 /// A key of the test's settings (virtual key, scan code).
 const SETTINGS_KEY: (u16, u16) = (0x77, 0x42); // F8
 const ESC: (u16, u16) = (0x1B, 0x01);
@@ -449,6 +450,22 @@ fn button(flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
+/// The outer width and height of a window.
+fn size(hwnd: HWND) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    // SAFETY: a valid out-pointer.
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    Some((r.right - r.left, r.bottom - r.top))
+}
+
+/// Gives a window an outer size; it stays where it is.
+fn resize(hwnd: HWND, width: i32, height: i32) {
+    let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: a window of a process of this account on this desktop; one
+    // that went meanwhile makes the call fail.
+    let _ = unsafe { SetWindowPos(hwnd, None, 0, 0, width, height, flags) };
+}
+
 /// What a window's report says.
 #[derive(Clone, Debug, Default)]
 struct Report {
@@ -458,6 +475,8 @@ struct Report {
     tabs_end: i32,
     /// The box of the first pane shown.
     pane: [i32; 4],
+    /// The texts the strip's pills draw.
+    pills: Vec<String>,
     rows: Vec<String>,
 }
 
@@ -483,6 +502,7 @@ impl Report {
                     r.tabs_end = r.tabs_end.max(b[0] + b[2]);
                 }
                 "pane" if f.len() == 9 && r.pane == [0; 4] => r.pane = four(&f[1..5]),
+                "pill" if f.len() >= 5 => r.pills.push(f[4..].join(" ")),
                 "row" => r.rows.push(v.to_owned()),
                 _ => {}
             }
@@ -721,6 +741,34 @@ fn the_plugin_in_a_window() {
                 failed.push(e);
             }
         }
+    }
+
+    // The window made narrower step by step: before the branch has no room
+    // at all, the strip draws it cut in the middle.
+    if let Some((width, height)) = size(hwnd) {
+        let cut = (1..=(width - 200) / 10).find_map(|n| {
+            resize(hwnd, width - 10 * n, height);
+            std::thread::sleep(Duration::from_millis(150));
+            let r = desk.report();
+            let label = r.pills.iter().find(|p| {
+                p.split_once('\u{2026}').is_some_and(|(a, b)| {
+                    a.len() + b.len() >= 2 && BRANCH.starts_with(a) && BRANCH.ends_with(b)
+                })
+            })?;
+            Some((width - 10 * n, label.clone()))
+        });
+        println!("OBSERVED: narrowed from {width}, the branch is drawn as {cut:?}");
+        let tip = cut.as_ref().and_then(|_| desk.find_mark());
+        println!("OBSERVED: the tooltip of the cut branch: {tip:?}");
+        if cut.is_none() {
+            failed.push("a narrow window never drew the branch cut".to_owned());
+        } else if tip.is_none() {
+            failed.push("the cut branch has no tooltip that names it".to_owned());
+        }
+        resize(hwnd, width, height);
+        std::thread::sleep(Duration::from_millis(500));
+    } else {
+        failed.push("the window's size was not read".to_owned());
     }
 
     // The right-click menu.

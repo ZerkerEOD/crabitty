@@ -595,6 +595,9 @@ pub struct StripStatus {
     /// Each pill's text and the name of its icon ("none" without one), in
     /// the order the strip was given them.
     pub pills: Vec<(String, String)>,
+    /// Each pill that found room: its whole text and the text drawn, which
+    /// is cut where the strip is short.
+    pub drawn: Vec<(String, String)>,
     /// Each pill that found room: its tooltip and a point on it, physical
     /// pixels, from the left.
     pub places: Vec<(String, f64, f64)>,
@@ -610,9 +613,18 @@ pub fn strip_status(key: u64) -> Option<StripStatus> {
     window::with_shell(key, |s| {
         let t = s.terminal()?;
         let g = t.geometry();
+        let model = t.chrome_model();
+        let layout = t.strip_layout();
         let mut out = StripStatus {
-            pills: t
-                .chrome_model()
+            drawn: layout
+                .status
+                .iter()
+                .zip(&layout.status_labels)
+                .filter_map(|((i, _), label)| {
+                    Some((model.status.get(*i)?.text.clone(), label.clone()))
+                })
+                .collect(),
+            pills: model
                 .status
                 .iter()
                 .map(|p| {

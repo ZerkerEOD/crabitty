@@ -462,6 +462,10 @@ The pills never flicker. A pill keeps its width for three seconds after its cont
 shorter, and a plugin's item changes at most once a second, except that a warning shows at
 once.
 
+Where the tab bar has no room for a pill's whole text, the text is shortened in the middle with
+`…`, and only when not even a few characters fit is the pill left out; hold the pointer over a
+shortened pill to read all of it.
+
 To read the words all the time, set "Status pills" to "Icons and words" on the Settings page of
 the tab bar (`tabs.status_pills = "words"`). Each pill then shows its picture and its full
 words, for example `build @ buildbox · connected`, `shared`, `read by a program`,

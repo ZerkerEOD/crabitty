@@ -6,7 +6,8 @@
 //!
 //! What it exposes, and nothing else: the window's id, whether it is a
 //! session window, how many tabs it has and which is selected, where the
-//! strip and each shown tab are (client pixels), the ids of its panes and
+//! strip and each shown tab are (client pixels), where each status pill is
+//! and the text it draws, the ids of its panes and
 //! the rows of the focused pane; for the pointer test
 //! (`tests/pointer_focus_e2e.rs`) also whether the window has the
 //! keyboard, the scale, whether focus follows the pointer, which pane has
@@ -43,6 +44,9 @@ pub(crate) struct Facts {
     pub strip: [u32; 4],
     /// Each shown tab: its place among the tabs, its id, its box.
     pub shown: Vec<(usize, u64, [u32; 4])>,
+    /// Each status pill the strip shows: its box and the text drawn, which
+    /// is cut where the strip is short.
+    pub pills: Vec<([u32; 4], String)>,
     /// The panes of its tabs.
     pub panes: Vec<u64>,
     /// The focused pane's rows.
@@ -83,6 +87,9 @@ pub(crate) fn text(f: &Facts) -> String {
     out.push_str(&format!("strip {}\n", rect(f.strip)));
     for (i, id, r) in &f.shown {
         out.push_str(&format!("tab {i} {id} {}\n", rect(*r)));
+    }
+    for (r, label) in &f.pills {
+        out.push_str(&format!("pill {} {}\n", rect(*r), one_line(label)));
     }
     let panes: Vec<String> = f.panes.iter().map(u64::to_string).collect();
     out.push_str(&format!("panes {}\n", panes.join(",")));
@@ -153,6 +160,12 @@ pub(crate) fn facts(t: &crabitty_core::TerminalWindow, keyboard: bool) -> Facts 
         active: tabs.iter().position(|x| *x == active),
         strip: layout.strip,
         shown,
+        pills: layout
+            .status
+            .iter()
+            .zip(&layout.status_labels)
+            .map(|((_, r), label)| (*r, label.clone()))
+            .collect(),
         panes: t.pane_ids().into_iter().map(|p| p.0).collect(),
         rows,
         keyboard,
@@ -218,6 +231,7 @@ mod tests {
             active: Some(1),
             strip: [0, 0, 800, 36],
             shown: vec![(0, 11, [10, 0, 120, 36]), (1, 12, [130, 0, 120, 36])],
+            pills: vec![([600, 0, 90, 36], "win\u{2026}ll ~1".into())],
             panes: vec![3, 4],
             rows: vec!["PS C:\\> echo\r\nok".into()],
             keyboard: true,
@@ -240,6 +254,7 @@ mod tests {
                 "strip 0 0 800 36",
                 "tab 0 11 10 0 120 36",
                 "tab 1 12 130 0 120 36",
+                "pill 600 0 90 36 win\u{2026}ll ~1",
                 "panes 3,4",
                 "row PS C:\\> echo  ok",
                 "keyboard true",

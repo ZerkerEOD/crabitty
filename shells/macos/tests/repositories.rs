@@ -42,11 +42,12 @@ mod mac {
     use crabitty_brand::{BINARY_NAME, DIR_NAME, PLUGIN_TOOL_BINARY_NAME, SESSION_BINARY_NAME};
     use crabitty_shell_macos::pages_testing as pt;
     use crabitty_shell_macos::testing::{self, StripStatus, WindowFacts, on_main};
+    use crabitty_shell_macos::testing_windows as tw;
 
     const ID: &str = "io.zerkersec.repositories";
     /// The branch of the repository the parent makes, and its folder in the
     /// private home.
-    const BRANCH: &str = "trunk";
+    const BRANCH: &str = "trunk-pills";
     const FOLDER: &str = "work";
     /// `NSEventModifierFlagControl` and `NSEventModifierFlagOption`.
     const CONTROL_OPTION: u64 = (1 << 18) | (1 << 19);
@@ -331,6 +332,32 @@ mod mac {
             None => say("by_mark", "false false no branch in the strip"),
         }
 
+        // The window made narrower step by step: before the branch has no
+        // room at all, it is drawn cut, and still found by its tooltip.
+        let (x, y, w0, h0) = on_main(move || tw::frame_of(key));
+        let mut cut = String::from("false false never cut");
+        let mut w = w0;
+        while w > 200.0 {
+            w -= 10.0;
+            on_main(move || tw::move_window(key, x, y, w, h0));
+            std::thread::sleep(Duration::from_millis(150));
+            let s = strip(key);
+            if let Some((_, label)) = s
+                .drawn
+                .iter()
+                .find(|(whole, label)| whole == BRANCH && label != whole)
+            {
+                let parts = label.split_once('\u{2026}');
+                let of_it =
+                    parts.is_some_and(|(a, b)| BRANCH.starts_with(a) && BRANCH.ends_with(b));
+                cut = format!("{of_it} {} width={w} {label:?}", mark(&s).is_some());
+                break;
+            }
+        }
+        say("mark_cut", cut);
+        shot("mark_cut", win.number);
+        on_main(move || tw::move_window(key, x, y, w0, h0));
+
         // The window shows a session, so closing it asks: Close is the
         // second button.
         pt::script_alert(pt::Scripted {
@@ -539,6 +566,13 @@ mod mac {
                 "the branch of the pane's repository shows in the tab bar with the branch icon",
                 g("mark").starts_with("true true "),
                 &format!("prompt={} {}", g("prompt"), g("mark")),
+            );
+            // Broken, the branch would vanish from a narrow window's tab
+            // bar at once, or a cut one would not say its name.
+            check(
+                "a narrow window cuts the branch in the middle before it leaves it out",
+                g("mark_cut").starts_with("true true "),
+                g("mark_cut"),
             );
             // Broken, the menus would not offer the screen, or grey it.
             for (key, what) in [

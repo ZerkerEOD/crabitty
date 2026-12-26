@@ -655,6 +655,50 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     let ran = wait(patient(3), || fake.has("run dev.example.hosts.list")).await;
     say(&lines, "status_click", ran);
 
+    // A text that is too long for its place is drawn cut in the middle, and
+    // the pointer over it still says all of it.
+    const LONG: &str = "hosts-with-a-name-far-too-long-for-a-pill: 3";
+    fake.edit(|c| c.status[0].text = LONG.into());
+    refresh(&shell);
+    let drawn = |t: &TerminalWindow| {
+        let l = t.strip_layout();
+        let model = t.chrome_model();
+        let k = l
+            .status
+            .iter()
+            .position(|(i, _)| model.status[*i].text == LONG)?;
+        let [x, y, w, h] = l.status[k].1.map(f64::from);
+        let tip = t.chrome_tooltip(t.chrome_hit(x + w / 2.0, y + h / 2.0));
+        Some((l.status_labels[k].clone(), tip))
+    };
+    wait(patient(5), || {
+        shell.with_term(|t, _| drawn(t).is_some()).unwrap_or(false)
+    })
+    .await;
+    let cut = shell.with_term(|t, _| drawn(t)).flatten();
+    say(
+        &lines,
+        "status_cut",
+        match &cut {
+            Some((label, tip)) => format!(
+                "ellipsis={} start={} tail={} tooltip={}",
+                label.contains('\u{2026}'),
+                label.starts_with("ho"),
+                label.ends_with(" 3"),
+                tip.as_deref() == Some(LONG)
+            ),
+            None => "not shown".to_owned(),
+        },
+    );
+    fake.edit(|c| c.status[0].text = "hosts: 3".into());
+    refresh(&shell);
+    wait(patient(5), || {
+        shell
+            .with_term(|t, _| segments(t).iter().any(|s| s == "hosts: 3"))
+            .unwrap_or(false)
+    })
+    .await;
+
     // ---- the indicator, dark theme
     fake.edit(|c| {
         c.plugins[1].high_risk_active = true;

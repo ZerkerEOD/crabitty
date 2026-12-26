@@ -344,6 +344,46 @@ fn hover(w: &mut TerminalWindow, host: &mut Rec, (x, y): (f64, f64)) {
     );
 }
 
+/// Broken, the name a narrowed item had to leave out would be nowhere,
+/// or a press on the narrowed item would not run its action.
+#[test]
+fn a_cut_item_says_all_of_it_under_the_pointer_and_still_runs() {
+    let (mut w, fake) = window();
+    let mut host = Rec::default();
+    w.set_caption_mode(&mut host, CaptionMode::Drawn);
+    const LONG: &str = "a-branch-with-a-name-far-too-long-for-it ~12";
+    let mut now = Instant::now();
+    for (tooltip, want) in [
+        (None, LONG.to_owned()),
+        // The plugin's own words hold every word of it: they stay.
+        (
+            Some(format!("On {LONG}, clean")),
+            format!("On {LONG}, clean"),
+        ),
+        // They do not: the item's text goes first.
+        (Some("One branch".into()), format!("{LONG}\nOne branch")),
+    ] {
+        let mut s = segment(LONG, Some("dev.example.audit.reset"));
+        s.tooltip = tooltip;
+        fake.contributions.lock().unwrap().status = vec![s];
+        w.refresh_plugin_status(&mut host, now);
+        now += crate::calm::SETTLE;
+        let strip = w.strip_layout();
+        let k = strip
+            .status
+            .iter()
+            .position(|(i, _)| *i == 1)
+            .expect("shown");
+        let drawn = &strip.status_labels[k];
+        assert!(drawn.contains('\u{2026}'), "{drawn}");
+        let (x, y) = mid(strip.status[k].1);
+        assert_eq!(w.chrome_tooltip(w.chrome_hit(x, y)), Some(want));
+        click(&mut w, &mut host, x, y);
+    }
+    assert_eq!(fake.log().len(), 3, "{:?}", fake.log());
+    w.shutdown();
+}
+
 /// The pointer over a status item shows the tooltip its plugin sent
 /// (one line, cut), nothing when it sent none; over the indicator, the
 /// plugin and what it is doing.

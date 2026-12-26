@@ -375,8 +375,10 @@ mod label {
             let width = |i: usize| l.status.iter().find(|(k, _)| *k == i).unwrap().1[2];
             assert_eq!(width(0), px(metrics::CHIP_MAX_WIDTH, scale));
             assert_eq!(width(1), px(metrics::STATUS_MAX_WIDTH, scale));
-            // A plugin's text is drawn as it sent it; the renderer cuts it.
-            assert_eq!(l.status_labels[1], long_plugin);
+            // A plugin's text at its cap is cut as a narrowed one is.
+            let label = &l.status_labels[1];
+            assert!(label.starts_with("xx") && label.ends_with("xx"), "{label}");
+            assert!(label.contains('\u{2026}'), "{label}");
         }
     }
 

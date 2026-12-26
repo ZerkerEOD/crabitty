@@ -284,6 +284,35 @@ fn a_remembered_room_gives_way_first_and_never_passes_a_limit() {
         &measure,
     );
     assert_eq!(l.status, without.status, "the memory gave way");
+    // A pill narrowed to fit gets no remembered room, and what is
+    // remembered of it is its whole width, not the narrow one.
+    let mut wide = plugin("a-plugin-with-a-long-text", 0);
+    let whole = natural(&wide);
+    for width in 300..900 {
+        wide.min_width = whole + 40;
+        let l = StripLayout::compute(
+            &strip(vec![label(), wide.clone(), a.clone()]),
+            width,
+            1.0,
+            &measure,
+        );
+        let bare: Vec<StatusChrome> = [label(), wide.clone(), a.clone()]
+            .into_iter()
+            .map(|s| StatusChrome { min_width: 0, ..s })
+            .collect();
+        let bare = StripLayout::compute(&strip(bare), width, 1.0, &measure);
+        assert_eq!(l.status_labels, bare.status_labels, "{width}");
+        for ((i, r), (_, b)) in l.status.iter().zip(&bare.status) {
+            assert!(r[2] >= b[2], "{width}");
+            if *i == 1 && b[2] < whole {
+                assert_eq!(r[2], b[2], "{width}: narrowed, nothing added");
+            }
+        }
+        let mut memory = SlotMemory::new();
+        let key = wide.key.clone().unwrap();
+        memory.update(Instant::now(), [(key.clone(), natural(&wide))]);
+        assert_eq!(memory.width(&key), whole);
+    }
     // The label narrowed to fit keeps no memory either.
     let mut long = label();
     long.text = "a-session-with-a-long-name @ box".into();

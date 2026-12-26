@@ -33,14 +33,19 @@
 //! "`ChromeModel` can gain status segments"): short plain-text items a
 //! plugin sets, right-aligned before the indicator. When space runs out
 //! they give way in priority order (lowest first; equal priorities keep
-//! model order), each is at most [`metrics::STATUS_MAX_WIDTH`] wide (text
-//! cut with `…`), and together they take at most two fifths of the strip
+//! model order), each is at most [`metrics::STATUS_MAX_WIDTH`] wide, and
+//! together they take at most two fifths of the strip
 //! and never the room of the first two tabs at their minimum width (our
-//! choice). A click runs the segment's action. A segment with an action
+//! choice). A segment that has room at its whole width gets it before any
+//! lower one; one that would not fit is narrowed to what is left, its text
+//! cut ([`pill_label`]), down to its icon and
+//! [`metrics::PILL_MIN_CHARS`] characters
+//! ([`metrics::BARE_PILL_MIN_CHARS`] without an icon), and hidden only
+//! when not even that fits. A click runs the segment's action. A segment with an action
 //! sits on a faint rounded background derived from the strip's colours,
 //! with a little space on each side, so it reads as a button; one without
 //! is bare text. The pointer over a segment shows the tooltip its plugin
-//! sent, if any.
+//! sent, if any, and always the whole text of one that was cut.
 //!
 //! The window's own label (a session window's chip, a plain window's
 //! name; [`StatusWidth::Chip`]) is not a plugin segment: it is placed
@@ -52,8 +57,10 @@
 //! pill may carry a minimum width ([`StatusChrome::min_width`], the room
 //! the window remembers it had). The layout gives that room only after
 //! every pill that shows has its own and only within the budget: the
-//! memory never hides a pill, never narrows the label and never passes a
-//! pill's limit. The text sits at the pill's start, the spare room at its
+//! memory never hides or narrows a pill, never narrows the label and never
+//! passes a pill's limit. What a pill needs is measured from its whole
+//! text ([`pill_width`]), so a narrowed one is remembered at its whole
+//! width; while narrowed it is given no remembered room. The text sits at the pill's start, the spare room at its
 //! end.
 //!
 //! **Icons** (`tabs.status_pills`): a pill may start with a procedural
@@ -299,8 +306,8 @@ pub const ICON_CONTRAST: f32 = 3.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StatusWidth {
     /// A plugin's segment or one of the window's marks: at most
-    /// [`metrics::STATUS_MAX_WIDTH`], and hidden whole, by priority, when
-    /// the room runs out.
+    /// [`metrics::STATUS_MAX_WIDTH`], placed by priority; narrowed when
+    /// its whole width has no room, and hidden when its floor has none.
     #[default]
     Plugin,
     /// The window's own label (a session window's chip, a plain window's
@@ -389,8 +396,8 @@ pub struct StripLayout {
     /// Shown status segments: index into [`ChromeModel::status`], box.
     pub status: Vec<(usize, Rect)>,
     /// The text each shown status segment draws (same order as
-    /// [`status`](Self::status)): a chip's text already cut to its room,
-    /// a plugin's text as it sent it (the renderer cuts it at its end).
+    /// [`status`](Self::status)): its text, already cut to its room
+    /// ([`chip_label`], [`pill_label`]).
     pub status_labels: Vec<String>,
     /// The indicator's box, when it shows.
     pub indicator: Option<Rect>,
@@ -454,6 +461,11 @@ pub mod metrics {
     /// Characters of the chrome font a window label keeps at the least
     /// when the strip is short, besides its paddings.
     pub const CHIP_MIN_CHARS: usize = 4;
+    /// Characters of the chrome font a narrowed segment with an icon keeps
+    /// at the least, the `…` among them.
+    pub const PILL_MIN_CHARS: usize = 4;
+    /// The same for a segment without an icon, whose text is all it has.
+    pub const BARE_PILL_MIN_CHARS: usize = 6;
     /// Space a clickable status segment keeps around its background, split
     /// between its two sides, so two of them side by side read as two
     /// buttons.
@@ -626,6 +638,64 @@ fn chip_min_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32
     segment_extras(s, scale) + text_width(&"0".repeat(metrics::CHIP_MIN_CHARS))
 }
 
+/// The narrowest a plugin's segment or a mark gets before it is hidden.
+fn pill_min_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    let chars = if s.icon.is_some() {
+        metrics::PILL_MIN_CHARS
+    } else {
+        metrics::BARE_PILL_MIN_CHARS
+    };
+    segment_extras(s, scale) + text_width(&"0".repeat(chars))
+}
+
+/// A segment's text cut to `room`: whole when it fits; otherwise its first
+/// word is cut in the middle with `…` and what follows it is kept whole (a
+/// branch's name gives way before the counts after it). When that leaves
+/// less than two characters of the word, the whole text is cut in the
+/// middle, and a number that the cut went through is left out: part of a
+/// count would be a wrong count.
+pub fn pill_label(text: &str, room: u32, text_width: &dyn Fn(&str) -> u32) -> String {
+    if text_width(text) <= room {
+        return text.to_owned();
+    }
+    let Some(space) = text.find(' ') else {
+        return elide_middle(text, room, text_width);
+    };
+    let (word, rest) = text.split_at(space);
+    let cut = elide_middle(word, room.saturating_sub(text_width(rest)), text_width);
+    if word.contains(char::is_alphabetic) && cut != word && cut.chars().count() >= 3 {
+        return format!("{cut}{rest}");
+    }
+    let cut = elide_middle(text, room, text_width);
+    let Some((head, tail)) = cut.split_once('\u{2026}') else {
+        return cut;
+    };
+    // What the cut took away around what it left (a text with a `…` of its
+    // own may not come apart this way; it stays as it was cut).
+    let (Some(gone), Some(gone_back)) = (text.strip_prefix(head), text.strip_suffix(tail)) else {
+        return cut;
+    };
+    let digit = |c: char| c.is_ascii_digit();
+    let after = gone.chars().next();
+    let before = gone_back.chars().next_back();
+    let head = if after.is_some_and(digit) {
+        head.trim_end_matches(digit)
+    } else {
+        head
+    };
+    let tail = if before.is_some_and(digit) {
+        tail.trim_start_matches(digit)
+    } else {
+        tail
+    };
+    format!("{head}\u{2026}{tail}")
+}
+
+/// Whether a cut text still says something: two letters or digits.
+fn says_something(label: &str) -> bool {
+    label.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+}
+
 /// A window label's text cut to `room`: whole when it fits; otherwise the
 /// name (its first `name` characters) cut in the middle with `…`, and the
 /// rest (host and state) kept whole. When even the rest does not fit, the
@@ -725,6 +795,8 @@ impl StripLayout {
             .collect();
         let mut widths = natural.clone();
         let mut shown = vec![false; model.status.len()];
+        // The text of each narrowed segment.
+        let mut cut: Vec<Option<String>> = vec![None; model.status.len()];
         let mut used = 0u32;
         // The window's label first: it shrinks to what is left of the
         // budget (never below its minimum, never past the strip's free
@@ -745,16 +817,32 @@ impl StripLayout {
             .collect();
         order.sort_by(|a, b| model.status[*b].priority.cmp(&model.status[*a].priority));
         for i in order {
-            if used + widths[i] <= budget {
+            let left = budget.saturating_sub(used);
+            if widths[i] <= left {
                 used += widths[i];
                 shown[i] = true;
+                continue;
+            }
+            // No room for all of it: as much of its text as says something,
+            // and exactly the width that takes.
+            let s = &model.status[i];
+            if s.text.is_empty() || left < pill_min_width(s, scale, text_width) {
+                continue;
+            }
+            let extras = segment_extras(s, scale);
+            let label = pill_label(&s.text, left - extras, text_width);
+            if says_something(&label) {
+                widths[i] = extras + text_width(&label);
+                used += widths[i];
+                shown[i] = true;
+                cut[i] = Some(label);
             }
         }
         // The room the pills remember last (`crate::calm`), in the same
         // order (the label, then by priority), and only what the budget
         // has left once every shown pill has its own: the memory never
-        // hides a pill, never narrows the label and never passes a pill's
-        // limit.
+        // hides or narrows a pill, never narrows the label and never passes
+        // a pill's limit.
         let mut extra: Vec<usize> = (0..model.status.len()).filter(|i| shown[*i]).collect();
         extra.sort_by_key(|i| {
             let s = &model.status[*i];
@@ -766,7 +854,7 @@ impl StripLayout {
         for i in extra {
             let s = &model.status[i];
             if widths[i] < natural[i] {
-                // The label was narrowed to fit: no room to remember.
+                // Narrowed to fit: no room to remember.
                 continue;
             }
             let want = s.min_width.min(segment_cap(s, scale));
@@ -784,14 +872,12 @@ impl StripLayout {
             for (i, s) in model.status.iter().enumerate() {
                 if shown[i] && s.right == side {
                     status.push((i, [sx, top, widths[i], top_th]));
+                    let room = widths[i].saturating_sub(segment_extras(s, scale));
                     status_labels.push(match s.width {
-                        StatusWidth::Plugin => s.text.clone(),
-                        StatusWidth::Chip { name } => chip_label(
-                            &s.text,
-                            name,
-                            widths[i].saturating_sub(segment_extras(s, scale)),
-                            text_width,
-                        ),
+                        StatusWidth::Plugin => cut[i]
+                            .take()
+                            .unwrap_or_else(|| pill_label(&s.text, room, text_width)),
+                        StatusWidth::Chip { name } => chip_label(&s.text, name, room, text_width),
                     });
                     sx += widths[i];
                 }
@@ -2201,8 +2287,11 @@ mod tests {
         let shown: Vec<usize> = l.status.iter().map(|(i, _)| *i).collect();
         // Each is 162 px (with the space around a clickable one); after
         // the indicator (360) and the room of two tabs, the new-tab and
-        // profile buttons (180), 260 are left: one fits, the highest.
-        assert_eq!(shown, [5]);
+        // profile buttons (180), 260 are left: the highest fits, the next
+        // is narrowed to seven characters, and the others have no room.
+        assert_eq!(shown, [4, 5]);
+        assert_eq!(l.status_labels, ["xxx\u{2026}xxx", "x".repeat(14).as_str()]);
+        assert_eq!((l.status[0].1[2], l.status[1].1[2]), (92, 162));
         let ind = l.indicator.unwrap();
         assert_eq!(ind[2], 360, "capped");
         assert!(l.tabs.len() >= 2, "{:?}", l.tabs);
@@ -2227,6 +2316,189 @@ mod tests {
             }
         )));
         assert!(!items.contains(&solid(l.status[0].1, INDICATOR_BACKGROUND)));
+    }
+
+    /// A segment with an icon, as the plugins' items have by default.
+    fn pill(text: &str, priority: i16) -> StatusChrome {
+        StatusChrome {
+            icon: Some(PillIcon::plain(ChromeIcon::Shield)),
+            ..segment(text, priority, true)
+        }
+    }
+
+    /// The window's label as a session's chip.
+    fn chip(text: &str) -> StatusChrome {
+        StatusChrome {
+            width: StatusWidth::Chip {
+                name: text.find(' ').unwrap_or(text.len()),
+            },
+            priority: i16::MAX,
+            right: false,
+            ..pill(text, 0)
+        }
+    }
+
+    /// Characters of eight pixels, near the default font's.
+    fn eight(s: &str) -> u32 {
+        s.chars().count() as u32 * 8
+    }
+
+    fn laid(status: Vec<StatusChrome>, width: u32) -> (ChromeModel, StripLayout) {
+        let mut m = model(1, CaptionMode::System);
+        m.status = status;
+        let l = StripLayout::compute(&m, width, 1.0, &eight);
+        (m, l)
+    }
+
+    /// Broken, the branch of a repository would vanish from the strip of a
+    /// laptop-sized window because its name is long, with nothing said:
+    /// the window of 1260 pixels where that was seen.
+    #[test]
+    fn a_pill_without_room_is_narrowed_not_dropped() {
+        let status = |branch: &str| {
+            vec![
+                chip("session-1 @ zerker-fw16"),
+                pill("17", 0),
+                pill("not signed", 0),
+                pill(branch, 0),
+                segment("SSH 0", 0, true),
+            ]
+        };
+        let (_, l) = laid(status("main"), 1260);
+        assert_eq!(l.status_labels[1..], ["17", "not signed", "main"]);
+        let (m, l) = laid(status("feature/login"), 1260);
+        assert_eq!(
+            l.status_labels,
+            [
+                "session-1 @ zerker-fw16",
+                "17",
+                "not signed",
+                "feat\u{2026}ogin"
+            ],
+            "the others whole, the last one cut, no room after it"
+        );
+        let used: u32 = l.status.iter().map(|(_, r)| r[2]).sum();
+        assert!(used <= 1260 * 2 / 5, "{used}");
+        // What is drawn is the cut text, inside the pill.
+        let colors = ChromeColors::from_config(&Colors::default());
+        let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+        let r = rectf(l.status[3].1);
+        assert!(items.iter().any(|i| matches!(i, ChromeItem::Text(t)
+            if t.text == "feat\u{2026}ogin"
+                && t.rect[0] >= r[0]
+                && t.rect[0] + t.rect[2] <= r[0] + r[2]
+                && t.rect[2] >= eight(&t.text) as f32)));
+    }
+
+    /// Broken, a click on a narrowed pill would do nothing, or one beside
+    /// it would still run its action.
+    #[test]
+    fn a_narrowed_pill_is_pressed_where_it_is_drawn() {
+        let (_, l) = laid(
+            vec![
+                chip("session-1 @ zerker-fw16"),
+                pill("not signed", 0),
+                pill("feature/a-very-long-name", 0),
+            ],
+            1100,
+        );
+        let (i, r) = l.status[2];
+        assert_eq!(i, 2);
+        assert!(l.status_labels[2].contains('\u{2026}'), "{l:?}");
+        let y = f64::from(r[1] + r[3] / 2);
+        let (left, right) = (f64::from(r[0]), f64::from(r[0] + r[2]));
+        assert_eq!(l.hit(left, y), ChromeHit::Status(2));
+        assert_eq!(l.hit(right - 1.0, y), ChromeHit::Status(2));
+        assert_eq!(l.hit(left - 1.0, y), ChromeHit::Status(1));
+        assert!(!matches!(l.hit(right, y), ChromeHit::Status(_)));
+    }
+
+    /// Broken, a pill would be cut to an icon and a dot that say nothing,
+    /// would be hidden while it still could say something, would take more
+    /// than its share, or a lower pill would take a higher one's room.
+    #[test]
+    fn a_pill_gives_way_down_to_its_floor_at_every_width() {
+        let long = "feature/login";
+        for icon in [true, false] {
+            let one = if icon {
+                pill(long, 0)
+            } else {
+                segment(long, 0, true)
+            };
+            let high = pill("not signed", 5);
+            let whole = pill_width(&one, 1.0, &eight);
+            let floor = if icon { 4 } else { 6 };
+            let (mut narrowest, mut before) = (usize::MAX, 0);
+            for width in 60..1200 {
+                // The lower one comes first in the model.
+                let (_, l) = laid(vec![one.clone(), high.clone()], width);
+                let find = |i: usize| l.status.iter().position(|(k, _)| *k == i);
+                let budget = width * 2 / 5;
+                let used: u32 = l.status.iter().map(|(_, r)| r[2]).sum();
+                assert!(used <= budget, "{width}: {used}");
+                let Some(k) = find(0) else {
+                    assert_eq!(before, 0, "{width}: it went while the strip grew");
+                    continue;
+                };
+                // Of the higher one nothing is cut before the lower goes.
+                let h = find(1).expect("the higher one is there");
+                assert_eq!(l.status_labels[h], "not signed", "{width}");
+                let label = &l.status_labels[k];
+                let n = label.chars().count();
+                assert!(n >= before, "{width}: {label}");
+                before = n;
+                narrowest = narrowest.min(n);
+                let w = l.status[k].1[2];
+                assert_eq!(w, whole - eight(long) + eight(label), "{width}");
+                assert_eq!(label == long, w == whole, "{width}");
+            }
+            assert_eq!((narrowest, before), (floor, long.len()));
+        }
+    }
+
+    /// Broken, a strip too short for anything but the window's label would
+    /// show scraps of pills beside it, or an icon-only pill would be cut.
+    #[test]
+    fn nothing_but_the_label_in_a_short_strip() {
+        let (_, l) = laid(vec![chip("work @ box"), pill("main", 0), pill("", 0)], 340);
+        assert_eq!(l.status.len(), 1);
+        assert_eq!(l.status[0].0, 0);
+        // A picture alone needs no text to say something.
+        let (_, l) = laid(vec![pill("", 0)], 340);
+        assert_eq!((l.status.len(), l.status_labels[0].as_str()), (1, ""));
+    }
+
+    /// Broken, the counts after a branch would go before the middle of its
+    /// name, or a cut would turn 12 changes into 2.
+    #[test]
+    fn a_pills_text_keeps_what_follows_the_name() {
+        let text = "feature/very-long-name ~12 \u{2191}3";
+        let at = |n: u32| pill_label(text, n * 8, &eight);
+        assert_eq!(at(29), text);
+        assert_eq!(at(16), "feat\u{2026}name ~12 \u{2191}3");
+        assert_eq!(at(10), "f\u{2026}e ~12 \u{2191}3");
+        // No room for all counts and a part of the name: whole counts only.
+        assert_eq!(at(8), "fea\u{2026} \u{2191}3");
+        assert_eq!(at(6), "fe\u{2026} \u{2191}3");
+        let cut = |t: &str, n: u32| pill_label(t, n * 8, &eight);
+        assert_eq!(cut("12345 files", 6), "\u{2026}les");
+        assert_eq!(cut("15 agents", 6), "15\u{2026}nts");
+        // One word: from the middle, numbers and all.
+        assert_eq!(cut("issue-12345", 7), "iss\u{2026}345");
+        // Whatever a plugin sends, at every width: no panic, never wider.
+        for t in [
+            "",
+            " ",
+            "a\u{2026}b c\u{2026}d 12",
+            "\u{2026}",
+            "\u{2026} \u{2026} 9",
+            "\u{e9}t\u{e9} \u{65e5}\u{672c} 12\u{2026}34",
+            "1 2 3 4 5 6",
+        ] {
+            for n in 0..20 {
+                assert!(eight(&cut(t, n)) <= n * 8, "{t:?} at {n}");
+            }
+        }
     }
 
     /// A clickable segment sits on a faint rounded background inside its

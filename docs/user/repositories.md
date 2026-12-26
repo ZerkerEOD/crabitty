@@ -210,7 +210,9 @@ The tab bar shows the branch of the repository that the focused pane is in, cut 
 it is long, or the first seven characters of the commit when no branch is checked out. It is amber
 when files have changed and red when files conflict. Hold the pointer over it for the counts, what
 is not pushed and what is behind; with "Status pills" set to "Icons and words" the item itself
-adds `~5` changes, `↑2` not pushed and `↓3` behind. A click opens the screen at that repository.
+adds `~5` changes, `↑2` not pushed and `↓3` behind. In a narrow window the name is shortened
+further, and holding the pointer over it still shows it. A click opens the screen at that
+repository.
 
 - It follows the focused pane and is read again every five seconds, only in the window you use. A
   repository that takes git long to read is asked for less often.

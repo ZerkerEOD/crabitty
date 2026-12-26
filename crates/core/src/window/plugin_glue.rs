@@ -38,6 +38,12 @@ pub(super) struct PluginUiState {
     pub(super) armed_at: Option<Instant>,
 }
 
+/// Whether `tip` has every word of `text`; of a word its plugin cut
+/// already, both ends.
+fn holds(tip: &str, text: &str) -> bool {
+    text.split([' ', '\u{2026}']).all(|part| tip.contains(part))
+}
+
 impl TerminalWindow {
     /// Re-reads the bridge's contributions: this window's status segments
     /// and the indicator (on `PluginRequest::ContributionsChanged`).
@@ -107,7 +113,9 @@ impl TerminalWindow {
     /// list: for the first, the window's label, everything it may not
     /// have room to show; otherwise the text its plugin sent (sanitised
     /// and cut by the board), and when it sent none, the item's whole text
-    /// where its icon stands in for it; `None` otherwise.
+    /// where its icon stands in for it or the strip had to cut it. A cut
+    /// text that the plugin's own tooltip does not hold goes before it:
+    /// what the strip leaves out can always be read here. `None` otherwise.
     pub(super) fn status_tooltip(&self, index: usize) -> Option<String> {
         if index == 0 {
             return Some(self.chip_tooltip());
@@ -119,9 +127,36 @@ impl TerminalWindow {
             return Some(t);
         }
         let s = self.plugin_segment_at(index)?;
-        let hidden = self.icons() && s.icon.is_some();
-        s.tooltip
-            .or_else(|| (hidden && !s.text.is_empty()).then_some(s.text))
+        let short = self.icons() && s.icon.is_some();
+        let cut = self.status_is_cut(index);
+        match s.tooltip {
+            Some(tip) if cut => {
+                let drawn = match (&s.short, short) {
+                    (Some(t), true) => t,
+                    _ => &s.text,
+                };
+                Some(if holds(&tip, drawn) {
+                    tip
+                } else {
+                    format!("{}\n{tip}", s.text)
+                })
+            }
+            Some(tip) => Some(tip),
+            None => ((short || cut) && !s.text.is_empty()).then_some(s.text),
+        }
+    }
+
+    /// Whether the strip draws only a part of the text of the status item at
+    /// `index` of the whole status list.
+    fn status_is_cut(&self, index: usize) -> bool {
+        let model = self.chrome_model();
+        let layout = self.strip_layout();
+        layout
+            .status
+            .iter()
+            .zip(&layout.status_labels)
+            .find(|((i, _), _)| self.status_index_of_strip(*i) == index)
+            .is_some_and(|((i, _), drawn)| model.status.get(*i).is_some_and(|s| s.text != *drawn))
     }
 
     /// The indicator's tooltip: each plugin it is lit for and what it is
