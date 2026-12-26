@@ -111,6 +111,18 @@ fn sdk_names(iface: &str) -> (&'static str, &'static str) {
             "`crabitty_plugin_sdk::ui::set_status_icon`, `ui::StatusIcon`",
             "service plugins: `service` package `Conn.SetStatusIcon` (components: not yet)",
         ),
+        "ui3" => (
+            "`crabitty_plugin_sdk::ui::set_status_icon3`, `ui::StatusIcon3`",
+            "service plugins: `service` package `Conn.SetStatusIcon3` (components: not yet)",
+        ),
+        "own-program" => (
+            "service plugins only: `crabitty_plugin_rpc::own`, `PluginConn::open_own_program`",
+            "`service` package: `Conn.OpenOwnProgram`",
+        ),
+        "git" => (
+            "service plugins only: `crabitty_plugin_rpc::own`, `PluginConn::pane_state`",
+            "`service` package: `Conn.PaneState`",
+        ),
         "fs2" | "processes" => (
             "service plugins only: `crabitty_plugin_rpc::procs`",
             "`service` package: `Conn.Call` with the WIT name (no typed call yet)",

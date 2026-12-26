@@ -8,8 +8,11 @@ Brokered process spawning for service-tier plugins (ADR 0114: the host
 spawns, never the plugin). Only executables on the manifest's
 `process.spawn:<names>` list, resolved by the host (never through PATH
 lookups the plugin controls), with argv checked against the host's schema
-for that executable (for `ssh`: no `-o ProxyCommand`, `LocalCommand`,
-`PermitLocalCommand`, `-F`, and `--` before the host alias).
+for that executable (for `ssh`: no option that names a program or makes
+ssh run or load one, such as `ProxyCommand` or `LocalCommand`; a file
+named with `-F` or `-i` only within `fs.read`, one named with `-E` only
+within `fs.write`; `--` before the host alias). The program runs in the
+user's home folder; when that is not there, it is not started.
 
 | SDK | Where |
 |---|---|

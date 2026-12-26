@@ -50,6 +50,7 @@ pub const WIT_FILES: &[(&str, &str)] = &[
     ("events.wit", include_str!("../wit/events.wit")),
     ("ui.wit", include_str!("../wit/ui.wit")),
     ("ui2.wit", include_str!("../wit/ui2.wit")),
+    ("ui3.wit", include_str!("../wit/ui3.wit")),
     ("services.wit", include_str!("../wit/services.wit")),
     ("service.wit", include_str!("../wit/service.wit")),
     ("remote.wit", include_str!("../wit/remote.wit")),
@@ -74,7 +75,10 @@ pub const WIT_FILES: &[(&str, &str)] = &[
 /// profiles with ssh facts, what the terminal knows about a pane's
 /// connection, which hit a view's search page selects first);
 /// `plugin-ext7` and `service-ext7` add the API 1.7 interface (an icon and
-/// a short text for a status item) and are what the SDKs build for.
+/// a short text for a status item); `plugin-ext8` and `service-ext8` add
+/// those of API 1.8 (the icon `branch`; for services also the plugin's own
+/// program in a pane and the state of a pane's repository) and are what
+/// the SDKs build for.
 pub mod worlds {
     /// Components, API 1.0.
     pub const PLUGIN: &str = "plugin";
@@ -106,8 +110,12 @@ pub mod worlds {
     pub const PLUGIN_EXT7: &str = "plugin-ext7";
     /// Services, API 1.7.
     pub const SERVICE_EXT7: &str = "service-ext7";
+    /// Components, API 1.8.
+    pub const PLUGIN_EXT8: &str = "plugin-ext8";
+    /// Services, API 1.8.
+    pub const SERVICE_EXT8: &str = "service-ext8";
     /// The newest world for components: what the host serves.
-    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT7;
+    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT8;
 }
 
 #[cfg(test)]

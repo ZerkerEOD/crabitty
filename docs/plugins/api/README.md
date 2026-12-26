@@ -166,6 +166,29 @@ API 1.7 for service-tier plugins: `service-ext6` plus everything
 - Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`ui2`](ui2.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md)
 
+## World `plugin-ext8`
+
+API 1.8: `plugin-ext7` plus the icon `branch` for status items (`ui3`).
+The new import is gated by the capability `ui.status`; there is no new
+export, so a component built for this world still links on a host that
+serves an older world when it does not call `ui3`, and one built for an
+older world links here. The SDKs build for this world; the older worlds
+stay exactly as they were.
+
+- Imports (the host provides): [`types`](types.md), [`ui3`](ui3.md), [`ui2`](ui2.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal`](terminal.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`sessions3`](sessions3.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext8`
+
+API 1.8 for service-tier plugins: `service-ext7` plus everything
+`plugin-ext8` adds, the plugin's own program in a pane (`own-program`,
+only for plugins that come with the terminal) and the state of the
+repository of a pane's folder (`git`). Neither of the two is open to
+components.
+
+- Imports (the host provides): [`types`](types.md), [`terminal`](terminal.md), [`own-program`](own-program.md), [`git`](git.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`ui2`](ui2.md), [`ui3`](ui3.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -193,6 +216,7 @@ API 1.7 for service-tier plugins: `service-ext6` plus everything
 | [`net-connect`](net-connect.md) | Brokered TCP connections for service-tier plugins (API 1.1; ADR 0114's Phase 5 amendment; remote-sessions spec 14.2): the host resolves the name, checks the grant, connects and passes the connected socket to the plugin, which runs its own protocol (and TLS) over it. |
 | [`fs2`](fs2.md) | Folder listings with times for service-tier plugins (API 1.5). |
 | [`processes`](processes.md) | Running programs by name for service-tier plugins (API 1.5). |
+| [`git`](git.md) | The state of the repository a pane's folder is in, for service-tier plugins (API 1.8). |
 | [`storage`](storage.md) | Per-plugin storage under the plugin's own data directory (spec 6.7). |
 | [`files`](files.md) | Files the user chose in a file dialog (`ui.choose-file`). |
 | [`secrets`](secrets.md) | Secrets in the OS keychain (Secret Service on Linux, Credential Manager on Windows), scoped to this plugin: names are stored under the plugin's id and one plugin can never read another's (spec 6.8). |
@@ -205,6 +229,7 @@ API 1.7 for service-tier plugins: `service-ext6` plus everything
 | [`terminal3`](terminal3.md) | Panes that connect with ssh to a host by its alias (API 1.6). |
 | [`profiles2`](profiles2.md) | Profiles with ssh facts (API 1.6): `profiles` plus, beside a profile, the connection the host builds the program for, so a tab opened from the new-tab menu is the same kind of pane as one from `terminal3.open-ssh`. |
 | [`sessions`](sessions.md) | Sessions of the session daemon (remote-sessions spec 5 and 16.2). |
+| [`own-program`](own-program.md) | The plugin's own program in a pane, for service-tier plugins that come with the terminal (API 1.8). |
 | [`profiles`](profiles.md) | Profiles this plugin contributes (the SSH manager's hosts). |
 | [`terminal2`](terminal2.md) | Terminal additions of API 1.1 (plugins spec 12.2.1, remote-sessions spec 16.2): switching the recording of a pane on and off, and the event kinds that could not be added to `events` without changing its types (spec 6.10: new event kinds come as a new interface and a new export). |
 | [`terminal2-guest`](terminal2-guest.md) | Delivery of the 1.1 terminal event kinds. |
@@ -212,6 +237,7 @@ API 1.7 for service-tier plugins: `service-ext6` plus everything
 | [`ui`](ui.md) | What a plugin can show without native UI code (spec 6.6): notifications, status items, prompts, panels (text, list, form) and file dialogs. |
 | [`palette`](palette.md) | Dynamic palette entries (for example one per SSH host). |
 | [`ui2`](ui2.md) | Icons for status items (API 1.7). |
+| [`ui3`](ui3.md) | Icons for status items, with `branch` (API 1.8). |
 | [`views`](views.md) | Views of API 1.3: a tab of a terminal window that the host draws with its terminal renderer from what the plugin answers (search, one source's timeline of commands, one command's details). |
 | [`views-guest`](views-guest.md) | The plugin's answers for its views. |
 | [`windows`](windows.md) | Windows of API 1.2: what windows this process has, where the desktop lets a window be put, opening and placing windows, bringing back the windows of the last run, and the user's saved layouts.  Every function works on the windows of this process only. |

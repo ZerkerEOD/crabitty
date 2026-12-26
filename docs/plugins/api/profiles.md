@@ -36,11 +36,16 @@ record profile {
     /// 1 to 64 characters, no `/`, no control characters.
     name: string,
     /// Program and arguments, never run through a shell. The executable's
-    /// basename must be on the manifest's `pane.open:<names>` list.
+    /// basename must be on the manifest's `pane.open:<names>` list, and
+    /// from a plugin that does not come with the terminal it is a name
+    /// without a folder, as for `terminal.open`.
     argv: list<string>,
     /// Starting directory; inherited otherwise.
     cwd: option<string>,
-    /// Extra environment (names `[A-Z0-9_]`, at most 32 entries).
+    /// Extra environment (names `[A-Z0-9_]`, at most 32 entries). A
+    /// plugin that does not come with the terminal may not set `PATH`,
+    /// `PATHEXT` or a name starting with `LD_` or `DYLD_` (`invalid`):
+    /// they decide which file the program's name starts.
     env: list<key-value>,
     /// Keywords for the palette (tags, groups).
     keywords: string,
