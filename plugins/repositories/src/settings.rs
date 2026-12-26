@@ -355,7 +355,11 @@ pub fn add_folder_in(
     }
     edit_folders(sources, |list| {
         let is_it = |l: &String| {
-            paths::expand(l, home).is_some_and(|p| paths::key(&p) == paths::key(&folder))
+            paths::expand(l, home).is_some_and(|p| {
+                // Or the same folder written another way.
+                paths::key(&p) == paths::key(&folder)
+                    || paths::real_key(&p) == paths::real_key(&folder)
+            })
         };
         if list.iter().any(is_it) {
             return Ok(false);

@@ -13,7 +13,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::model::{Activity, Details, Snapshot};
-use crate::scan::paths;
 use crate::settings::Settings;
 
 #[path = "activity.rs"]
@@ -104,8 +103,7 @@ impl Store {
     /// The rows now on screen, by folder: they are read first and kept
     /// fresh most often.
     pub fn set_visible(&self, folders: &[PathBuf]) {
-        let keys = folders.iter().map(|f| paths::key(f)).collect();
-        self.shared.change(|s, _| s.set_visible(keys));
+        self.shared.change(|s, _| s.set_visible(folders));
     }
 
     /// Whether the screen's pane has the keyboard: the 30 s question to
