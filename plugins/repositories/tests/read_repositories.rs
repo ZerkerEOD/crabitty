@@ -438,3 +438,7 @@ fn a_closed_folder_and_a_link_loop() {
         assert!(s.notes[0].contains("closed"));
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "read_support/on_a_mac.rs"]
+mod on_a_mac;
