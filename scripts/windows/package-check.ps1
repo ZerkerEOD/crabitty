@@ -17,7 +17,10 @@ Parts (-Part):
                   turn starting at login on, uninstall, check that the
                   files, the PATH entry and the start-at-login entry are gone
   zip-cycle       unzip -Zip, run its install.ps1 with Windows PowerShell,
-                  check it, run the installed uninstall.ps1, check it is gone
+                  check it, install the same build again over running programs
+                  (they must go on, and the install must be whole), check that
+                  an install that cannot be done changes nothing, run the
+                  installed uninstall.ps1, check it is gone
   resources       version information, icon and manifest of every program
                   in -Folder
   throwaway-sign  scripts\windows\sign.ps1 on a copy of -Folder with a
@@ -433,6 +436,114 @@ function Invoke-MsiCycle {
     Observe "after the uninstall: application id key present $aumid"
 }
 
+# Every file of the package in $top must be installed as it is, and nothing
+# half done may be left beside it.
+function Test-Whole([string]$what, [string]$top) {
+    $wrong = @()
+    $count = 0
+    foreach ($f in Get-ChildItem -LiteralPath $top -Recurse -File) {
+        $count++
+        $rel = $f.FullName.Substring($top.TrimEnd('\').Length + 1)
+        $there = Join-Path $InstallDir $rel
+        if (-not (Test-Path -LiteralPath $there)) { $wrong += "$rel is missing" }
+        elseif ((Get-FileHash -LiteralPath $there).Hash -ne (Get-FileHash -LiteralPath $f.FullName).Hash) { $wrong += "$rel differs" }
+    }
+    $new = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File -Filter '*.new-*' | ForEach-Object { $_.Name })
+    $aside = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File -Filter '*.old-*' | ForEach-Object { $_.Name })
+    Observe "${what}: $count files of the package compared, $($wrong.Count) wrong; moved aside and in use: $($aside -join ', ')"
+    if ($count -eq 0) { Fail "${what}: the package has no files" }
+    if ($wrong.Count -gt 0) { Fail "${what}: $($wrong -join '; ')" }
+    if ($new.Count -gt 0) { Fail "${what}: copies were left: $($new -join ', ')" }
+}
+
+# install.ps1 of $top once more, while programs of the installed build
+# $build run: as it is, with changed files, and with a file it cannot
+# replace.
+function Test-InstallAgain([string]$top, [string]$build) {
+    $console = Join-Path $InstallDir "$Binary.com"
+    $screen = Join-Path (Join-Path $InstallDir $build) $ScreenProgram
+    $r = Invoke-Bounded $console @('new', '-d', '-s', 'pkgping', '--', 'ping', '-t', '127.0.0.1') 60 'again-ping'
+    Observe "new -d with ping: exit $($r.Code) $($r.Out) $($r.Err)"
+    $r = Invoke-Bounded $console @('new', '-d', '-s', 'pkgscreen', '--', "`"$screen`"", 'screen') 60 'again-screen'
+    Observe "new -d with the Repositories screen: exit $($r.Code) $($r.Out) $($r.Err)"
+    $screens = {
+        @(Get-Process -Name 'repositories' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { $_.Id } | Sort-Object)
+    }
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 500
+        $screenPids = @(& $screens)
+    } while ($screenPids.Count -lt 2 -and (Get-Date) -lt $deadline)
+    $before = Wait-Session $console 'pkgscreen' 30
+    Observe "before installing again: pane processes $($before.Pids -join ', '), the screen's $($screenPids -join ', ')"
+    if ($screenPids.Count -ne 2) { Fail "$($screenPids.Count) processes of the Repositories screen ran, not two"; return }
+
+    $goesOn = {
+        param([string]$what)
+        $after = Wait-Session $console 'pkgscreen' 60
+        $now = @(& $screens)
+        Observe "${what}: pane processes $($after.Pids -join ', '), the screen's $($now -join ', ')"
+        if (($after.Pids -join ',') -ne ($before.Pids -join ',')) { Fail "${what}: other pane processes than before: $($after.Text)" }
+        if (($now -join ',') -ne ($screenPids -join ',')) { Fail "${what}: the Repositories screen does not run as before" }
+    }
+    $install = {
+        param([string]$name)
+        $r = Invoke-WindowsPowerShell (Join-Path $top 'install.ps1') 300 $name
+        Observe "${name}: exit $($r.Code) $($r.Out) $($r.Err)"
+        $r
+    }
+
+    # The same package.
+    $r = & $install 'install-again'
+    if ($r.Code -ne 0) { Fail "installing the same build again failed (exit $($r.Code))" }
+    Test-Whole 'after installing again' $top
+    & $goesOn 'after installing again'
+
+    # The same build with other contents, as a repair of damaged files is:
+    # a running program, the launcher and a file nobody has open.
+    foreach ($rel in @("$build\$ScreenProgram", "$Binary.exe", "$build\plugins\io.zerkersec.repositories\plugin.toml")) {
+        $stream = [IO.File]::Open((Join-Path $top $rel), 'Append')
+        try { $stream.WriteByte(10) } finally { $stream.Dispose() }
+    }
+    $r = & $install 'install-changed'
+    if ($r.Code -ne 0) { Fail "installing changed files over running ones failed (exit $($r.Code))" }
+    Test-Whole 'after installing changed files' $top
+    & $goesOn 'after installing changed files'
+
+    # A file that cannot be moved: nothing may change, and the reason is
+    # told. The launcher's file comes before it and has to be put back.
+    $held = Join-Path $InstallDir "$build\$PluginToolBinary.exe"
+    $list = { @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) }
+    foreach ($rel in @("$Binary.com", "$build\$PluginToolBinary.exe")) {
+        $stream = [IO.File]::Open((Join-Path $top $rel), 'Append')
+        try { $stream.WriteByte(10) } finally { $stream.Dispose() }
+    }
+    $was = & $list
+    # Readable by others, but not to be renamed or deleted.
+    $lock = [IO.File]::Open($held, 'Open', 'Read', 'Read')
+    try { $r = & $install 'install-held' } finally { $lock.Dispose() }
+    if ($r.Code -eq 0) { Fail 'an install that could not replace a file said it worked' }
+    # (Without white space: an error's text is broken to the console's width.)
+    if (("$($r.Out)$($r.Err)" -replace '\s', '') -notmatch [regex]::Escape("$PluginToolBinary.exe")) { Fail 'the failed install does not name the file in use' }
+    $changed = @(Compare-Object @($was) @(& $list))
+    foreach ($c in $changed) { Observe "after the failed install: $($c.SideIndicator) $($c.InputObject)" }
+    if ($changed.Count -gt 0) { Fail 'a failed install changed the installed files' }
+    & $goesOn 'after the failed install'
+
+    # And once the file is free, the same command finishes the work.
+    $r = & $install 'install-freed'
+    if ($r.Code -ne 0) { Fail "installing after the file was free failed (exit $($r.Code))" }
+    Test-Whole 'after the file was free' $top
+    & $goesOn 'after the file was free'
+
+    foreach ($name in @('pkgscreen', 'pkgping')) {
+        $r = Invoke-Bounded $console @('kill', '-t', "=$name", '-y') 30 "kill-$name"
+        Observe "kill ${name}: exit $($r.Code) $($r.Err)"
+    }
+    $deadline = (Get-Date).AddSeconds(30)
+    while (@(& $screens).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+}
+
 function Invoke-ZipCycle {
     if (-not (Test-Path -LiteralPath $Zip)) { Fail 'zip-cycle needs -Zip'; return }
     if (Test-Path -LiteralPath (Join-Path $InstallDir "$Binary.exe")) { Fail "zip-cycle: $InstallDir is not empty before the install" }
@@ -447,7 +558,8 @@ function Invoke-ZipCycle {
     $r.Out -split "`n" | ForEach-Object { Write-Host "install.ps1: $_" }
     if ($r.Err) { $r.Err -split "`n" | ForEach-Object { Write-Host "install.ps1 (error): $_" } }
     if ($r.Code -ne 0) { Fail "install.ps1 failed (exit $($r.Code))"; return }
-    $null = Test-Installed 'after install.ps1'
+    $build = Test-Installed 'after install.ps1'
+    Test-InstallAgain $top $build
 
     $r = Invoke-WindowsPowerShell (Join-Path $InstallDir 'uninstall.ps1') 300 'zip-uninstall'
     Observe "uninstall.ps1: exit $($r.Code)"
