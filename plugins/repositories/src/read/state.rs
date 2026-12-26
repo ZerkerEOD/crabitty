@@ -18,9 +18,10 @@ use crate::model::{
 };
 use crate::others::Command;
 use crate::scan::arrange::{self, Input, Owners, Row, Run};
+use crate::scan::paths::{self, Places};
 use crate::scan::queue::Queue;
 use crate::scan::repo::{self, Access, Permission};
-use crate::scan::{Found, Walked, paths};
+use crate::scan::{Found, Walked};
 use crate::settings::Settings;
 
 /// How long the commits of the detail side are kept, in milliseconds.
@@ -191,7 +192,10 @@ pub struct State {
     /// When the folders were last read to the end.
     pub read_at_ms: Option<u64>,
     walked_notes: Vec<String>,
-    location_ids: Vec<PathBuf>,
+    /// What the locations really are, as the last read found.
+    looked: Places,
+    /// The same, with the worktrees outside all of them.
+    pub places: Places,
     missing: Vec<PathBuf>,
     walked: Vec<Found>,
     /// Rows from the kept answers that were not seen yet.
@@ -203,7 +207,9 @@ pub struct State {
     order: Vec<PathBuf>,
     /// Which one is read next.
     pub queue: Queue,
-    visible: HashSet<PathBuf>,
+    /// The folders on the screen, as it names them, and their keys.
+    visible: Vec<PathBuf>,
+    visible_keys: HashSet<PathBuf>,
     /// The repositories the person trusts.
     pub trusted: Trusted,
     /// The fetches so far.
@@ -271,7 +277,8 @@ impl State {
             git_found: true,
             read_at_ms: None,
             walked_notes: Vec::new(),
-            location_ids: Vec::new(),
+            looked: Places::default(),
+            places: Places::default(),
             missing: Vec::new(),
             walked: Vec::new(),
             kept: Vec::new(),
@@ -279,7 +286,8 @@ impl State {
             entries: HashMap::new(),
             order: Vec::new(),
             queue: Queue::default(),
-            visible: HashSet::new(),
+            visible: Vec::new(),
+            visible_keys: HashSet::new(),
             trusted: Trusted::default(),
             fetches: Fetches::default(),
             agent_starts: Vec::new(),
@@ -319,7 +327,7 @@ impl State {
     /// Puts in what a read of the folders found so far, or in the end.
     pub fn put_walked(&mut self, w: &Walked, complete: bool, wall_ms: u64) {
         self.walked.clone_from(&w.repos);
-        self.location_ids.clone_from(&w.location_ids);
+        self.looked.clone_from(&w.places);
         self.missing.clone_from(&w.missing);
         // Nothing is shown below a location that is not there.
         let (missing, folders) = (&self.missing, &self.settings.folders);
@@ -416,35 +424,42 @@ impl State {
         if self.read_at_ms.is_some() && !self.walking {
             self.listed.retain(|m, _| mains.contains(m));
         }
+        self.places = self.looked.with(
+            self.entries
+                .values()
+                .filter(|e| e.found.location.is_none())
+                .map(|e| (paths::key(&e.found.repo.root), e.found.id.clone())),
+        );
         self.queue.set(self.order.iter());
         self.show_visible();
         self.dirty = true;
     }
 
-    /// Takes over the rows on the screen, by the keys of their folders.
-    pub fn set_visible(&mut self, keys: HashSet<PathBuf>) {
-        if keys != self.visible {
-            self.visible = keys;
+    /// Takes over the rows on the screen, by their folders.
+    pub fn set_visible(&mut self, folders: &[PathBuf]) {
+        if folders != self.visible {
+            self.visible = folders.to_vec();
             self.show_visible();
         }
     }
 
     fn show_visible(&mut self) {
-        let (entries, visible) = (&self.entries, &self.visible);
+        self.visible_keys = self.visible.iter().map(|f| self.places.key(f)).collect();
+        let (entries, visible, places) = (&self.entries, &self.visible_keys, &self.places);
         self.queue.set_visible(|id| {
             entries
                 .get(id)
-                .is_some_and(|e| visible.contains(&paths::key(&e.found.repo.root)))
+                .is_some_and(|e| visible.contains(&places.key(&e.found.repo.root)))
         });
     }
 
     /// The row with the folder `path`.
     pub fn entry_at(&self, path: &Path) -> Option<&Entry> {
-        let key = paths::key(path);
+        let key = self.places.key(path);
         self.entries.get(&key).or_else(|| {
             self.entries
                 .values()
-                .find(|e| paths::key(&e.found.repo.root) == key)
+                .find(|e| self.places.key(&e.found.repo.root) == key)
         })
     }
 
@@ -498,14 +513,14 @@ impl State {
             self.put_listed(id, list);
         }
         // Details that are open follow.
-        let key = paths::key(&path);
+        let key = self.places.key(&path);
         if let Some(k) = self.kept_details.get_mut(&key) {
             k.commits = None;
         }
         if self
             .want_details
             .as_ref()
-            .is_some_and(|w| paths::key(&w.path) == key)
+            .is_some_and(|w| self.places.key(&w.path) == key)
         {
             self.again_details(now, signals);
         }
@@ -534,7 +549,6 @@ impl State {
             self.walked.retain(|f| f.location.is_some());
             self.kept
                 .retain(|f| f.location.is_some() || f.main.is_some());
-            self.location_ids.clear();
             self.rebuild();
             self.walk_wanted = true;
             self.walking = true;
@@ -614,7 +628,7 @@ impl State {
         {
             return None;
         }
-        let key = paths::key(path);
+        let key = self.places.key(path);
         let k = self.kept_details.entry(key.clone()).or_default();
         k.age(now);
         k.used = now;
@@ -649,8 +663,8 @@ impl State {
                 .settings
                 .folders
                 .iter()
-                .any(|o| o != l && paths::is_under(l, o));
-            if !inside {
+                .any(|o| !self.places.same(o, l) && self.places.is_under(l, o));
+            if !inside && !out.iter().any(|o| self.places.same(o, l)) {
                 out.push(l.clone());
             }
         }
@@ -660,7 +674,7 @@ impl State {
             .filter_map(|id| self.entries.get(id))
             .filter(|e| e.found.location.is_none() && e.confirmed)
             .map(|e| e.found.repo.root.clone())
-            .filter(|r| !out.iter().any(|l| paths::is_under(r, l)))
+            .filter(|r| !out.iter().any(|l| self.places.is_under(r, l)))
             .take(MAX_OUTSIDE)
             .collect();
         out.extend(outside);
@@ -712,13 +726,13 @@ impl State {
                     && e.lasting()
                     && matches!(e.facts.read, ReadState::Fresh(_))
             });
-        let visible = &self.visible;
+        let (visible, places) = (&self.visible_keys, &self.places);
         let id = self
             .fetches
             .take(
                 all.map(|e| Candidate {
                     found: &e.found,
-                    visible: visible.contains(&paths::key(&e.found.repo.root)),
+                    visible: visible.contains(&places.key(&e.found.repo.root)),
                     last_fetch_ms: e.facts.last_fetch_ms,
                 }),
                 wall_ms,
@@ -764,26 +778,14 @@ impl State {
             .collect();
         let a = arrange::arrange(&Input {
             locations: &self.settings.folders,
-            location_ids: &self.location_ids,
+            places: &self.places,
             missing: &self.missing,
             home: self.home.as_deref(),
             rows: &rows,
             runs: &self.runs,
             commands: &self.command_times,
         });
-        let mut ids: HashMap<&Path, &PathBuf> = self
-            .settings
-            .folders
-            .iter()
-            .map(PathBuf::as_path)
-            .zip(&self.location_ids)
-            .collect();
-        ids.extend(
-            self.entries
-                .values()
-                .map(|e| (e.found.repo.root.as_path(), &e.found.id)),
-        );
-        self.owners = Arc::new(Owners::of(&a.nodes, |p| ids.get(p).map(|i| (*i).clone())));
+        self.owners = Arc::new(Owners::of(&a.nodes, &self.places));
         let mut notes = self.walked_notes.clone();
         if !self.git_found {
             notes.push(

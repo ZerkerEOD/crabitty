@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::model::{Activity, NodeId, NodeKind, Snapshot, SourceState};
 use crate::others::Command;
 use crate::scan::arrange::{Owners, Run};
+use crate::scan::paths::Places;
 use crate::scan::{files, paths};
 
 /// How long commit times are kept, in milliseconds.
@@ -64,14 +65,14 @@ pub struct Input<'a> {
 
 /// The rows at and below `scope`, by id; all rows without one.
 #[must_use]
-pub fn below(s: &Snapshot, scope: Option<&Path>) -> HashSet<NodeId> {
+pub fn below(s: &Snapshot, places: &Places, scope: Option<&Path>) -> HashSet<NodeId> {
     let Some(scope) = scope else {
         return s.nodes.iter().map(|n| n.id).collect();
     };
     let mut todo: Vec<NodeId> = s
         .nodes
         .iter()
-        .find(|n| n.path == scope)
+        .find(|n| places.same(&n.path, scope))
         .map(|n| n.id)
         .into_iter()
         .collect();
@@ -100,7 +101,7 @@ struct Used {
 /// Counts the page. `complete` is the caller's to set.
 #[must_use]
 pub fn count(i: &Input<'_>) -> Activity {
-    let rows = below(i.snapshot, i.scope);
+    let rows = below(i.snapshot, i.owners.places(), i.scope);
     let day_of = |ms: u64| -> i64 {
         let s = i64::try_from(ms / 1000).unwrap_or(i64::MAX / 2);
         (s + i64::from((i.offset)(s))).div_euclid(86_400)
@@ -382,7 +383,7 @@ mod tests {
     ) -> Activity {
         count(&Input {
             snapshot: s,
-            owners: &Owners::of(&s.nodes, |_| None),
+            owners: &Owners::of(&s.nodes, &Places::default()),
             scope,
             everybody: false,
             times,

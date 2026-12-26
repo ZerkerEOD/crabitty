@@ -1,7 +1,7 @@
 //! The threads of the store: each waits for work, takes it from the state
 //! under the lock, does it without, and puts the answer in.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
@@ -507,13 +507,16 @@ impl Shared {
                 let real = if cfg!(windows) {
                     f.clone()
                 } else {
-                    std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone())
+                    paths::real(&f).unwrap_or_else(|| f.clone())
                 };
                 let begun = wall_ms();
                 let q = others::runs_question(&real, since);
                 match others::told(WHO, ask(q), others::parse_runs) {
                     None => break,
-                    Some(Told::Whole(r)) => {
+                    Some(Told::Whole(mut r)) => {
+                        for run in &mut r.runs {
+                            run.fact.cwd = paths::as_named(&run.fact.cwd);
+                        }
                         answers.push((f, r.as_of_ms.unwrap_or(begun), r.runs));
                     }
                     Some(Told::Off) => failed = Some(SourceState::Off),
@@ -571,7 +574,12 @@ impl Shared {
                 &over,
             );
             let host = self.parts.host.as_deref();
-            let told = others::told("The audit log", ran, |o| others::parse_commands(o, host));
+            let mut told = others::told("The audit log", ran, |o| others::parse_commands(o, host));
+            if let Some(Told::Whole(all)) = &mut told {
+                for c in all {
+                    c.cwd = paths::as_named(&c.cwd);
+                }
+            }
             self.change(|st, _| {
                 if over() {
                     return;
@@ -636,7 +644,7 @@ impl Shared {
             let settings = g.settings.clone();
             let known = g
                 .kept_details
-                .get(&paths::key(&want.path))
+                .get(&g.places.key(&want.path))
                 .cloned()
                 .unwrap_or_default();
             drop(g);
@@ -647,7 +655,8 @@ impl Shared {
                     if over() {
                         return;
                     }
-                    let k = st.kept_details.entry(paths::key(&want.path)).or_default();
+                    let key = st.places.key(&want.path);
+                    let k = st.kept_details.entry(key).or_default();
                     f(k, now);
                     *open(&self.details) = Some(Arc::new(k.details(&want.path)));
                 });
@@ -713,20 +722,28 @@ impl Shared {
         path: &Path,
         over: &dyn Fn() -> bool,
     ) -> Option<Vec<crate::model::CommandFact>> {
-        let ran =
-            self.parts
-                .outside
-                .product(&others::folder_question(path), others::HISTORY_TIME, over);
+        // A shell may have said the folder as it is written or as it
+        // really is; the search looks for words, so each is asked for.
+        let mut names = vec![path.to_path_buf()];
+        names.extend(paths::real(path).filter(|r| paths::key(r) != paths::key(path)));
         let host = self.parts.host.as_deref();
-        let list = match others::told("The audit log", ran, |o| others::parse_commands(o, host))? {
-            Told::Whole(l) => l,
-            Told::Off | Told::Not(_) => Vec::new(),
-        };
+        let mut list = Vec::new();
+        for name in names {
+            let q = others::folder_question(&name);
+            let ran = self.parts.outside.product(&q, others::HISTORY_TIME, over);
+            match others::told("The audit log", ran, |o| others::parse_commands(o, host))? {
+                Told::Whole(l) => list.extend(l),
+                Told::Off | Told::Not(_) => {}
+            }
+        }
+        list.sort_by_key(|c| std::cmp::Reverse(c.fact.at_ms));
+        // One command found under both names is one.
+        list.dedup();
         let owners = open(&self.state).owners.clone();
         let row = owners.find(path);
         Some(
             list.into_iter()
-                .filter(|c| row.is_some() && owners.find(&c.cwd) == row)
+                .filter(|c| row.is_some() && owners.find(&paths::as_named(&c.cwd)) == row)
                 .take(COMMANDS)
                 .map(|c| c.fact)
                 .collect(),
@@ -854,8 +871,8 @@ impl Shared {
             };
             drop(g);
             let snapshot = self.snapshot();
-            let rows = activity::below(&snapshot, want.scope.as_deref());
             let g = open(&self.state);
+            let rows = activity::below(&snapshot, &g.places, want.scope.as_deref());
             let entries: Vec<Entry> = snapshot
                 .nodes
                 .iter()
@@ -982,15 +999,11 @@ impl Shared {
                 Some((e.found.repo.root.clone(), t.times.clone()))
             })
             .collect();
-        let (runs, commands) = (g.runs.clone(), g.commands.clone());
+        let (runs, commands, places) = (g.runs.clone(), g.commands.clone(), g.places.clone());
         drop(g);
         // The rows and which folder belongs to which, of one moment.
         let snapshot = self.snapshot();
-        let ids: HashMap<&Path, &PathBuf> = entries
-            .iter()
-            .map(|e| (e.found.repo.root.as_path(), &e.found.id))
-            .collect();
-        let owners = Owners::of(&snapshot.nodes, |p| ids.get(p).map(|i| (*i).clone()));
+        let owners = Owners::of(&snapshot.nodes, &places);
         let zone = crabitty_core::shown_time::Zone::local_shared();
         let mut page = activity::count(&activity::Input {
             snapshot: &snapshot,
