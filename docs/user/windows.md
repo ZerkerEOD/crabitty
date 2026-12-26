@@ -34,6 +34,10 @@ the new programs by a live upgrade, and your sessions keep running. Each build k
 programs and bundled plugins in a folder named after the build, beside `crabitty.exe`, so an
 update never overwrites the files of a daemon that is still running.
 
+Run `install.ps1` again from the same folder to repair the installed programs; what is running
+keeps running. If a file cannot be replaced because another program holds it, nothing is changed
+and the script names the file.
+
 To remove Crabitty, remove it in Settings, Apps (for the installer), or run `uninstall.ps1` in
 `%LOCALAPPDATA%\Programs\Crabitty` (for the zip). Either way, starting at login is turned off and
 the daemon is stopped, which ends its sessions. Your settings and data stay where they are.
