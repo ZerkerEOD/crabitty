@@ -67,9 +67,10 @@ mod mac;
 #[doc(hidden)]
 pub mod testing {
     pub use crate::mac::testing::{
-        StripStatus, WindowFacts, alert_open, click, close_window, command_key, drag_to, finish,
-        label_point, later, make_key, mouse_moved, on_main, pane_rows, press, press_at, release_at,
-        run, run_serving, strip_status, surface, text_span, type_line, type_text, windows,
+        PillPress, StripStatus, WindowFacts, alert_open, click, close_window, command_key, drag_to,
+        finish, label_point, later, make_key, mouse_moved, on_main, pane_rows, press, press_at,
+        press_pill, release_at, run, run_serving, strip_status, surface, text_span, type_line,
+        type_text, windows,
     };
 }
 
