@@ -90,16 +90,16 @@ pub(super) fn sha256_hex(data: &[u8]) -> String {
     }
     let end = padded.len() - 8;
     padded[end..].copy_from_slice(&bits.to_be_bytes());
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         compress(&mut state, block);
     }
     state.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-fn compress(state: &mut [u32; 8], block: &[u8]) {
+fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
-    for (word, four) in w.iter_mut().zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes([four[0], four[1], four[2], four[3]]);
+    for (word, four) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*four);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

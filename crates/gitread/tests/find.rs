@@ -202,6 +202,9 @@ fn what_head_says() {
     assert_eq!(head(&r), Head::Unknown);
 }
 
+/// Reads one mark of the answer.
+type IsSet = fn(&Midway) -> bool;
+
 /// Broken, a repository in the middle of a merge or a rebase would look
 /// like any other.
 #[test]
@@ -210,7 +213,7 @@ fn what_a_repository_is_in_the_middle_of() {
     t.git_folder("a/.git", "");
     let r = repo(&t.path().join("a"));
     assert_eq!(midway(&r), Midway::default());
-    let steps: [(&str, fn(&Midway) -> bool); 5] = [
+    let steps: [(&str, IsSet); 5] = [
         ("MERGE_HEAD", |m| m.merge),
         ("CHERRY_PICK_HEAD", |m| m.cherry_pick),
         ("REVERT_HEAD", |m| m.revert),

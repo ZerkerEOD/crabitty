@@ -469,12 +469,15 @@ fn touch(root: &Path) {
         .unwrap();
 }
 
+/// Names a trap's program in the config of a repository.
+type SetTrap = fn(&Trap, &Path);
+
 /// Broken, opening the screen would run whatever a repository's config
 /// names: this is the promise the whole crate is for.
 #[test]
 fn no_program_named_in_a_config_runs() {
     let Some(p) = Place::new() else { return };
-    let cases: [(&str, bool, fn(&Trap, &Path)); 5] = [
+    let cases: [(&str, bool, SetTrap); 5] = [
         ("a file-system monitor", true, |t, root| {
             let line = format!("[core]\n\tfsmonitor = \"'{}'\"\n", t.program);
             append(root, ".git/config", &line);
