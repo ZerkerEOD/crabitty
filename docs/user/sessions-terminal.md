@@ -463,7 +463,9 @@ had. The new pane gets the session's environment, as any new pane does. With `--
 the session's, the tab's and the new pane's ids. When the program cannot start they say why, exit
 with 1 and leave the session as it was. On Windows a command script (`.cmd`, `.bat`) is given its
 arguments as they are, or the command refuses: a double quote, a percent sign, a line break or
-another control character cannot be passed to one safely.
+another control character cannot be passed to one safely. There a program's name without an ending
+is looked for in each folder of `PATH` as `.exe`, then `.cmd`, then `.bat`, whatever `PATHEXT`
+says, and never in the current folder.
 
 **`forget`** looks only at dormant sessions: a running session with the same name is not touched
 and does not count. The dormant session's saved layout and screens are removed for good. With

@@ -293,8 +293,8 @@ fn here_is_the_command_interpreter_of_windows() {
 /// `.cmd` file said to be missing: the setting names it without the ending.
 #[cfg(windows)]
 #[test]
-fn an_editor_is_found_through_pathext() {
-    let mut private = filled("pathext", "");
+fn an_editor_is_found_without_its_ending() {
+    let mut private = filled("ending", "");
     private.speaker("speaker", "FOUND BY ITS NAME");
     private.config(
         &[&private.root.join("code")],
@@ -309,7 +309,8 @@ fn an_editor_is_found_through_pathext() {
     );
     let path = std::env::join_paths(folders).expect("a PATH");
     private.set("PATH", path);
-    println!("OBSERVED: PATHEXT {:?}", std::env::var_os("PATHEXT"));
+    // Which types of file run is not the environment's to say.
+    private.set("PATHEXT", ".EXE");
     let at = private.root.join("code").join("group").join("beta");
     let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
     p.selected("beta");

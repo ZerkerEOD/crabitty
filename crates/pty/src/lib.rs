@@ -59,6 +59,9 @@ pub mod winprocess {
         Foreground, command_line, current_folder, foreground, image_name, machine_name,
     };
 }
+// Which file a program's bare name starts in a pane.
+#[cfg(windows)]
+pub use sys::find_program;
 // Waiting for another process to end (a command that stops the session
 // daemon returns when the daemon's process has ended): a pidfd on Linux,
 // a kqueue on macOS, a process handle on Windows.

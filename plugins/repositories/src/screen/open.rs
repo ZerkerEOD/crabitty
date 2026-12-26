@@ -121,8 +121,6 @@ pub struct Vars {
     pub shell: Option<PathBuf>,
     /// `COMSPEC` (Windows).
     pub comspec: Option<PathBuf>,
-    /// `PATHEXT` (Windows).
-    pub pathext: Option<String>,
     /// The home folder, for `~/` in a command line.
     pub home: Option<PathBuf>,
 }
@@ -143,7 +141,6 @@ impl Vars {
             editor: text("EDITOR"),
             shell: path("SHELL"),
             comspec: path("COMSPEC"),
-            pathext: text("PATHEXT"),
             home: path(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
         }
     }
@@ -197,25 +194,23 @@ impl Vars {
         m.is_file().then(|| p.to_owned())
     }
 
+    /// The endings are those the terminal tries for a name, in its order.
+    /// `PATHEXT` is not read: a variable must not decide which type of file
+    /// runs.
     #[cfg(windows)]
+    #[allow(clippy::unused_self)] // As on the other systems.
     fn runnable(&self, p: &Path) -> Option<PathBuf> {
-        let list = self.pathext.as_deref().unwrap_or(".COM;.EXE;.BAT;.CMD");
-        let known: Vec<&str> = list
-            .split(';')
-            .map(|e| e.trim().trim_start_matches('.'))
-            .filter(|e| !e.is_empty())
-            .collect();
-        let has = p
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|e| known.iter().any(|k| k.eq_ignore_ascii_case(e)));
+        const ENDINGS: [&str; 3] = ["exe", "cmd", "bat"];
+        let has = p.extension().and_then(OsStr::to_str).is_some_and(|e| {
+            e.eq_ignore_ascii_case("com") || ENDINGS.iter().any(|k| k.eq_ignore_ascii_case(e))
+        });
         if has && p.is_file() {
             return Some(p.to_owned());
         }
-        known.iter().find_map(|e| {
+        ENDINGS.iter().find_map(|e| {
             let mut name = p.as_os_str().to_owned();
             name.push(".");
-            name.push(e.to_ascii_lowercase());
+            name.push(e);
             let p = PathBuf::from(name);
             p.is_file().then_some(p)
         })

@@ -636,24 +636,14 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
         })
 }
 
-/// [`find_on_path`] on Windows, as the command line looks a program up
-/// there: absolute folders of `PATH` only, a regular file of the name or of
-/// the name with `.exe`.
+/// [`find_on_path`] on Windows: the lookup a pane's start makes
+/// (`crabitty_pty::find_program`), so that the summary names the file that
+/// will run.
 #[cfg(windows)]
 #[must_use]
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
-    /// Folders of `PATH` looked at, as the command line's.
-    const MAX_SEARCH_DIRS: usize = 256;
     if !paths::program_name_ok(name, true) {
         return None;
     }
-    let search = std::env::var_os("PATH")?;
-    std::env::split_paths(&search)
-        .take(MAX_SEARCH_DIRS)
-        .filter(|dir| dir.is_absolute())
-        .find_map(|dir| {
-            [dir.join(name), dir.join(format!("{name}.exe"))]
-                .into_iter()
-                .find(|found| fs::metadata(found).is_ok_and(|meta| meta.is_file()))
-        })
+    crabitty_pty::find_program(name.as_ref(), &std::env::var_os("PATH")?)
 }

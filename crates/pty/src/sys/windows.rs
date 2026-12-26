@@ -545,6 +545,23 @@ fn command_interpreter() -> io::Result<Vec<u16>> {
     }
 }
 
+/// The file that `name`, a bare program name, starts in a pane whose `PATH`
+/// is `path`: the lookup of the pane's start itself, for those who say
+/// beforehand what will run. `None`: no such program, or not a bare name.
+#[must_use]
+pub fn find_program(name: &OsStr, path: &OsStr) -> Option<PathBuf> {
+    let name = winargs::wide(name);
+    if winargs::is_path(&name) {
+        return None;
+    }
+    winargs::resolve_program(&name, Some(&winargs::wide(path)), is_file)
+        .map(|p| PathBuf::from(OsString::from_wide(&p)))
+}
+
+fn is_file(path: &[u16]) -> bool {
+    PathBuf::from(OsString::from_wide(path)).is_file()
+}
+
 /// What to start: the application and its command line. A command script
 /// (`.cmd`, `.bat`) is run by the command interpreter, with a line made for
 /// it ([`winargs::script_command_line`]) or not at all. `CreateProcessW`
@@ -598,7 +615,6 @@ pub(crate) fn prepare(command: &crate::Command) -> io::Result<Launch> {
     }
     let our_path = std::env::var_os("PATH").map(|p| winargs::wide(&p));
     let path = winargs::lookup(&vars, "PATH").or(our_path.as_deref());
-    let is_file = |p: &[u16]| PathBuf::from(OsString::from_wide(p)).is_file();
     let Some(application) = winargs::resolve_program(&program, path, is_file) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,

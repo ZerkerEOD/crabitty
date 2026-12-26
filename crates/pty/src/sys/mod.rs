@@ -54,6 +54,8 @@ mod winargs;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub use windows::find_program;
+#[cfg(windows)]
 pub(crate) use windows::*;
 
 // Safe helpers of the Windows process facts (the foreground program, a

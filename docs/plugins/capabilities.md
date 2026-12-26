@@ -93,7 +93,8 @@ a shell, and the install dialog says so. So a plugin that does not come with the
 name a program, never a file: in `terminal.open`, `windows.open-window` and `set-profiles` an
 `argv[0]` with `/`, `\` or `:` in it, or one that starts with a dot, is refused with `invalid`, and
 the variables a contributed profile sets may not include `PATH`, `PATHEXT` or a name starting with
-`LD_` or `DYLD_`. The name is looked up on the user's `PATH`. The capability log keeps `argv[0]` as
+`LD_` or `DYLD_`. The name is looked up on the user's `PATH`; on Windows a name without an ending
+finds `.exe`, `.cmd` and `.bat` files, in that order in each folder. The capability log keeps `argv[0]` as
 it was given, refused ones included.
 
 `terminal3.open-ssh` (API 1.6) needs `pane.open:ssh`; command marks sent to the host are

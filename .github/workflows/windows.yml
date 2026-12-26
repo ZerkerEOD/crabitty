@@ -290,6 +290,7 @@ jobs:
         timeout-minutes: 60
         run: |
           $ErrorActionPreference = 'Stop'
+          $null = Start-Transcript -Path (Join-Path $PWD 'test-logs/16-first-window.log')
           cargo build --release -p crabitty
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
           $exe = Join-Path $PWD 'target\release\crabitty.exe'
@@ -347,6 +348,7 @@ jobs:
         timeout-minutes: 45
         run: |
           $ErrorActionPreference = 'Stop'
+          $null = Start-Transcript -Path (Join-Path $PWD 'test-logs/17-window-session.log')
           cargo build --release -p crabitty -p crabitty-session
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
           # The commands' standard error is read, never a reason to stop.
@@ -541,8 +543,19 @@ jobs:
       - name: sharing and the administrator between real accounts (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 30
-        run: ./scripts/windows/two-accounts.ps1 -Bin target\debug
+        run: |
+          $null = New-Item -ItemType Directory -Force test-logs
+          $null = Start-Transcript -Path (Join-Path $PWD 'test-logs/18-two-accounts.log')
+          ./scripts/windows/two-accounts.ps1 -Bin target\debug
       - name: remove the accounts and what they left
         if: ${{ always() }}
         timeout-minutes: 10
         run: ./scripts/windows/two-accounts.ps1 -Remove
+      # What the step printed, also when it passed.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() }}
+        with:
+          name: windows-two-accounts-logs
+          path: test-logs
+          retention-days: 7
+          if-no-files-found: warn

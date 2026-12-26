@@ -595,8 +595,32 @@ fn a_command_script_never_runs_its_arguments() {
         }
     }
 
+    // Found by its name, the same script gets the same line. The script of
+    // that name for other systems, which npm writes too, is not taken.
+    std::fs::copy(&script, root.at("tools").join("byname.cmd")).expect("the script");
+    std::fs::write(root.at("tools").join("byname"), "#!/bin/sh\n").expect("a script");
+    let by_name = root.at("tools").join("said.txt");
+    let r = root.ctl(&[
+        "new-tab", "-t", "=work", "-d", "--json", "--", "byname", &makes, "last",
+    ]);
+    let want = format!("[\"{makes}\"] [last]");
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut got = String::new();
+    while Instant::now() < end && got.trim_end() != want {
+        std::thread::sleep(Duration::from_millis(100));
+        got = std::fs::read_to_string(&by_name).unwrap_or_default();
+    }
+    println!("OBSERVED: by its name: the script got {got:?}; {r}");
+    if got.trim_end() != want || marker.exists() {
+        failed.push(format!("by its name: {got:?}, marker {}", marker.exists()));
+    }
+
     // Refused: a sentence, a failure, no pane and no script.
     let _ = std::fs::remove_file(&said);
+    let _ = std::fs::remove_file(&by_name);
+    // In the folder the commands and the panes are in, and in no other.
+    std::fs::copy(&script, root.at("work").join("onlyhere.cmd")).expect("the script");
+    let (name, here) = ("byname".to_owned(), "onlyhere".to_owned());
     let quoted = format!("\" & echo.>{} & \"", marker.display());
     let missing = root.at("tools").join("nope.exe").display().to_string();
     let missing_script = root.at("tools").join("nope.cmd").display().to_string();
@@ -612,6 +636,9 @@ fn a_command_script_never_runs_its_arguments() {
         (&script, "C:\\two words\\"),
         (&missing, "x"),
         (&missing_script, "x"),
+        (&name, "%PATH%"),
+        (&name, quoted.as_str()),
+        (&here, "x"),
     ] {
         for start in [
             &["new-tab", "-t", "=work", "-d"][..],
@@ -638,8 +665,9 @@ fn a_command_script_never_runs_its_arguments() {
     if after.len() != before {
         failed.push(format!("panes were left: {after:?}"));
     }
-    if said.exists() || marker.exists() {
-        failed.push("a refused argument was run".to_owned());
+    let ran = [&said, &by_name, &marker, &root.at("work").join("said.txt")];
+    if let Some(p) = ran.iter().find(|p| p.exists()) {
+        failed.push(format!("something refused was run: {}", p.display()));
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
@@ -657,11 +685,13 @@ fn the_agents_plugin_in_the_session_daemon() {
     assert_eq!((r.code, r.state().as_str()), (4, "no-daemon"), "{r}");
 
     // `claude.exe` is a command interpreter under that name, waiting at its
-    // prompt; `codex.cmd` is what npm would install.
+    // prompt; `codex.cmd` is what npm would install, with a script for
+    // other systems beside it, and is started by its name.
     let claude = root.at("tools").join("claude.exe");
     std::fs::copy(cmd_exe(), &claude).expect("claude.exe");
     let codex = root.at("tools").join("codex.cmd");
     std::fs::write(&codex, "@ping -n 600 127.0.0.1 >nul\r\n").expect("codex.cmd");
+    std::fs::write(codex.with_extension(""), "#!/bin/sh\n").expect("codex");
     root.start("work");
     let (work, sub) = (root.at("work"), root.at(r"work\sub"));
     let tab = |dir: &Path, program: &[&str]| {
@@ -672,7 +702,7 @@ fn the_agents_plugin_in_the_session_daemon() {
         root.done(&line)["pane"].as_u64().expect("a pane")
     };
     let first = tab(&work, &[&claude.display().to_string(), "/d"]);
-    tab(&sub, &[&codex.display().to_string()]);
+    let second = tab(&sub, &["codex", "two words"]);
 
     let find = |r: &Ran, agent: &str| {
         r.lines()
@@ -728,6 +758,20 @@ fn the_agents_plugin_in_the_session_daemon() {
         SLOW,
         || {
             let run = find(&root.ctl(&ask), "claude")?;
+            (run["state"] == "ended").then_some(run)
+        },
+        || format!("{}\n{}", root.ctl(&ask), root.plugin_logs()),
+    );
+    println!("OBSERVED: {ended}");
+    assert!(ended["ended_ms"].is_u64(), "{ended}");
+    let still = find(&root.ctl(&ask), "codex").expect("the other run");
+    assert_ne!(still["state"], "ended", "{still}");
+    root.done(&["kill", "-t", &format!("%{second}"), "-y", "--json"]);
+    let ended = until(
+        "the end of the script's run",
+        SLOW,
+        || {
+            let run = find(&root.ctl(&ask), "codex")?;
             (run["state"] == "ended").then_some(run)
         },
         || format!("{}\n{}", root.ctl(&ask), root.plugin_logs()),
