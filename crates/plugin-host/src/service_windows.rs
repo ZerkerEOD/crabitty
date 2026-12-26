@@ -266,43 +266,6 @@ fn set_inherit(h: &impl AsRawHandle, on: bool) -> std::io::Result<()> {
     }
 }
 
-/// A job object that holds a brokered program and what it starts, so that
-/// all of it can be ended at a timeout. It sets no limit: programs that
-/// outlive the one asked for (as on the other systems) go on when the job's
-/// handle closes.
-pub(crate) struct ProgramJob(OwnedHandle);
-
-impl ProgramJob {
-    /// A job holding `child`; everything it starts from now on is in it.
-    pub(crate) fn holding(child: &std::process::Child) -> std::io::Result<Self> {
-        // SAFETY: no security attributes, no name; returns a new handle or 0.
-        let job = unsafe { CreateJobObjectW(null(), null()) };
-        if job.is_null() {
-            return Err(last_error("CreateJobObjectW"));
-        }
-        // SAFETY: a new handle owned by us alone.
-        let job = unsafe { OwnedHandle::from_raw_handle(job as RawHandle) };
-        // SAFETY: a live job handle, and the handle of a process we
-        // started, which `child` keeps open during the call.
-        let ok = unsafe {
-            AssignProcessToJobObject(
-                job.as_raw_handle() as HANDLE,
-                child.as_raw_handle() as HANDLE,
-            )
-        };
-        if ok == 0 {
-            return Err(last_error("AssignProcessToJobObject"));
-        }
-        Ok(Self(job))
-    }
-
-    /// Ends every process in it.
-    pub(crate) fn end(&self) {
-        // SAFETY: the job handle is live and owned by this struct.
-        unsafe { TerminateJobObject(self.0.as_raw_handle() as HANDLE, 1) };
-    }
-}
-
 struct WinChild {
     process: OwnedHandle,
     job: OwnedHandle,
@@ -706,38 +669,6 @@ mod tests {
         sorted.sort();
         assert_eq!(names, sorted);
         assert!(names.iter().any(|n| n == "ZZ_RPC_HANDLES"));
-    }
-
-    /// Broken, a timeout would end only the program itself and leave what
-    /// it started running (git and ssh start helpers).
-    #[test]
-    fn ending_a_program_job_ends_what_the_program_started() {
-        use std::os::windows::process::CommandExt as _;
-        let sys = std::env::var_os("SystemRoot")
-            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
-            .join("System32");
-        // The command interpreter starts a second one, which says so and
-        // then waits a minute (`ping`), holding the pipe open.
-        let mut child = std::process::Command::new(sys.join("cmd.exe"))
-            .raw_arg(r#"/d /s /c "cmd.exe /d /c "echo x& ping.exe -n 60 127.0.0.1"""#)
-            .env("PATH", &sys)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            // CREATE_NO_WINDOW.
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .unwrap();
-        let job = ProgramJob::holding(&child).unwrap();
-        let mut out = child.stdout.take().unwrap();
-        // The first byte says that the second one runs.
-        let mut first = [0u8; 1];
-        std::io::Read::read_exact(&mut out, &mut first).unwrap();
-        let t = std::time::Instant::now();
-        job.end();
-        // The pipe ends only when nobody holds it any more.
-        std::io::copy(&mut out, &mut std::io::sink()).unwrap();
-        assert!(t.elapsed() < std::time::Duration::from_secs(20));
-        let _ = child.wait();
     }
 
     #[test]

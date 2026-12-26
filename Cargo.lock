@@ -971,6 +971,7 @@ dependencies = [
  "crabitty-config",
  "crabitty-core",
  "crabitty-gitread",
+ "crabitty-hoststat",
  "crabitty-keychain",
  "crabitty-plugin-api",
  "crabitty-plugin-package",

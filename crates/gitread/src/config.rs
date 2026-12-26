@@ -216,6 +216,9 @@ enum Rule {
     Any,
     /// The address of a repository ([`plain_address`]).
     Address,
+    /// The address of a submodule: judged by the rule for reading also
+    /// before a fetch, which never contacts a submodule.
+    SubmoduleAddress,
     /// A remote's refspec: anything for reading; for fetching it must
     /// write under `refs/remotes/` only.
     Refspec,
@@ -375,7 +378,7 @@ const PLAIN: &[(&str, Sub, &[&str], Rule)] = &[
     // Submodules: every run ignores them, and `submodule.recurse` is not
     // here. The word `update` may be a command line (`!…`), so only git's
     // own words pass.
-    ("submodule", Sub::Any, &["url"], Rule::Address),
+    ("submodule", Sub::Any, &["url"], Rule::SubmoduleAddress),
     (
         "submodule",
         Sub::Any,
@@ -642,6 +645,7 @@ impl Rule {
         match self {
             Self::Any => true,
             Self::Address => value.is_some_and(|v| plain_address(v, allow_fetch)),
+            Self::SubmoduleAddress => value.is_some_and(|v| plain_address(v, false)),
             Self::Refspec => {
                 !allow_fetch
                     || value.is_some_and(|v| v.split_whitespace().eq([v]) && remote_only(v))

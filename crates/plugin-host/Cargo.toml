@@ -19,9 +19,11 @@ crabitty-brand = { version = "0.0.0", path = "../brand" }
 crabitty-config = { version = "0.0.0", path = "../config" }
 crabitty-core = { version = "0.0.0", path = "../core" }
 # The branch state of a pane's folder (`git.pane-state`, API 1.8): the one
-# place that decides whether git may run in a repository, and runs it. A
-# workspace crate without dependencies of its own.
+# place that decides whether git may run in a repository, and runs it.
 crabitty-gitread = { version = "0.0.0", path = "../gitread" }
+# A brokered program ends with everything it started (`tree`): a process
+# group, or a job on Windows. Already in the graph through the line above.
+crabitty-hoststat = { version = "0.0.0", path = "../hoststat" }
 crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }

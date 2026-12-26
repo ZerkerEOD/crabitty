@@ -40,6 +40,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crabitty_hoststat::tree::{self, Tree};
 use crabitty_plugin_api::{Capability, GrantMode, PluginKind, TrustLevel};
 use crabitty_plugin_package::store::Layout;
 use crabitty_plugin_rpc::api::{
@@ -1020,19 +1021,12 @@ fn run(
     c.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP.
-        c.creation_flags(0x0800_0000 | 0x0000_0200);
-    }
+    // The program with everything it starts, so that a timeout ends all
+    // of it: a process group, or on Windows a job that holds the program
+    // before it runs its first instruction.
+    tree::prepare(&mut c);
     let mut child = c.spawn()?;
-    let tree = Tree::of(&child);
+    let tree = Tree::hold(&mut child)?;
     let mut input = child.stdin.take();
     // Not waited for: a descendant that keeps the pipe open and never
     // reads it must not hold the plugin's call.
@@ -1109,41 +1103,6 @@ fn run(
         stderr,
         timed_out,
     })
-}
-
-/// A started program with everything it starts: its process group on Unix
-/// (it was started as the group's leader), a job object on Windows. The
-/// job takes the program in just after it started; what the program had
-/// already started by then is not in it (a few microseconds, before its
-/// own first instructions as a rule).
-struct Tree {
-    #[cfg(windows)]
-    job: Option<crate::service_windows::ProgramJob>,
-}
-
-impl Tree {
-    #[cfg_attr(not(windows), allow(unused_variables))]
-    fn of(child: &std::process::Child) -> Self {
-        Self {
-            #[cfg(windows)]
-            job: crate::service_windows::ProgramJob::holding(child).ok(),
-        }
-    }
-
-    /// Ends all of it.
-    fn end(&self, child: &mut std::process::Child) {
-        #[cfg(unix)]
-        {
-            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(job) = &self.job {
-            job.end();
-        }
-        let _ = child.kill();
-    }
 }
 
 #[cfg(test)]

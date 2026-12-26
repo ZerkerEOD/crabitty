@@ -234,6 +234,27 @@ fn a_fetch_is_held_to_stricter_rules() {
     }
 }
 
+/// Broken, a repository with a submodule reached over plain http or a path
+/// could not be fetched although a fetch never contacts a submodule, or a
+/// submodule's address that names a program would pass.
+#[test]
+fn a_submodules_address_is_judged_as_for_reading_also_before_a_fetch() {
+    for (url, plain) in [
+        ("https://example.org/lib.git", true),
+        ("http://example.org/lib.git", true),
+        ("git://example.org/lib.git", true),
+        ("file:///srv/lib.git", true),
+        ("../lib", true),
+        ("ext::sh -c x", false),
+        ("-oProxyCommand=x", false),
+        ("", false),
+    ] {
+        let text = format!("[submodule \"lib\"]\n\turl = \"{url}\"\n");
+        assert_eq!(reading(&text) == Judgement::Plain, plain, "{url}");
+        assert_eq!(fetching(&text) == Judgement::Plain, plain, "{url}");
+    }
+}
+
 /// Broken, the parser would read a key git reads as another one, and the
 /// judgement would be about a different file than git's.
 #[test]
