@@ -298,6 +298,19 @@ impl Geo {
                 let c = (self.mid(0.82), self.mid(0.18));
                 dist(x, y, c) <= 0.18f32.min(1.0 - c.0).min(c.1)
             }
+            ChromeIcon::Branch => {
+                // A trunk between two dots, and a third dot beside it whose
+                // line comes straight down, then slants into the trunk.
+                let (l, r) = (self.mid(0.26), self.mid(0.76));
+                let dot = 0.15;
+                let (top, side, bottom) = (0.17, 0.27, 0.83);
+                dist(x, y, (l, top)) <= dot
+                    || dist(x, y, (l, bottom)) <= dot
+                    || dist(x, y, (r, side)) <= dot
+                    || seg(x, y, (l, top), (l, bottom)) <= h
+                    || seg(x, y, (r, side), (r, 0.46)) <= h
+                    || seg(x, y, (r, 0.46), (l, 0.68)) <= h
+            }
         }
     }
 }
@@ -306,7 +319,7 @@ impl Geo {
 mod tests {
     use super::*;
 
-    const ALL: [ChromeIcon; 21] = [
+    const ALL: [ChromeIcon; 22] = [
         ChromeIcon::Close,
         ChromeIcon::Maximize,
         ChromeIcon::Restore,
@@ -328,10 +341,11 @@ mod tests {
         ChromeIcon::Lock,
         ChromeIcon::Alert,
         ChromeIcon::Badge,
+        ChromeIcon::Branch,
     ];
 
     /// The icons of the status pills.
-    const STATUS: [ChromeIcon; 11] = [
+    const STATUS: [ChromeIcon; 12] = [
         ChromeIcon::Check,
         ChromeIcon::Cross,
         ChromeIcon::Robot,
@@ -343,6 +357,7 @@ mod tests {
         ChromeIcon::Lock,
         ChromeIcon::Alert,
         ChromeIcon::Badge,
+        ChromeIcon::Branch,
     ];
 
     /// The sides and strokes the pills draw at the usual scales (the
@@ -524,6 +539,33 @@ mod tests {
             let cross = ink(icon_mask(ChromeIcon::Cross, side, stroke));
             let close = ink(icon_mask(ChromeIcon::Close, side, stroke));
             assert!(cross > close, "{side}: cross {cross}, close {close}");
+        }
+    }
+
+    /// The branch icon keeps its three dots apart and its trunk whole at
+    /// every pill size. If a dot ran into another, or the trunk broke, it
+    /// would read as a blot or as two loose marks.
+    #[test]
+    fn the_branch_shows_three_dots_and_a_trunk() {
+        for (side, stroke) in PILL_SIZES {
+            let m = icon_mask(ChromeIcon::Branch, side, stroke);
+            let px = |v: f32| (v * f32::from(side)) as u16;
+            let trunk = px(0.26);
+            for y in px(0.17)..=px(0.83) {
+                assert!(
+                    at(&m, side, trunk, y) >= 128,
+                    "the trunk breaks at {y} of {side}"
+                );
+            }
+            // The dot beside the trunk is there, with a gap between them.
+            assert!(at(&m, side, px(0.76), px(0.27)) >= 200, "{side}");
+            let row = px(0.27);
+            assert!(
+                (trunk..px(0.76)).any(|x| at(&m, side, x, row) == 0),
+                "the dots run together at {side}"
+            );
+            // Nothing beside the foot of the trunk.
+            assert_eq!(at(&m, side, px(0.76), px(0.9)), 0, "{side}");
         }
     }
 
