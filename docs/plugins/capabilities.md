@@ -16,7 +16,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | Capability | Lets the plugin | Functions | Risk |
 |---|---|---|---|
 | `ui.notify` | show desktop notifications (through the terminal's notification policy and rate limit; attributed to the plugin) | `ui.notify` | low |
-| `ui.status` | fill the status items its manifest declares, and (API 1.7) name an icon for each from the terminal's list | `ui.set-status`, `ui2.set-status-icon` | low |
+| `ui.status` | fill the status items its manifest declares, and (API 1.7) name an icon for each from the terminal's list | `ui.set-status`, `ui2.set-status-icon`, (API 1.8) `ui3.set-status-icon` | low |
 | `ui.prompt` | ask confirm, text and pick questions | `ui.open-prompt`, `ui.close-prompt` | low |
 | `ui.panel` | open the panels its manifest declares | `ui.show-*-panel`, `ui.close-panel` | low |
 | `ui.file-dialog` | ask the user for a file, and read or write that one file | `ui.choose-file`, `files.*` | low |
@@ -29,13 +29,13 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `pty.write` | type or paste into panes **this plugin opened** | `terminal.send-text` | high, indicator |
 | `pty.write:any` | type or paste into any pane | `terminal.send-text` | high, indicator; never for unsigned or signed plugins |
 | `pane.open` | open tabs, splits and windows from profiles | `terminal.open` with a profile | medium |
-| `pane.open:<exe>,...` | also open panes running these programs (by basename), never through a shell; (API 1.6) with `ssh`, panes that connect to a host by its ssh alias, the program built by the terminal (with `wsl` too, from a WSL distribution) | `terminal.open` with `argv`, `terminal3.open-ssh` | medium |
+| `pane.open:<exe>,...` | also open panes running these programs, never through a shell added by the host. **Such a program runs as the user, outside the plugin's sandbox.** A plugin that does not come with the terminal names a program without a folder, and it is looked up on the user's `PATH`; (API 1.8) a plugin that comes with the terminal can open its own program; (API 1.6) with `ssh`, panes that connect to a host by its ssh alias, the program built by the terminal (with `wsl` too, from a WSL distribution) | `terminal.open` with `argv`, `windows.open-window` with `argv`, `own-program.open`, `terminal3.open-ssh` | medium |
 | `profiles` | contribute profiles to the new-tab menu (each profile's program must be on `pane.open:`; (API 1.6) a profile with ssh facts needs `pane.open:ssh`) | `profiles.set-profiles`, `profiles2.set-profiles` | medium |
 | `secrets` | store secrets in the OS keychain under this plugin's own namespace | `secrets.*` | medium |
 | `net:<pattern>,...` | HTTPS requests to URLs matching the patterns, made by the host | `net.fetch` | medium |
 | `fs.read:<glob>,...` | (service plugins) read matching files, opened by the host; list the matching names of a folder, also (API 1.5) with each entry's kind, size and time, newest first | `fs.open` (read), `fs.stat`, `fs.list-dir`, `fs2.list-dir-timed` | high |
 | `fs.write:<glob>,...` | (service plugins) write matching files | `fs.open` (write, append), `fs.replace` | high |
-| `process.spawn:<prog>,...` | (service plugins) have the host run these programs with checked arguments | `process.run` | high; never for unsigned or signed plugins |
+| `process.spawn:<prog>,...` | (service plugins) have the host run these programs with checked arguments; (API 1.8) `git` only for the state of the repository a pane's folder is in, whatever folder that is, never with arguments | `process.run`; `git.pane-state` (`git`, with `terminal.info`) | high; never for unsigned or signed plugins |
 | `agent.sock` | (service plugins) programs the host runs for it may use the SSH agent | - | high; bundled only |
 | `events.read:<pattern>,...` | (API 1.1) subscribe to bus events whose types the patterns cover (`command.*` covers `command.finished`; at most 32 patterns per subscription) | `events2.subscribe`; `onEvent:<pattern>` | medium; high, indicator, for patterns reaching `command.*` or `output.*` |
 | `events.emit` | (API 1.1) raise events `plugin:<own id>/<name>`: a JSON object of at most 4 KiB, every field marked untrusted, at most 10 per second | `events2.emit` | low |
@@ -80,6 +80,14 @@ A program named in `pane.open:` is matched by its basename as its system compare
 Windows the case of letters does not matter and a trailing `.exe` is optional, so
 `pane.open:wsl` covers `wsl.exe`; on Linux and macOS the name has to be the same, letter for
 letter.
+
+What runs in a pane is not in the plugin's sandbox: it runs as the user, like anything typed into
+a shell, and the install dialog says so. So a plugin that does not come with the terminal can only
+name a program, never a file: in `terminal.open`, `windows.open-window` and `set-profiles` an
+`argv[0]` with `/`, `\` or `:` in it, or one that starts with a dot, is refused with `invalid`, and
+the variables a contributed profile sets may not include `PATH`, `PATHEXT` or a name starting with
+`LD_` or `DYLD_`. The name is looked up on the user's `PATH`. The capability log keeps `argv[0]` as
+it was given, refused ones included.
 
 `terminal3.open-ssh` (API 1.6) needs `pane.open:ssh`; command marks sent to the host are
 honoured only for plugins that come with the terminal, any other plugin's pane connects plainly.
@@ -203,6 +211,7 @@ these capabilities only for what the plugin is for.
 ## Ask for little
 
 - Prefer `pty.write` (panes you opened) over `pty.write:any`.
-- Scope `pane.open:` to the programs you start and `net:` to the exact host and path prefix.
+- Scope `pane.open:` to the programs you start (a shell or an interpreter there can run anything as
+  the user) and `net:` to the exact host and path prefix.
 - Do not subscribe to `output` or `commands` to compute something `terminal.info` already gives.
 - Keep secrets in `secrets`, never in `storage` or settings.
