@@ -7,7 +7,7 @@
 //! What it exposes, and nothing else: the window's id, whether it is a
 //! session window, how many tabs it has and which is selected, where the
 //! strip and each shown tab are (client pixels), where each status pill is
-//! and the text it draws, the ids of its panes and
+//! with the text it draws and its whole text, the ids of its panes and
 //! the rows of the focused pane; for the pointer test
 //! (`tests/pointer_focus_e2e.rs`) also whether the window has the
 //! keyboard, the scale, whether focus follows the pointer, which pane has
@@ -44,9 +44,9 @@ pub(crate) struct Facts {
     pub strip: [u32; 4],
     /// Each shown tab: its place among the tabs, its id, its box.
     pub shown: Vec<(usize, u64, [u32; 4])>,
-    /// Each status pill the strip shows: its box and the text drawn, which
-    /// is cut where the strip is short.
-    pub pills: Vec<([u32; 4], String)>,
+    /// Each status pill the strip shows: its box, the text drawn, which is
+    /// cut where the strip is short, and its whole text.
+    pub pills: Vec<([u32; 4], String, String)>,
     /// The panes of its tabs.
     pub panes: Vec<u64>,
     /// The focused pane's rows.
@@ -88,8 +88,9 @@ pub(crate) fn text(f: &Facts) -> String {
     for (i, id, r) in &f.shown {
         out.push_str(&format!("tab {i} {id} {}\n", rect(*r)));
     }
-    for (r, label) in &f.pills {
+    for (r, label, whole) in &f.pills {
         out.push_str(&format!("pill {} {}\n", rect(*r), one_line(label)));
+        out.push_str(&format!("whole {}\n", one_line(whole)));
     }
     let panes: Vec<String> = f.panes.iter().map(u64::to_string).collect();
     out.push_str(&format!("panes {}\n", panes.join(",")));
@@ -139,6 +140,7 @@ pub(crate) fn facts(t: &crabitty_core::TerminalWindow, keyboard: bool) -> Facts 
     let tabs = t.tabs();
     let active = t.active_tab();
     let layout = t.strip_layout();
+    let model = t.chrome_model();
     let shown = layout
         .tabs
         .iter()
@@ -164,7 +166,10 @@ pub(crate) fn facts(t: &crabitty_core::TerminalWindow, keyboard: bool) -> Facts 
             .status
             .iter()
             .zip(&layout.status_labels)
-            .map(|((_, r), label)| (*r, label.clone()))
+            .map(|((i, r), label)| {
+                let whole = model.status.get(*i).map(|s| s.text.clone());
+                (*r, label.clone(), whole.unwrap_or_default())
+            })
             .collect(),
         panes: t.pane_ids().into_iter().map(|p| p.0).collect(),
         rows,
@@ -231,7 +236,11 @@ mod tests {
             active: Some(1),
             strip: [0, 0, 800, 36],
             shown: vec![(0, 11, [10, 0, 120, 36]), (1, 12, [130, 0, 120, 36])],
-            pills: vec![([600, 0, 90, 36], "win\u{2026}ll ~1".into())],
+            pills: vec![(
+                [600, 0, 90, 36],
+                "win\u{2026}ll ~1".into(),
+                "winmark-pill ~1".into(),
+            )],
             panes: vec![3, 4],
             rows: vec!["PS C:\\> echo\r\nok".into()],
             keyboard: true,
@@ -255,6 +264,7 @@ mod tests {
                 "tab 0 11 10 0 120 36",
                 "tab 1 12 130 0 120 36",
                 "pill 600 0 90 36 win\u{2026}ll ~1",
+                "whole winmark-pill ~1",
                 "panes 3,4",
                 "row PS C:\\> echo  ok",
                 "keyboard true",

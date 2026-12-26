@@ -222,7 +222,8 @@ repository.
 - It follows the focused pane and is read again every five seconds, only in the window you use. A
   repository that takes git long to read is asked for less often.
 - A pane has to report its folder, which shell integration does. A pane in no repository, or in a
-  folder of another computer, has no mark.
+  folder of another computer, has no mark. On Windows, PowerShell reports its folder; the Command
+  Prompt (`cmd.exe`) has no shell integration, so a pane that runs it has no mark.
 - For a repository that asks first, only the branch is shown; the reason is in the text under the
   pointer. Trusting it on the screen does not change that: the mark never has git run there.
 - "Show the branch in the tab bar" switches it off. Nothing is then read for it.

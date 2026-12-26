@@ -222,7 +222,8 @@ impl Sandbox {
         ]
     }
 
-    /// What the plugins did, for a failure's message.
+    /// What the plugins did (their logs and the log of uses), for a
+    /// failure's message.
     fn logs(&self) -> String {
         fn walk(dir: &Path, out: &mut String) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -475,8 +476,10 @@ struct Report {
     tabs_end: i32,
     /// The box of the first pane shown.
     pane: [i32; 4],
-    /// The texts the strip's pills draw.
-    pills: Vec<String>,
+    /// The strip's pills: the text drawn and the whole text.
+    pills: Vec<(String, String)>,
+    /// The report's own lines about the strip and what is in it.
+    strip_lines: Vec<String>,
     rows: Vec<String>,
 }
 
@@ -494,6 +497,9 @@ impl Report {
         for l in text.lines() {
             let (k, v) = l.split_once(' ').unwrap_or((l, ""));
             let f: Vec<&str> = v.split(' ').collect();
+            if matches!(k, "strip" | "tab" | "pill" | "whole") {
+                r.strip_lines.push(l.to_owned());
+            }
             match k {
                 "tabs" => r.tabs = v.parse().unwrap_or(0),
                 "strip" => r.strip = four(&f),
@@ -502,7 +508,12 @@ impl Report {
                     r.tabs_end = r.tabs_end.max(b[0] + b[2]);
                 }
                 "pane" if f.len() == 9 && r.pane == [0; 4] => r.pane = four(&f[1..5]),
-                "pill" if f.len() >= 5 => r.pills.push(f[4..].join(" ")),
+                "pill" if f.len() >= 5 => r.pills.push((f[4..].join(" "), String::new())),
+                "whole" => {
+                    if let Some(p) = r.pills.last_mut() {
+                        p.1 = v.to_owned();
+                    }
+                }
                 "row" => r.rows.push(v.to_owned()),
                 _ => {}
             }
@@ -512,6 +523,23 @@ impl Report {
 
     fn has(&self, text: &str) -> bool {
         self.rows.iter().any(|r| r.contains(text))
+    }
+
+    /// The text the branch's pill draws, when the strip shows it.
+    fn branch(&self) -> Option<&str> {
+        self.pills
+            .iter()
+            .find(|(_, whole)| whole.starts_with(BRANCH))
+            .map(|(drawn, _)| drawn.as_str())
+    }
+
+    /// The strip and the pane's rows, for the log and a failure's message.
+    fn told(&self) -> String {
+        let rows: Vec<&String> = self.rows.iter().filter(|r| !r.is_empty()).collect();
+        format!(
+            "the strip:\n  {}\nthe pane's rows: {rows:#?}",
+            self.strip_lines.join("\n  ")
+        )
     }
 }
 
@@ -697,7 +725,7 @@ fn the_plugin_in_a_window() {
     let child = Command::new(program)
         .arg("--new-instance")
         .envs(sandbox.vars())
-        .current_dir(sandbox.repository())
+        .current_dir(&sandbox.root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -722,16 +750,36 @@ fn the_plugin_in_a_window() {
     ready.expect("PowerShell's prompt in the first window");
     let mut failed: Vec<String> = Vec::new();
 
+    // Into the repository, as a person goes there: a window's first shell
+    // starts in the home folder, wherever the program was started from.
+    type_text(hwnd, &format!("cd '{}'\r", sandbox.repository().display()));
+    // The prompt may be longer than a row; the typed line has no `>`.
+    let there = desk.wait(WAIT, |r| r.rows.concat().contains(r"code\alpha>"));
+    println!(
+        "OBSERVED: the prompt is in the repository: {}",
+        there.is_ok()
+    );
+    if let Err(r) = &there {
+        failed.push(format!("cd did not reach the repository\n{}", r.told()));
+    }
+
     // The branch in the strip.
     let started = Instant::now();
-    let mark = until(SLOW, || desk.find_mark());
+    let shown = desk.wait(SLOW, |r| r.branch().is_some());
     println!(
-        "OBSERVED: the branch in the tab strip after {:?}: {mark:?}",
-        started.elapsed()
+        "OBSERVED: the strip has the branch after {:?}: {}, {}",
+        started.elapsed(),
+        shown.is_ok(),
+        desk.report().told()
     );
+    let mark = shown
+        .ok()
+        .and_then(|_| until(Duration::from_secs(30), || desk.find_mark()));
+    println!("OBSERVED: the tooltip of the branch: {mark:?}");
     match mark {
         None => failed.push(format!(
-            "no tooltip in the strip names the branch\n{}",
+            "no tooltip in the strip names the branch\n{}\nthe plugins' logs:\n{}",
+            desk.report().told(),
             sandbox.logs()
         )),
         Some(((x, y), _)) => {
@@ -743,29 +791,64 @@ fn the_plugin_in_a_window() {
         }
     }
 
-    // The window made narrower step by step: before the branch has no room
-    // at all, the strip draws it cut in the middle.
-    if let Some((width, height)) = size(hwnd) {
-        let cut = (1..=(width - 200) / 10).find_map(|n| {
-            resize(hwnd, width - 10 * n, height);
+    // The window made narrower step by step from a width at which the
+    // branch is whole: before it has no room at all, the strip draws it cut
+    // in the middle.
+    if let Some((first, height)) = size(hwnd) {
+        let whole = |r: &Report| r.branch().is_some_and(|b| b.starts_with(BRANCH));
+        let mut width = first;
+        let mut from = desk.wait(Duration::from_secs(20), whole);
+        while from.is_err() && width < first + 400 {
+            width += 100;
+            resize(hwnd, width, height);
+            from = desk.wait(Duration::from_secs(3), whole);
+        }
+        println!(
+            "OBSERVED: the branch is whole at {width} (the window was {first}): {}, {}",
+            from.is_ok(),
+            desk.report().told()
+        );
+        let mut at = width;
+        let mut cut = None;
+        while from.is_ok() && cut.is_none() && at > 200 {
+            at -= 10;
+            resize(hwnd, at, height);
             std::thread::sleep(Duration::from_millis(150));
             let r = desk.report();
-            let label = r.pills.iter().find(|p| {
-                p.split_once('\u{2026}').is_some_and(|(a, b)| {
-                    a.len() + b.len() >= 2 && BRANCH.starts_with(a) && BRANCH.ends_with(b)
-                })
-            })?;
-            Some((width - 10 * n, label.clone()))
-        });
-        println!("OBSERVED: narrowed from {width}, the branch is drawn as {cut:?}");
+            let Some(label) = r.branch().filter(|b| !b.starts_with(BRANCH)) else {
+                continue;
+            };
+            let word = label.split(' ').next().unwrap_or_default();
+            let of_it = word.split_once('\u{2026}').is_some_and(|(a, b)| {
+                a.len() + b.len() >= 2 && BRANCH.starts_with(a) && BRANCH.ends_with(b)
+            });
+            if of_it {
+                cut = Some((at, label.to_owned()));
+            }
+        }
+        println!(
+            "OBSERVED: narrowed to {at}, the branch is drawn as {cut:?}, {}",
+            desk.report().told()
+        );
         let tip = cut.as_ref().and_then(|_| desk.find_mark());
         println!("OBSERVED: the tooltip of the cut branch: {tip:?}");
-        if cut.is_none() {
-            failed.push("a narrow window never drew the branch cut".to_owned());
+        if from.is_err() {
+            failed.push(format!(
+                "the branch is not whole in a window {width} wide\n{}",
+                desk.report().told()
+            ));
+        } else if cut.is_none() {
+            failed.push(format!(
+                "a narrow window never drew the branch cut\n{}",
+                desk.report().told()
+            ));
         } else if tip.is_none() {
-            failed.push("the cut branch has no tooltip that names it".to_owned());
+            failed.push(format!(
+                "the cut branch has no tooltip that names it\n{}",
+                desk.report().told()
+            ));
         }
-        resize(hwnd, width, height);
+        resize(hwnd, first, height);
         std::thread::sleep(Duration::from_millis(500));
     } else {
         failed.push("the window's size was not read".to_owned());
