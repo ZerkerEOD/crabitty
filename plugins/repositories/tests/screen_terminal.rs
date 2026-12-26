@@ -141,6 +141,25 @@ fn a_shell_killed_here_does_not_stop_the_screen() {
     ended(&p);
 }
 
+/// Broken, a press on the branch in the tab bar opens the screen on the
+/// wrong row: the terminal says the real path of the repository, and the
+/// location in the settings is a link to its folder.
+#[cfg(unix)]
+#[test]
+fn it_opens_on_the_repository_when_the_location_is_a_link() {
+    let private = filled("link", "");
+    let real = private.root.join("code");
+    let link = private.root.join("short");
+    std::os::unix::fs::symlink(&real, &link).expect("a link");
+    private.config(&[&link], "", false);
+    let at = real.join("group").join("beta");
+    let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
+    p.shows("NAME");
+    p.selected("beta");
+    p.typed("q");
+    ended(&p);
+}
+
 /// The request files anywhere below `dir`.
 fn requests(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();

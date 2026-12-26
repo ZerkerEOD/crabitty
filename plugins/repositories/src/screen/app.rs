@@ -19,6 +19,7 @@ use super::draw::{self, Areas};
 use super::open::{Place, Places, What};
 use super::request::Back;
 use super::rows::{self, Filter, Row};
+use super::spelling::Wanted;
 use super::text;
 use super::view_state::{Sort, ViewState};
 use crate::model::{Activity, Details, Node, NodeId, NodeKind, ReadState, Shared, SourceState};
@@ -210,7 +211,7 @@ pub struct App {
     pub(super) cursor: usize,
     pub(super) top: usize,
     /// A folder to go to as soon as its row is there.
-    at: Option<PathBuf>,
+    at: Option<Wanted>,
     /// The person asked for that folder (it is not only remembered).
     at_asked: bool,
     /// The folder asked for is in no location: to be said.
@@ -287,7 +288,7 @@ impl App {
             rows: Vec::new(),
             cursor: 0,
             top: 0,
-            at,
+            at: at.map(Wanted::new),
             at_asked,
             not_found: None,
             details: None,
@@ -400,6 +401,11 @@ impl App {
                 .collect();
             self.effects.push(Effect::Address(folders));
         }
+    }
+
+    /// Which places things can open in changed.
+    pub fn set_places(&mut self, places: Places) {
+        self.places = places;
     }
 
     /// Whether git knows the person's address.
@@ -676,22 +682,15 @@ impl App {
     /// Goes to the folder asked for at the start, opening what holds it; the
     /// wish stays until its own row is there or the folders are read.
     fn go_when_there(&mut self) {
-        let Some(want) = self.at.clone() else { return };
-        if self.snap.nodes.is_empty() {
-            if !self.snap.reading && self.snap.read_at_ms.is_some() {
+        let Some(wanted) = &mut self.at else { return };
+        let Some((id, exact)) = wanted.row(&self.snap) else {
+            let read = !self.snap.nodes.is_empty() || self.snap.read_at_ms.is_some();
+            if read && !self.snap.reading {
+                self.not_found = self.at_asked.then(|| wanted.folder.clone());
                 self.at = None;
-                self.not_found = self.at_asked.then_some(want);
-            }
-            return;
-        }
-        let Some(id) = rows::nearest(&self.snap, &want) else {
-            if !self.snap.reading {
-                self.at = None;
-                self.not_found = self.at_asked.then_some(want);
             }
             return;
         };
-        let exact = rows::get(&self.snap, id).is_some_and(|n| n.path == want);
         self.reveal(id);
         if exact || !self.snap.reading {
             self.at = None;

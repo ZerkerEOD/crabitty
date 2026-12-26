@@ -288,7 +288,7 @@ impl Openers {
     pub fn places(&self) -> Places {
         let session = if self.session.is_none() {
             Some("This pane is not in a session, so it has no tabs and splits to add to.".into())
-        } else if self.product.session.is_none() {
+        } else if self.product.session.is_none() && self.product.launcher.is_none() {
             Some("The program that opens tabs and splits was not found.".into())
         } else {
             None
@@ -420,26 +420,16 @@ impl Openers {
         }
         let mut args: Vec<OsString> = Vec::new();
         let mut words = |w: &[&str]| args.extend(w.iter().map(OsString::from));
-        let opener = match place {
-            Place::Window => {
-                words(&["new", "--window"]);
-                &self.product.launcher
-            }
-            Place::Tab => {
-                words(&["ctl", "new-tab"]);
-                &self.product.session
-            }
+        match place {
+            Place::Window => words(&["new", "--window"]),
+            Place::Tab => words(&["new-tab"]),
             _ => {
                 let pane = self.session.as_ref().map_or("", |s| s.pane.as_str());
                 let target = format!("%{}", pane.trim_start_matches('%'));
                 let side = if place == Place::Beside { "-h" } else { "-v" };
-                words(&["ctl", "split", "-t", &target, side]);
-                &self.product.session
+                words(&["split", "-t", &target, side]);
             }
-        };
-        let opener = opener
-            .clone()
-            .ok_or_else(|| "The program that opens this was not found.".to_owned())?;
+        }
         args.push("-c".into());
         args.push(dir.as_os_str().to_owned());
         if place != Place::Window {
@@ -450,13 +440,46 @@ impl Openers {
             args.push(program.into_os_string());
             args.extend(rest);
         }
-        Ok(Plan::Run(Command {
-            program: opener,
+        let command = Command {
+            program: PathBuf::new(),
             args,
             dir: dir.to_owned(),
             place,
             done: format!("Opened {} in {name}.", what.label()),
-        }))
+        };
+        command
+            .through(&self.product)
+            .map(Plan::Run)
+            .ok_or_else(|| "The program that opens this was not found.".to_owned())
+    }
+}
+
+/// The word that makes the session program run a command of the product.
+const CONTROL: &str = "ctl";
+
+impl Command {
+    /// The same command run by the programs of `product`; `None` when it has
+    /// none for it. Tabs and splits are the session program's; the launcher
+    /// passes them on to the session program of its own build, which after
+    /// an update is the only way to find it from here (on Windows every
+    /// build has a folder of its own).
+    #[must_use]
+    pub fn through(&self, product: &Product) -> Option<Self> {
+        let words = self
+            .args
+            .iter()
+            .skip(usize::from(self.args.first().is_some_and(|a| a == CONTROL)))
+            .cloned();
+        let session = product.session.as_ref();
+        let (program, args) = match session.filter(|_| self.place != Place::Window) {
+            Some(s) => (s, std::iter::once(CONTROL.into()).chain(words).collect()),
+            None => (product.launcher.as_ref()?, words.collect()),
+        };
+        Some(Self {
+            program: program.clone(),
+            args,
+            ..self.clone()
+        })
     }
 }
 

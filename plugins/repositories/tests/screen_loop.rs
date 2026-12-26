@@ -162,6 +162,44 @@ fn a_folder_in_no_location_is_said() {
     assert_eq!(s.end(), Outcome::Left);
 }
 
+/// Broken, a press on the branch in the tab bar opens the screen on the
+/// wrong row with "in none of your locations": the terminal gives the real
+/// path, and the location is written through a link.
+#[cfg(unix)]
+#[test]
+fn a_folder_is_found_however_it_is_written() {
+    let scratch = Scratch::new("spelled");
+    let real = scratch.join("real");
+    std::fs::create_dir_all(real.join("shell/phone/src")).unwrap();
+    let link = scratch.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let opens = |location: &Path, more: Option<&Path>, at: PathBuf| {
+        let mut t = usual(location);
+        let mut folders = vec![location];
+        if let Some(m) = more {
+            t.add(None, NodeKind::Location, m);
+            folders.push(m);
+        }
+        let mut setup = Setup::new(settings(&folders), t.done());
+        setup.start.at = Some(at);
+        let s = setup.start();
+        s.selected("phone");
+        let said = s.rows().iter().any(|r| r.contains("in none of your"));
+        assert!(!said, "found and still said to be missing");
+        s.typed("q");
+        assert_eq!(s.end(), Outcome::Left);
+    };
+    // The location is a link, the folder is real, and below the repository.
+    opens(&link, None, real.join("shell/phone/src"));
+    opens(&link, None, real.join("shell/phone"));
+    // The other way round.
+    opens(&real, None, link.join("shell/phone"));
+    // Two locations hold it, and it is listed under the first.
+    let inner = scratch.join("inner");
+    std::os::unix::fs::symlink(real.join("shell"), &inner).unwrap();
+    opens(&real, Some(&inner), inner.join("phone"));
+}
+
 /// Broken, this shows find or a filter that leaves out what matches, keeps
 /// what does not, or cannot be taken back.
 #[test]
@@ -641,6 +679,46 @@ fn opening_in_tabs_splits_and_windows() {
     s.typed("\r");
     s.shows("! The tab did not open. It is full.");
     assert_eq!(lock(&s.outside.commands).len(), 6);
+    s.typed("q");
+    assert_eq!(s.end(), Outcome::Left);
+}
+
+/// Broken, a screen left open across an update opens no tab, split or window
+/// any more, or says nothing a person can act on.
+#[test]
+fn after_an_update_the_programs_are_looked_for_again() {
+    use std::sync::atomic::Ordering;
+    let s = usual_setup().start();
+    s.shows("tools");
+    let looked = |s: &Screen| s.outside.looked.load(Ordering::Relaxed);
+    *lock(&s.outside.gone) = vec!["/product/session".into(), "/product/launcher".into()];
+    // Nothing is found.
+    s.typed("\r");
+    s.shows("Close this screen and open it again.");
+    assert_eq!(looked(&s), 1);
+    // A new build of both.
+    lock(&s.outside.product).session = Some("/new/session".into());
+    lock(&s.outside.product).launcher = Some("/new/launcher".into());
+    s.typed("\r");
+    let first = s.command(1);
+    assert_eq!(first.program, Path::new("/new/session"));
+    assert_eq!(first.args[..2], ["ctl", "new-tab"]);
+    s.shows("Opened a shell in");
+    assert_eq!(looked(&s), 2);
+    // It is kept: no second look.
+    s.typed("e");
+    assert_eq!(s.command(2).program, Path::new("/new/session"));
+    s.shows("Opened your editor in");
+    assert_eq!(looked(&s), 2);
+    // Only the launcher is found from here: it passes the command on.
+    lock(&s.outside.gone).push("/new/session".into());
+    lock(&s.outside.product).session = None;
+    s.typed("\r");
+    let last = s.command(3);
+    assert_eq!(last.program, Path::new("/new/launcher"));
+    assert_eq!(last.args[..2], ["new-tab", "-c"]);
+    assert_eq!(looked(&s), 3);
+    s.shows("Opened a shell in");
     s.typed("q");
     assert_eq!(s.end(), Outcome::Left);
 }

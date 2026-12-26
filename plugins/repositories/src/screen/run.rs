@@ -17,10 +17,11 @@ use crabitty_tui::{InputDecoder, OuterCaps, OuterInput, Probe, ProbeState, encod
 
 use super::app::{App, Effect, Start};
 use super::open::{Openers, Plan};
-use super::outside::Outside;
+use super::outside::{Outside, run_or_look_again};
 use super::request::Request;
 use super::source::Source;
 use super::view_state::ViewState;
+use crate::product::Product;
 use crate::settings::Settings;
 use crate::store::Wake;
 
@@ -80,7 +81,9 @@ enum Ev {
     Resized,
     Wake,
     Settings,
-    Opened(Result<String, String>),
+    /// Something was opened or not, and the product's programs when they had
+    /// to be looked for again.
+    Opened(Result<String, String>, Option<Product>),
     /// Whether git knows the person's address.
     Address(bool),
 }
@@ -244,7 +247,7 @@ impl Loop {
             source,
             outside,
             watch,
-            openers,
+            mut openers,
             settings,
             notes,
             state_file,
@@ -396,7 +399,11 @@ impl Loop {
                     }
                     dirty = true;
                 }
-                Some(Ev::Opened(r)) => {
+                Some(Ev::Opened(r, product)) => {
+                    if let Some(p) = product {
+                        openers.product = p;
+                        app.set_places(openers.places());
+                    }
                     match r {
                         Ok(done) => app.say(done, false, now),
                         Err(why) => app.say(why, true, now),
@@ -468,8 +475,9 @@ impl Loop {
                             std::thread::Builder::new()
                                 .name("open".into())
                                 .spawn(move || {
-                                    let r = outside.run(&command).map(|()| command.done.clone());
-                                    let _ = tx.send(Ev::Opened(r));
+                                    let (r, product) = run_or_look_again(&*outside, &command);
+                                    let r = r.map(|()| command.done.clone());
+                                    let _ = tx.send(Ev::Opened(r, product));
                                 });
                         if started.is_err() {
                             app.say("The system has no room for another thread.", true, now);
