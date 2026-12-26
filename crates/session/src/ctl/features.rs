@@ -81,6 +81,10 @@ pub(crate) const FEATURES: &[&str] = &[
     "move_pane.in_session",
     // `swap-pane`: a pane changes places with its neighbour.
     "swap_pane",
+    // `agents runs`: the kept record of agent runs.
+    "agents.runs",
+    // `agents list`: the known agents and how each is started.
+    "agents.list",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
@@ -157,6 +161,8 @@ mod tests {
         "move_pane.new_tab",
         "move_pane.in_session",
         "swap_pane",
+        "agents.runs",
+        "agents.list",
     ];
 
     #[test]

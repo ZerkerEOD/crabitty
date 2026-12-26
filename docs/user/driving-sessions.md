@@ -27,7 +27,7 @@ prints one line, answered from a table built into the command, without connectin
 | `v` | integer | always 1 |
 | `version` | string | the version of this command line |
 | `build` | string | the commit it was built from (with `-dirty` when the source had changes), what a distribution build set, or `unknown` |
-| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream`, `kill.all`, `join`, `move_tab`, `move_pane`, `detach_pane`, `move_pane.new_tab`, `move_pane.in_session`, `swap_pane` |
+| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream`, `kill.all`, `join`, `move_tab`, `move_pane`, `detach_pane`, `move_pane.new_tab`, `move_pane.in_session`, `swap_pane`, `history`, `agents.runs`, `agents.list` |
 
 `features` tells what the command line can do. Whether the daemon that runs now can do it is
 what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A daemon of an older
@@ -413,6 +413,41 @@ Sets the session's size and keeps it, whoever attaches. It prints nothing and ex
 once the session's policy changed (`policy` in `ls --json` says `fixed:100x30` at once); the
 session and its panes take the new size a moment later, because the daemon gathers resizes for
 50 ms. Wait for `cols` and `rows` in `ls --json` when the size matters.
+
+### Agent runs
+
+```sh
+crabitty agents runs --under . --since 7d --json
+crabitty agents list --json
+```
+
+`agents runs` prints which coding agents ran on this computer, the latest change first;
+`agents list` prints the agents that are known and the command line that starts each. Both ask
+the [agents plugin](agents.md) through the session daemon. They need the plugin on and the daemon
+running, and never start the daemon of this computer.
+
+| Option of `agents runs` | Meaning |
+|---|---|
+| `--under DIR` | only runs in `DIR` or a folder below it; a relative `DIR` is taken from the folder the command runs in |
+| `--since WHEN` | only runs that changed since then: `30m`, `2h`, `3d` or a date such as `2026-12-01` |
+| `--limit N` | at most N runs, 1 to 5000; 200 unless given |
+| `-H HOST` | ask `HOST` over ssh, without ever asking for a password; `DIR` is then a whole path there |
+
+With `--json` each line is one object (`agents-schema.json`) with `"v":1` first and a `type`:
+
+| `type` | Keys |
+|---|---|
+| `status` (first) | `state`: `on`, `off` (switched off in the configuration, nothing was contacted), `no-daemon` or `not-reachable`; `message`: a sentence, `null` when `on`; `keep_days`: how long runs are kept; `as_of_ms`: the plugin's clock |
+| `run` | `id`, `agent` (`claude`, `codex`, `copilot`, `opencode`, `agy` or a program of the plugin's `also_count`), `title`, `cwd`, `started_ms`, `start_from` (`command`, `hook`, `file` or `seen`: how the start is known), `ended_ms` (`null` while it runs), `end_known` (`false`: `ended_ms` is the last time it was known to run), `state` (`working`, `waiting` or `ended`), `session_ids`, `resume` (the command line that resumes it, or `null`), `in_pane`, `changed_ms`, `untrusted` |
+| `agent` | `name`, `title`, `start` (the command line that starts it) |
+| `end` (last) | `count`; `more`: `true` when more runs match than `--limit` let through; `left_out`: entries that were not valid |
+
+Times are milliseconds since 1970, UTC. A usage error or a refusal is the error object alone.
+
+The exit statuses are 0 when at least one was found, 1 when none was, 2 for a usage error, 4 when
+the plugin is off or the daemon is not running (`state` says which), 6 when the plugin or `HOST`
+could not be reached, and 7 when refused: `--of` and `-D` always are, because shared accounts and
+paired devices cannot read this record.
 
 ## Exit statuses and the error object
 

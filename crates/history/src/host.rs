@@ -66,16 +66,7 @@ const LOOP_STEP: Duration = Duration::from_millis(10);
 /// reads "is not running" as "nothing to read", not as an error).
 pub const NOT_RUNNING: &str = "The session daemon is not running.";
 
-/// The daemon's reasons for refusing a channel that mean the plugin or
-/// channel is not there, or plugins do not run there (the window's list,
-/// word for word).
-pub const NO_PLUGIN_WORDS: [&str; 5] = [
-    "the plugin is not running",
-    "no such plugin",
-    "the plugin serves no such channel",
-    "plugins are not running",
-    "plugin channels are not available",
-];
+pub use crabitty_session_client::NO_PLUGIN_WORDS;
 /// The daemon's reasons for refusing a channel that mean this connection
 /// may not open it (the window's list, word for word).
 pub const REFUSED_WORDS: [&str; 4] = [

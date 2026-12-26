@@ -4,7 +4,8 @@
 # dependencies). Needs `rustup target add wasm32-wasip2`; works offline once
 # the SDK's dependencies are in the cargo cache. The tests and the bundled
 # package use the committed pkg/agents-ui.wasm; the gate never builds
-# WebAssembly.
+# WebAssembly. Also writes agents-ui.sources, the hash of what the component
+# was built from: commit both.
 #
 #   plugins/agents-ui/build.sh            # CARGO_TARGET_DIR may point elsewhere
 set -euo pipefail
@@ -17,6 +18,20 @@ target="${CARGO_TARGET_DIR:-$root/target}"
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     cargo build -p crabitty-plugin-agents-ui --release --target wasm32-wasip2 "$@")
 cp "$target/wasm32-wasip2/release/crabitty_plugin_agents_ui.wasm" "$here/pkg/agents-ui.wasm"
+# The sources the component was built from (tests/sources.rs refuses a stale
+# component): SHA-256 over Cargo.toml, then every src/**/*.rs in byte order of
+# its path, then the daemon side's files that src/lib.rs compiles in, each as
+# path, NUL, contents.
+(cd "$here" && {
+    cat Cargo.toml
+    {
+        find src -name '*.rs' | LC_ALL=C sort
+        printf '%s\n' ../agents/src/sanitize.rs ../agents/src/schema.rs
+    } | while IFS= read -r f; do
+        printf '%s\0' "$f"
+        cat "$f"
+    done
+} | sha256sum | cut -d' ' -f1 > agents-ui.sources)
 if command -v wasm-tools >/dev/null; then
     wasm-tools validate "$here/pkg/agents-ui.wasm"
 fi

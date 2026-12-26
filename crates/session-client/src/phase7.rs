@@ -75,6 +75,17 @@ pub trait NoticeSink: Send + Sync {
 pub(crate) const CHANNELS_THEN_ATTACH: &str =
     "this connection carries plugin channels without an attachment: attach on another connection";
 
+/// The daemon's reasons for refusing a channel that mean the plugin or
+/// channel is not there, or plugins do not run there (the message of the
+/// [`ClientError::Daemon`] of [`Connection::open_channel`], word for word).
+pub const NO_PLUGIN_WORDS: [&str; 5] = [
+    "the plugin is not running",
+    "no such plugin",
+    "the plugin serves no such channel",
+    "plugins are not running",
+    "plugin channels are not available",
+];
+
 /// Messages kept for one channel before it is closed for the daemon's
 /// excess (spec 6.12 `Limit`), and their bytes.
 const INBOX_MESSAGES: usize = 1024;
