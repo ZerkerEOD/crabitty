@@ -475,7 +475,7 @@ fn what_was_not_read_says_why_and_names_are_cleaned() {
         error,
     };
     let not_plain = || Judgement::NotPlain {
-        keys: vec!["core.fsmonitor".into()],
+        keys: vec!["filter.f.clean".into()],
     };
     // Whether git was started is what the capability log is told.
     for (error, started) in [

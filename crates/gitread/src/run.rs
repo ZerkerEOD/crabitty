@@ -265,6 +265,30 @@ const MAX_TIMES: usize = 20_000;
 /// The most commits looked at for one author's.
 const MAX_LOOKED_AT: usize = 100_000;
 
+/// What a forced key is set to.
+#[derive(Clone, Copy)]
+pub(crate) enum Forced {
+    /// `false`.
+    Off,
+    /// The caller's empty folder ([`Runner::empty_dir`]).
+    EmptyFolder,
+}
+
+/// The keys every command sets on its command line, for reading and for
+/// fetching alike. Git takes a value given there over the one of any
+/// config file, so what a repository says for them has no effect, and
+/// [`crate::config`] takes them for plain **because they are in this
+/// list**: the command line is built from it, so neither can change alone.
+///
+/// Only a key of which git uses one value, the last, may be here. For a
+/// key that may have several (`safe.directory`, `credential.helper`) the
+/// repository's would still count beside ours.
+pub(crate) const FORCED: &[(&str, Forced)] = &[
+    ("core.fsmonitor", Forced::Off),
+    ("core.hooksPath", Forced::EmptyFolder),
+    ("log.showSignature", Forced::Off),
+];
+
 /// What a command is for, which decides what git may contact.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -427,20 +451,19 @@ impl Runner {
     /// The arguments of every command: the forced options, the folder, and
     /// what is asked.
     fn arguments(&self, root: &Path, asked: &[&str]) -> Vec<OsString> {
-        let mut hooks = OsString::from("core.hooksPath=");
-        hooks.push(&self.empty_dir);
         let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
-        let mut args: Vec<OsString> = [
-            "--no-pager",
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-        ]
-        .map(OsString::from)
-        .into();
-        args.push(hooks);
-        args.extend(["-c", "log.showSignature=false", "-C"].map(OsString::from));
+        let mut args: Vec<OsString> = ["--no-pager", "--no-optional-locks"]
+            .map(OsString::from)
+            .into();
+        for (key, forced) in FORCED {
+            let mut option = OsString::from(format!("{key}="));
+            match forced {
+                Forced::Off => option.push("false"),
+                Forced::EmptyFolder => option.push(&self.empty_dir),
+            }
+            args.extend(["-c".into(), option]);
+        }
+        args.push("-C".into());
         args.push(root.into_os_string());
         // A folder laid out like a bare repository is never taken for one.
         args.extend(["-c", "safe.bareRepository=explicit"].map(OsString::from));

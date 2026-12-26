@@ -9,6 +9,10 @@
 //! plain". A list of plain keys is used, and not a list of bad ones,
 //! because a later git may add a key that runs a program.
 //!
+//! A second, short list holds the keys that every command forces on its
+//! command line (`FORCED` in `run.rs`): a hooks folder or a file-system
+//! monitor of the repository is plain, since git never gets to use it.
+//!
 //! The reader of the file format is as strict as git's own: where git
 //! would stop with an error, the file is not plain, so there is no text
 //! that this module takes for harmless and git reads as something else.
@@ -16,6 +20,7 @@
 use std::path::Path;
 
 use crate::find::{Repo, Unread, read_small};
+use crate::run::FORCED;
 
 mod digest;
 
@@ -610,7 +615,7 @@ const PLAIN: &[(&str, Sub, &[&str], Rule)] = &[
     ("gui", Sub::None, &["geometry", "wmstate"], Rule::Any),
 ];
 
-/// The list in the form `section.name` or `section.*.name`, for the test
+/// Both lists in the form `section.name` or `section.*.name`, for the test
 /// that every key has a test.
 #[doc(hidden)]
 pub fn plain_keys() -> Vec<String> {
@@ -623,20 +628,29 @@ pub fn plain_keys() -> Vec<String> {
                 Sub::Is(s) => format!("{section}.{s}.{name}"),
             })
         })
+        .chain(FORCED.iter().map(|(key, _)| key.to_ascii_lowercase()))
         .collect()
 }
 
+/// Whether every command sets this key itself, so that the repository's
+/// value has no effect whatever it is.
+fn is_forced(e: &Entry) -> bool {
+    let key = e.key();
+    e.sub.is_none() && FORCED.iter().any(|(k, _)| k.eq_ignore_ascii_case(&key))
+}
+
 fn is_plain(e: &Entry, allow_fetch: bool) -> bool {
-    PLAIN.iter().any(|(section, sub, names, rule)| {
-        *section == e.section
-            && match (sub, e.sub.as_deref()) {
-                (Sub::None, None) | (Sub::Any, Some(_)) => true,
-                (Sub::Is(want), Some(is)) => *want == is,
-                _ => false,
-            }
-            && names.contains(&e.name.as_str())
-            && rule.allows(e.value.as_deref(), allow_fetch)
-    })
+    is_forced(e)
+        || PLAIN.iter().any(|(section, sub, names, rule)| {
+            *section == e.section
+                && match (sub, e.sub.as_deref()) {
+                    (Sub::None, None) | (Sub::Any, Some(_)) => true,
+                    (Sub::Is(want), Some(is)) => *want == is,
+                    _ => false,
+                }
+                && names.contains(&e.name.as_str())
+                && rule.allows(e.value.as_deref(), allow_fetch)
+        })
 }
 
 impl Rule {

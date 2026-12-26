@@ -251,7 +251,7 @@ fn settings_of_its_own_wait_for_the_person() {
     let w = World::new("store2");
     let odd = repository(&w.t, "code/odd", "main", "x");
     let scripted = Scripted {
-        not_plain: vec!["core.fsmonitor".to_owned()],
+        not_plain: vec!["filter.f.clean".to_owned()],
         ..status("main", 2)
     };
     w.git.set("odd", scripted);

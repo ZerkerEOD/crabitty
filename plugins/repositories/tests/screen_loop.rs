@@ -437,7 +437,7 @@ fn what_is_not_known_is_said() {
     let id =
         |t: &Tree, name: &str| t.0.nodes.iter().position(|n| n.name == name).unwrap() as NodeId;
     let (tools, notes) = (id(&t, "tools"), id(&t, "notes"));
-    t.repo(tools).read = ReadState::NotPlain(vec!["core.fsmonitor".into()]);
+    t.repo(tools).read = ReadState::NotPlain(vec!["filter.f.clean".into()]);
     t.repo(notes).read = ReadState::Failed("It took too long".into());
     let top = t.0.roots[0];
     let kept = t.add(Some(top), NodeKind::Repository, &r.join("kept"));
@@ -448,7 +448,7 @@ fn what_is_not_known_is_said() {
     let mut setup = Setup::new(settings(&[&r]), t.done());
     setup.start.at = Some(r.join("tools"));
     let s = setup.start();
-    let rows = s.shows("core.fsmonitor");
+    let rows = s.shows("filter.f.clean");
     assert!(rows[at(&rows, " tools ")].contains("asks first"));
     assert!(rows[at(&rows, " notes ")].contains("! not read"));
     assert!(rows[at(&rows, " kept ")].contains("\u{25cb} ~8"));

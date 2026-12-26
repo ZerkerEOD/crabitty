@@ -247,12 +247,13 @@ fn a_command_script_a_repository_names_is_not_run() {
     let place = Place::new("names");
     let root = place.repository(&git, "theirs");
     let ran = place.0.join("ran");
-    let script = place.0.join("monitor.cmd");
+    let script = place.0.join("filter.cmd");
     std::fs::write(&script, format!("@echo ran>\"{}\"\r\n", ran.display())).unwrap();
     let script = script.display().to_string().replace('\\', "/");
-    place.git(&git, &root, &["config", "core.fsmonitor", &script]);
-    let _ = std::fs::remove_file(&ran);
-    std::fs::write(root.join("one"), "changed\n").unwrap();
+    place.git(&git, &root, &["config", "filter.f.clean", &script]);
+    std::fs::write(root.join(".gitattributes"), "* filter=f\n").unwrap();
+    // As long as before: git has to look at the content, through the filter.
+    std::fs::write(root.join("one"), "2\n").unwrap();
 
     let mut kit = place.start(&root, &[]);
     let m = wait_mark(&mut kit, "theirs");
@@ -261,4 +262,9 @@ fn a_command_script_a_repository_names_is_not_run() {
     assert!(tip.contains("settings of its own that may run"), "{tip}");
     std::thread::sleep(Duration::from_secs(2));
     assert!(!ran.exists(), "the repository's script ran");
+    // An ordinary status does run it: the test's script works.
+    drop(kit);
+    place.git(&git, &root, &["status"]);
+    println!("OBSERVED: git itself ran the script: {}", ran.exists());
+    assert!(ran.exists(), "the script never worked");
 }

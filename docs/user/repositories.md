@@ -142,13 +142,18 @@ program in the screen's own pane, and the screen comes back to the same row when
 ## A repository that asks first
 
 A repository can carry settings of its own, in its `.git/config`, that make git run a program: a
-file watcher, a filter, a helper. Git runs them even for a look at what has changed. For a
-repository you made that is what you want; for one that somebody sent you as a folder it is not.
+filter, a helper, a hook written there as a command. Git runs some of them even for a look at
+what has changed. For a repository you made that is what you want; for one that somebody sent you
+as a folder it is not.
 
 So before git is started in a repository, the screen reads that file itself. When it holds
 anything beyond the ordinary settings known to start nothing, git is not started. The row reads
 "asks first", the branch is shown all the same, and the details say "This repository has settings
 of its own that may run programs" and name up to three of the settings.
+
+A folder of hooks (`core.hooksPath`, which husky sets, for example) and a file watcher
+(`core.fsmonitor`) are no reason to ask: the screen switches both off each time it starts git, so
+neither runs, whatever the repository says.
 
 - `t` reads it once. After that only `R` reads it again.
 - `T` trusts it until its settings change. Then it asks again.
