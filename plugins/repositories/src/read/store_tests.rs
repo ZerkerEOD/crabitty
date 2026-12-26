@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ struct Answers {
     /// `list`, `runs`, `search` (without a folder), `folder`, `pr`, `run`.
     by: Mutex<HashMap<&'static str, String>>,
     asked: Mutex<Vec<Vec<String>>>,
+    /// The product's program is not there.
+    gone: AtomicBool,
 }
 
 impl Answers {
@@ -40,6 +42,9 @@ impl Answers {
     fn give(&self, what: &str, q: &[OsString]) -> Result<Output, Stop> {
         let q = q.iter().map(|w| w.to_string_lossy().into_owned());
         self.asked.lock().unwrap().push(q.collect());
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(Stop::NotFound);
+        }
         match self.by.lock().unwrap().get(what) {
             Some(a) => Ok(Output {
                 code: Some(0),
@@ -387,6 +392,46 @@ fn the_other_plugins() {
         matches!(store.snapshot().history, SourceState::NotReachable(_)).then_some(())
     });
     assert_eq!(w.answers.count("agents"), agents);
+}
+
+// Broken, a missing program would wake the screen with every question, or
+// the agents would stay away after it is back.
+#[test]
+fn a_missing_program_is_said_once() {
+    let w = World::new("store12");
+    repository(&w.t, "code/one", "main", "");
+    w.git.set("one", status("main", 0));
+    w.answers.gone.store(true, Ordering::SeqCst);
+    let pace = Pace {
+        agents: 50,
+        ..w.pace
+    };
+    let w = World { pace, ..w };
+    let store = w.start(w.settings());
+    fresh(&store, "one");
+    let s = wait("both sentences", || {
+        Some(store.snapshot()).filter(|s| {
+            !s.reading
+                && matches!(s.agents, SourceState::NotReachable(_))
+                && matches!(s.history, SourceState::NotReachable(_))
+        })
+    });
+    let SourceState::NotReachable(why) = &s.agents else {
+        panic!("{:?}", s.agents);
+    };
+    assert!(why.contains("was not found") && why.ends_with('.'), "{why}");
+    std::thread::sleep(Duration::from_millis(200));
+    let (rev, wakes) = (store.snapshot().rev, w.wakes.load(Ordering::Relaxed));
+    let asked = w.answers.count("agents");
+    wait("some more questions", || {
+        (w.answers.count("agents") > asked + 3).then_some(())
+    });
+    assert_eq!(store.snapshot().rev, rev, "the same was said again");
+    assert_eq!(w.wakes.load(Ordering::Relaxed), wakes);
+    w.answers.gone.store(false, Ordering::SeqCst);
+    wait("the agents are back", || {
+        (store.snapshot().agents == SourceState::On).then_some(())
+    });
 }
 
 // Broken, new locations would need a new start, or rows of a removed one

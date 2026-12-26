@@ -56,7 +56,34 @@ impl Product {
             ),
         }
     }
+
+    /// The program and arguments that run `words`, a command of the session
+    /// program such as `new-tab …` or `agents runs …` (with or without
+    /// [`CONTROL`] in front); `None` when there is no program for it. The
+    /// one rule for everything this plugin asks of the product.
+    ///
+    /// Without a session program the launcher gets the words without
+    /// [`CONTROL`] and passes them on, output and exit status unchanged, to
+    /// the session program of its own build. After an update that is the
+    /// only way to find it from an open screen on Windows, where every
+    /// build has a folder of its own.
+    #[must_use]
+    pub fn control(&self, words: &[OsString]) -> Option<(PathBuf, Vec<OsString>)> {
+        let has_word = words.first().is_some_and(|w| w == CONTROL);
+        let words = words.iter().skip(usize::from(has_word)).cloned();
+        match (&self.session, &self.launcher) {
+            (Some(s), _) => Some((
+                s.clone(),
+                std::iter::once(CONTROL.into()).chain(words).collect(),
+            )),
+            (None, Some(l)) => Some((l.clone(), words.collect())),
+            (None, None) => None,
+        }
+    }
 }
+
+/// The word that makes the session program run a command of the product.
+pub const CONTROL: &str = "ctl";
 
 fn session_names(os: &str) -> Vec<String> {
     let name = crabitty_brand::SESSION_BINARY_NAME;
@@ -184,6 +211,34 @@ mod tests {
         let com = program(&t, &format!("P/{l}.com"));
         let got = Product::find_from(&[&exe], None, "windows");
         assert_eq!(got.launcher, Some(com));
+    }
+
+    // Broken, a screen left open across an update on Windows would ask
+    // nobody: only the launcher, one folder up, is still found from there.
+    #[test]
+    fn after_an_update_the_launcher_passes_the_words_on() {
+        let t = Temp::new("product-update");
+        let (s, l) = (
+            crabitty_brand::SESSION_BINARY_NAME,
+            crabitty_brand::BINARY_NAME,
+        );
+        let exe = program(&t, &format!("P/old/{ID}"));
+        let session = program(&t, &format!("P/old/{s}.exe"));
+        let com = program(&t, &format!("P/{l}.com"));
+        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
+        let with = words(&["ctl", "agents", "list", "--json"]);
+        let without = words(&["agents", "list", "--json"]);
+        let find = || Product::find_from(&[&exe], None, "windows");
+        for asked in [&with, &without] {
+            assert_eq!(find().control(asked), Some((session.clone(), with.clone())));
+        }
+        std::fs::remove_file(&session).expect("removed");
+        program(&t, &format!("P/new/{s}.exe"));
+        for asked in [&with, &without] {
+            assert_eq!(find().control(asked), Some((com.clone(), without.clone())));
+        }
+        std::fs::remove_file(&com).expect("removed");
+        assert_eq!(find().control(&with), None);
     }
 
     // Broken, tab and split would be offered where they act on some other

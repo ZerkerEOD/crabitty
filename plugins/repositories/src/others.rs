@@ -398,7 +398,8 @@ pub fn told<T>(
         Err(Stop::Cancelled) => return None,
         Err(Stop::NotFound) => {
             return Some(Told::Not(format!(
-                "{who} cannot be asked: the program {} was not found.",
+                "{who} cannot be asked: the program {} was not found. After an update, close this \
+                 screen and open it again.",
                 crabitty_brand::SESSION_BINARY_NAME
             )));
         }
