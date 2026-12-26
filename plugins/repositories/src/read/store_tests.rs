@@ -625,7 +625,7 @@ fn without_an_address_nothing_is_shown_as_the_persons() {
 #[test]
 fn a_running_git_is_ended() {
     let w = World::new("store11");
-    let one = repository(&w.t, "code/one", "main", "follows=origin");
+    repository(&w.t, "code/one", "main", "follows=origin");
     let slow = Scripted {
         slow: Duration::from_secs(60),
         ..status("main", 1)
@@ -662,6 +662,7 @@ fn a_running_git_is_ended() {
             .filter(|n| n.repo.as_ref().unwrap().fetch == FetchState::Running)
     });
     s.fetch = false;
+    let statuses = runs("status");
     let before = w.git.ended.load(Ordering::SeqCst);
     store.set_settings(s);
     assert_eq!(w.git.ended.load(Ordering::SeqCst), before + 1);
@@ -670,11 +671,9 @@ fn a_running_git_is_ended() {
     });
 
     // Leaving, with a status running that would take a minute.
-    let before = runs("status");
-    w.t.file("code/one/.git/config", "changed");
-    store.read_not_plain(&one, false);
+    // (The row is read again after every fetch, also one that was ended.)
     wait("one more status", || {
-        (runs("status") > before).then_some(())
+        (runs("status") > statuses).then_some(())
     });
     let begun = Instant::now();
     drop(store);

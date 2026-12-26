@@ -592,7 +592,11 @@ impl Shared {
     pub fn want_details(&self, path: &Path) {
         let now = self.now();
         // The screen asks after every snapshot; most ask nothing new.
-        let is_same = |st: &State| st.want_details.as_ref().is_some_and(|w| w.path == path);
+        let is_same = |st: &State| {
+            st.want_details
+                .as_ref()
+                .is_some_and(|w| w.path.as_os_str() == path.as_os_str())
+        };
         if is_same(&open(&self.state)) {
             return;
         }
@@ -795,7 +799,8 @@ impl Shared {
         let now = self.now();
         let is_new = self.change(|st, sig| {
             let fresh = st.want_activity.as_ref().is_some_and(|w| {
-                w.scope.as_deref() == scope
+                // To the letter: the screen compares the answer so.
+                w.scope.as_deref().map(Path::as_os_str) == scope.map(Path::as_os_str)
                     && w.everybody == everybody
                     && w.done
                         .is_none_or(|d| now.saturating_sub(d) < activity::KEEP_MS)

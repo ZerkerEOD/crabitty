@@ -607,7 +607,11 @@ impl State {
     /// is asked again by the clock: every search of the audit log is
     /// written down there. Its commits follow each read of the row.
     pub fn details_wanted(&mut self, path: &Path, now: u64, signals: &Signals) -> Option<Details> {
-        if self.want_details.as_ref().is_some_and(|w| w.path == path) {
+        if self
+            .want_details
+            .as_ref()
+            .is_some_and(|w| w.path.as_os_str() == path.as_os_str())
+        {
             return None;
         }
         let key = paths::key(path);
