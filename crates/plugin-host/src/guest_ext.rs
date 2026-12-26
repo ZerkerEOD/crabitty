@@ -432,7 +432,12 @@ pub(crate) fn run_ext(
 /// `terminal2` events. Returns whether more are queued.
 pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result<bool, Failure> {
     let ext = &shared.ext;
-    if let Some(batch) = lock(&ext.bus).take_batch() {
+    // Each batch is taken in a statement of its own: a queue's lock held
+    // over the call below would be taken a second time by the same thread
+    // when the plugin lacks the export (the queue is cleared then), and
+    // the host thread, which looks into these queues, would wait for ever.
+    let batch = lock(&ext.bus).take_batch();
+    if let Some(batch) = batch {
         let list: Vec<rr::BusEvent> = batch.events;
         if !list.is_empty() || batch.lost > 0 {
             let had = inst.on_bus_events(&list, batch.lost)?;
@@ -443,7 +448,8 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
             }
         }
     }
-    if let Some(batch) = lock(&ext.t2_events).take_batch() {
+    let batch = lock(&ext.t2_events).take_batch();
+    if let Some(batch) = batch {
         let mut list = Vec::with_capacity(batch.events.len() + 1);
         if batch.lost > 0 {
             list.push(rr::TerminalEvent::Lost(rr::LostDetail {
@@ -475,7 +481,8 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
     }
     // Capture events (API 1.3): a batch of at most 256 events (the queue
     // holds at most 1 MiB); what the queue dropped is a `commands` loss.
-    let capture_lost = if let Some(batch) = lock(&ext.capture).take_batch() {
+    let batch = lock(&ext.capture).take_batch();
+    let capture_lost = if let Some(batch) = batch {
         if !batch.events.is_empty() {
             let (commands, bytes) = batch.events.iter().fold((false, false), |(c, b), e| {
                 let cmd = matches!(

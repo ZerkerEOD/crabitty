@@ -764,3 +764,58 @@ fn a_core_via_becomes_the_plugin_apis() {
     assert_eq!((g.pane, g.alias.as_str()), (9, "web"));
     assert_eq!(cached_of(&l).wsl_distro.as_deref(), Some("Debian"));
 }
+
+/// Broken, a plugin that listens to commands and has no `capture-guest`
+/// export (or no export for bus or terminal events) stops for ever at the
+/// first batch, holding its queue; the host thread, which looks into every
+/// instance's queues, then stops with it, and no plugin of that host gets
+/// another event or channel.
+#[test]
+fn a_guest_without_the_optional_exports_leaves_its_queues_free() {
+    use crabitty_plugin_rpc::capture as rc;
+    use crabitty_plugin_rpc::remote as rr;
+    let (c, _rx) = ctx(TrustLevel::Bundled, &[]);
+    let sh = c.shared.clone();
+    let fill = |sh: &PluginShared| {
+        crate::env::lock(&sh.ext.bus).push(rr::BusEvent::default(), 64);
+        sh.ext.push_loss(1, 1, rr::LossReason::QueueFull);
+        sh.ext.push_capture(rc::CaptureEvent::Lost(rc::LostOutput {
+            pane: 1,
+            capture: None,
+            bytes: 1,
+        }));
+    };
+    fill(&sh);
+    // On a thread of its own, so that a guest that stops shows as a
+    // failure of this test and not as a test that never ends.
+    let (tx, done) = std::sync::mpsc::channel();
+    let worker = sh.clone();
+    std::thread::spawn(move || {
+        // `Seen` has none of the three exports.
+        let more = crate::guest_ext::deliver_ext(&worker, &mut Seen::default()).map_err(|_| ());
+        let _ = tx.send(more);
+    });
+    let more = done
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the delivery ends");
+    assert_eq!(more, Ok(false), "nothing is left queued");
+    // What the host thread does next: it looks into the queues.
+    for free in [
+        sh.ext.bus.try_lock().is_ok(),
+        sh.ext.t2_events.try_lock().is_ok(),
+        sh.ext.capture.try_lock().is_ok(),
+    ] {
+        assert!(free, "a queue is still held");
+    }
+    for flag in [
+        &sh.ext.no_bus_export,
+        &sh.ext.no_t2_export,
+        &sh.ext.no_capture_export,
+    ] {
+        assert!(flag.load(Ordering::Acquire), "asked once, then never");
+    }
+    // Nothing more is queued for an export that is not there.
+    fill(&sh);
+    assert!(crate::env::lock(&sh.ext.t2_events).is_empty());
+    assert!(crate::env::lock(&sh.ext.capture).is_empty());
+}
