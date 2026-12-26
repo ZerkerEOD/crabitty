@@ -34,9 +34,12 @@
 //! plugin sets, right-aligned before the indicator. When space runs out
 //! they give way in priority order (lowest first; equal priorities keep
 //! model order), each is at most [`metrics::STATUS_MAX_WIDTH`] wide, and
-//! together they take at most two fifths of the strip
-//! and never the room of the first two tabs at their minimum width (our
-//! choice). A segment that has room at its whole width gets it before any
+//! together they take at most two fifths of the strip, or what the tabs
+//! cannot use even if each were as wide as a tab gets, when that is more
+//! (few tabs in a wide window), and never the room of the first two tabs
+//! at their minimum width (our choice). That spare room depends on how many
+//! tabs there are, not on their titles, so a title that changes moves no
+//! segment. A segment that has room at its whole width gets it before any
 //! lower one; one that would not fit is narrowed to what is left, its text
 //! cut ([`pill_label`]), down to its icon and
 //! [`metrics::PILL_MIN_CHARS`] characters
@@ -785,9 +788,13 @@ impl StripLayout {
         });
         // Then the status segments, by priority, within their budget.
         let tab_reserve = floor_w * (model.tabs.len().min(2) as u32);
+        // What stays empty beside the tabs at their widest: a segment that
+        // takes it takes nothing from a tab.
+        let widest = max_w.saturating_mul(u32::try_from(model.tabs.len()).unwrap_or(u32::MAX));
+        let spare = right.saturating_sub((drag + new_w + menu_w).saturating_add(widest));
         let budget = right
             .saturating_sub(drag + new_w + menu_w + tab_reserve)
-            .min(width * 2 / 5);
+            .min((width * 2 / 5).max(spare));
         let natural: Vec<u32> = model
             .status
             .iter()
@@ -2343,8 +2350,14 @@ mod tests {
         s.chars().count() as u32 * 8
     }
 
+    /// Laid out beside four tabs, which leave the pills two fifths of the
+    /// strip at every width used here.
     fn laid(status: Vec<StatusChrome>, width: u32) -> (ChromeModel, StripLayout) {
-        let mut m = model(1, CaptionMode::System);
+        laid_beside(4, status, width)
+    }
+
+    fn laid_beside(tabs: u64, status: Vec<StatusChrome>, width: u32) -> (ChromeModel, StripLayout) {
+        let mut m = model(tabs, CaptionMode::System);
         m.status = status;
         let l = StripLayout::compute(&m, width, 1.0, &eight);
         (m, l)
@@ -2388,6 +2401,92 @@ mod tests {
                 && t.rect[0] >= r[0]
                 && t.rect[0] + t.rect[2] <= r[0] + r[2]
                 && t.rect[2] >= eight(&t.text) as f32)));
+    }
+
+    /// Broken, a branch would be cut to a few characters beside a wide empty
+    /// strip (one tab in the window of 1260 pixels where that was seen), or
+    /// the pills would keep that room when more tabs need it.
+    #[test]
+    fn pills_use_the_room_that_the_tabs_cannot() {
+        let status = || {
+            vec![
+                chip("session-1 @ zerker-fw16"),
+                pill("16", 0),
+                pill("not signed", 0),
+                pill("feat/a\u{2026}r-kit", 0),
+            ]
+        };
+        let texts: Vec<String> = status().into_iter().map(|s| s.text).collect();
+        for tabs in 1..=2 {
+            let (_, l) = laid_beside(tabs, status(), 1260);
+            assert_eq!(l.status_labels, texts, "{tabs} tabs");
+        }
+        // From the third tab on: two fifths, however many more there are.
+        let (_, three) = laid_beside(3, status(), 1260);
+        assert_eq!(three.status_labels[..3], texts[..3]);
+        let cut = &three.status_labels[3];
+        assert!(cut.chars().count() < texts[3].chars().count(), "{cut}");
+        for tabs in 4..=20 {
+            let (_, l) = laid_beside(tabs, status(), 1260);
+            assert_eq!(l.status, three.status, "{tabs} tabs");
+            assert_eq!(l.status_labels, three.status_labels, "{tabs} tabs");
+        }
+        // However much room there is, each kind keeps its own limit.
+        let long = "x".repeat(100);
+        let (_, l) = laid_beside(1, vec![chip(&long), pill(&long, 0)], 4000);
+        let widths: Vec<u32> = l.status.iter().map(|(_, r)| r[2]).collect();
+        assert_eq!(
+            widths,
+            [
+                u32::from(metrics::CHIP_MAX_WIDTH),
+                u32::from(metrics::STATUS_MAX_WIDTH)
+            ]
+        );
+    }
+
+    /// Broken, the pills would lie over a tab or a button, leave the first
+    /// tabs less than their least width, or make a tab narrower for more
+    /// than their two fifths.
+    #[test]
+    fn pills_never_take_a_tabs_room() {
+        use metrics::*;
+        for caption in [CaptionMode::System, CaptionMode::Drawn] {
+            for tabs in 1..=12 {
+                for width in (600..2600).step_by(13) {
+                    let mut m = model(tabs, caption);
+                    let bare = StripLayout::compute(&m, width, 1.0, &eight);
+                    m.status = vec![
+                        chip("a-session-with-a-long-name @ a-computer"),
+                        pill("not signed", 0),
+                        pill("feature/a-long-branch", 0),
+                        segment("SSH 0", 0, true),
+                    ];
+                    let l = StripLayout::compute(&m, width, 1.0, &eight);
+                    let at = format!("{caption:?} {tabs} tabs, {width}");
+                    let used: u32 = l.status.iter().map(|(_, r)| r[2]).sum();
+                    let end = l.buttons.first().map_or(width, |(_, r)| r[0]);
+                    assert_eq!(l.status[0].1[0] + used, end, "{at}");
+                    let mut x = 0;
+                    for (_, r, _) in &l.tabs {
+                        assert_eq!(r[0], x, "{at}");
+                        assert!(r[2] >= u32::from(TAB_MIN_WIDTH), "{at}");
+                        x += r[2];
+                    }
+                    let drag = if caption == CaptionMode::Drawn {
+                        u32::from(DRAG_MIN_WIDTH)
+                    } else {
+                        0
+                    };
+                    let free = l.status[0].1[0] - drag;
+                    assert!(l.profile_menu[0] + l.profile_menu[2] <= free, "{at}");
+                    assert!(l.tabs.len() as u64 >= tabs.min(2), "{at}");
+                    if used > width * 2 / 5 {
+                        assert_eq!(l.tabs, bare.tabs, "{at}");
+                        assert_eq!(l.labels, bare.labels, "{at}");
+                    }
+                }
+            }
+        }
     }
 
     /// Broken, a click on a narrowed pill would do nothing, or one beside

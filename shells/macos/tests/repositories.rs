@@ -284,7 +284,7 @@ mod mac {
         });
         say("prompt", prompt);
         // A wide window first: the window's own label takes up to 320
-        // pixels of the two fifths the strip gives to status items, and a
+        // pixels of the room the strip gives to status items, and a
         // runner's computer name is long enough to fill that. The steps
         // below make it narrower again.
         let (x0, y0, w_before, h_before) = on_main(move || tw::frame_of(key));
