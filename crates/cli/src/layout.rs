@@ -54,6 +54,7 @@ pub const LAYOUT_WORD: &str = "layout";
 pub const EXIT_REFUSED: u8 = answers::EXIT_REFUSED;
 
 /// At most this many `PATH` entries are looked at for a program name.
+#[cfg(not(windows))]
 const MAX_SEARCH_DIRS: usize = 256;
 /// At most this many characters of a command-line word are echoed back.
 const MAX_SHOWN_WORD_CHARS: usize = 64;
@@ -751,6 +752,7 @@ fn folders(host: &Host<'_>) -> Result<Folders, Failure> {
 /// Where the program `name` (a name without a slash) is found on the
 /// search path: the first absolute folder that holds a file of that name
 /// which may be run. Only looked at; nothing is opened or started.
+#[cfg(not(windows))]
 fn find_on_path(search: Option<&OsStr>, name: &str) -> Option<PathBuf> {
     let runnable = |path: &Path| {
         std::fs::metadata(path).is_ok_and(|meta| {
@@ -768,22 +770,18 @@ fn find_on_path(search: Option<&OsStr>, name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.contains('\0') {
         return None;
     }
-    for dir in std::env::split_paths(search?).take(MAX_SEARCH_DIRS) {
-        if !dir.is_absolute() {
-            continue;
-        }
-        let found = dir.join(name);
-        if runnable(&found) {
-            return Some(found);
-        }
-        if cfg!(windows) {
-            let found = dir.join(format!("{name}.exe"));
-            if runnable(&found) {
-                return Some(found);
-            }
-        }
-    }
-    None
+    std::env::split_paths(search?)
+        .take(MAX_SEARCH_DIRS)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|found| runnable(found))
+}
+
+/// [`find_on_path`] on Windows: the lookup a pane's start makes, so that
+/// what is shown before the question is the file that will run.
+#[cfg(windows)]
+fn find_on_path(search: Option<&OsStr>, name: &str) -> Option<PathBuf> {
+    crabitty_pty::find_program(name.as_ref(), search?)
 }
 
 /// A layout file that was read and is good.

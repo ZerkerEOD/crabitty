@@ -1446,7 +1446,15 @@ mod tests {
     /// would run outside its box), or a plain name would be refused.
     #[test]
     fn a_program_name_is_no_path_on_any_system() {
-        for ok in ["ssh", "wsl.exe", "g++", "python3.12", "a b"] {
+        for ok in [
+            "ssh",
+            "wsl.exe",
+            "codex.cmd",
+            "CODEX.BAT",
+            "g++",
+            "python3.12",
+            "a b",
+        ] {
             assert!(is_program_name(ok), "{ok}");
         }
         for bad in [
@@ -1464,6 +1472,11 @@ mod tests {
             r"\\host\share\sh",
             "C:sh",
             r"C:\sh.exe",
+            r".\codex.cmd",
+            "./codex.cmd",
+            r"bin\codex.cmd",
+            "C:codex.cmd",
+            ".cmd",
             "sh:x",
         ] {
             assert!(!is_program_name(bad), "{bad:?}");

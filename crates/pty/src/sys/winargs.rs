@@ -286,44 +286,70 @@ pub(crate) fn environment_block(vars: &[(Vec<u16>, Vec<u16>)]) -> Vec<u16> {
     block
 }
 
+/// The endings tried for a name that has none, in this order. The list is
+/// fixed and `PATHEXT` is not read: it would let an environment variable,
+/// which a project's folder or a parent program can set, decide which type
+/// of file runs. It also names types that only a shell can start.
+const PROGRAM_ENDINGS: [&str; 3] = [".exe", ".cmd", ".bat"];
+
+/// Whether `dir` names a folder wherever it is read: `C:\...` or `\\...`.
+fn is_full_path(dir: &[u16]) -> bool {
+    let sep = |c: Option<&u16>| c.is_some_and(|&c| c == BACKSLASH || c == u16::from(b'/'));
+    (sep(dir.first()) && sep(dir.get(1)))
+        || (dir.get(1) == Some(&u16::from(b':')) && sep(dir.get(2)))
+}
+
+/// Whether `program` is more than a bare name: it has a separator or a
+/// drive.
+pub(crate) fn is_path(program: &[u16]) -> bool {
+    let marks = [BACKSLASH, u16::from(b'/'), u16::from(b':')];
+    program.iter().any(|c| marks.contains(c))
+}
+
 /// Finds a bare program name (no path separator or drive) on `path` (the
-/// child's `PATH`, `;`-separated): for each directory, `name.exe` when the
-/// name has no extension, then `name` itself. A name with a separator is
-/// returned unchanged. Searching ourselves keeps `CreateProcessW` from
-/// looking in our executable's or current directory first.
+/// child's `PATH`, `;`-separated). A name with an ending is looked up as
+/// written. One without is looked up in each folder with
+/// [`PROGRAM_ENDINGS`], and the first match wins, so a folder's `.cmd`
+/// goes before a later folder's `.exe`, as in a shell. Only when no folder
+/// has one of those is a file of exactly the name taken: beside `x.cmd`,
+/// `npm` writes a script `x` for other systems.
+///
+/// A name with a separator is returned unchanged. The current folder is
+/// never searched, neither by itself (as `CreateProcessW` would) nor
+/// through an entry of `path` that is not a full path.
 pub(crate) fn resolve_program(
     program: &[u16],
     path: Option<&[u16]>,
     is_file: impl Fn(&[u16]) -> bool,
 ) -> Option<Vec<u16>> {
-    let is_sep = |c: u16| c == BACKSLASH || c == u16::from(b'/') || c == u16::from(b':');
-    if program.iter().any(|&c| is_sep(c)) {
+    if is_path(program) {
         return Some(program.to_vec());
     }
-    let has_extension = program.contains(&u16::from(b'.'));
-    let exe: Vec<u16> = ".exe".encode_utf16().collect();
-    for dir in path?.split(|&c| c == u16::from(b';')) {
-        let dir: Vec<u16> = dir.iter().copied().filter(|&c| c != QUOTE).collect();
-        if dir.is_empty() {
-            continue;
-        }
-        let mut base = dir;
-        if !base.ends_with(&[BACKSLASH]) && !base.ends_with(&[u16::from(b'/')]) {
-            base.push(BACKSLASH);
-        }
-        base.extend_from_slice(program);
-        if !has_extension {
-            let mut with_exe = base.clone();
-            with_exe.extend_from_slice(&exe);
-            if is_file(&with_exe) {
-                return Some(with_exe);
+    let bases: Vec<Vec<u16>> = path?
+        .split(|&c| c == u16::from(b';'))
+        .map(|dir| dir.iter().copied().filter(|&c| c != QUOTE).collect())
+        .filter(|dir: &Vec<u16>| is_full_path(dir))
+        .map(|mut base| {
+            if !base.ends_with(&[BACKSLASH]) && !base.ends_with(&[u16::from(b'/')]) {
+                base.push(BACKSLASH);
             }
-        }
-        if is_file(&base) {
-            return Some(base);
+            base.extend_from_slice(program);
+            base
+        })
+        .collect();
+    if !program.contains(&u16::from(b'.')) {
+        let with_ending = bases.iter().find_map(|base| {
+            PROGRAM_ENDINGS.iter().find_map(|e| {
+                let mut file = base.clone();
+                file.extend(e.encode_utf16());
+                is_file(&file).then_some(file)
+            })
+        });
+        if with_ending.is_some() {
+            return with_ending;
         }
     }
-    None
+    bases.into_iter().find(|base| is_file(base))
 }
 
 /// An `io::Error` for a failed `HRESULT`: the Win32 error inside a
@@ -626,6 +652,55 @@ mod tests {
             Some("C:\\any\\thing.exe")
         );
         assert_eq!(resolve_program(&w("cmd"), None, is_file), None);
+    }
+
+    // Broken, an agent that npm installed could not be started by its
+    // name, another file than a shell's would be started, or a file of the
+    // folder a pane happens to be in.
+    #[test]
+    fn a_command_script_is_found_by_its_name() {
+        let find = |files: &[&str], path: &str, name: &str| {
+            resolve_program(&w(name), Some(&w(path)), |p| files.contains(&s(p).as_str()))
+                .map(|p| s(&p))
+        };
+        let all = [
+            r"C:\a\x",
+            r"C:\a\x.bat",
+            r"C:\a\x.cmd",
+            r"C:\a\x.exe",
+            r"C:\b\x.exe",
+        ];
+        let both = r"C:\a;C:\b";
+        // In one folder: .exe, .cmd, .bat.
+        assert_eq!(find(&all, both, "x").as_deref(), Some(all[3]));
+        // An earlier folder's script goes before a later folder's program.
+        let no_exe = [all[0], all[1], all[2], all[4]];
+        assert_eq!(find(&no_exe, both, "x").as_deref(), Some(all[2]));
+        assert_eq!(find(&[all[1], all[4]], both, "x").as_deref(), Some(all[1]));
+        // npm's script for other systems never hides a program.
+        assert_eq!(find(&[all[0], all[4]], both, "x").as_deref(), Some(all[4]));
+        assert_eq!(find(&[all[0]], both, "x").as_deref(), Some(all[0]));
+        // With an ending, as written.
+        assert_eq!(find(&all, both, "x.cmd").as_deref(), Some(all[2]));
+        assert_eq!(find(&[r"C:\a\x.cmd.exe"], both, "x.cmd"), None);
+        assert_eq!(find(&[r"C:\a\x.ps1", r"C:\a\x.js"], both, "x"), None);
+        // Nothing that depends on the current folder or drive.
+        let here = [
+            "x.exe",
+            r".\x.exe",
+            r"\x.exe",
+            r"bin\x.exe",
+            r"\bin\x.exe",
+            r"C:x.exe",
+            r"C:\x.exe",
+        ];
+        for path in ["", ";", ".", r".\", "bin", r"\bin", r"\", "C:"] {
+            assert_eq!(find(&here, path, "x"), None, "{path:?}");
+        }
+        assert_eq!(
+            find(&[r"\\server\share\x.cmd"], r"\\server\share", "x").as_deref(),
+            Some(r"\\server\share\x.cmd")
+        );
     }
 
     #[test]
