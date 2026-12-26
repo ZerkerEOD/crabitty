@@ -1234,7 +1234,7 @@ pub(crate) fn asks_for_help(args: &[OsString]) -> bool {
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
     if asks_for_help(args) {
         // The whole help, on standard output, as a success: asked for.
-        print!("{}", usage());
+        println!("{}", usage());
         return ExitCode::SUCCESS;
     }
     let json = args.iter().any(|a| a == "--json");
