@@ -80,6 +80,18 @@ jobs:
         # A hung test ends its own step, not the job.
         timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-plugin-tool --bin crabitty-plugin
+      - name: the Repositories plugin from the folders of a bundle
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: |
+          cargo build --bins -p crabitty-plugin-repositories
+          cargo test --no-fail-fast -p crabitty-plugin-host --test macos_app_bundle -- --nocapture
+      - name: tests of the agents plugin's window half
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-plugin-agents-ui
       - name: a service plugin driven through the real plugin host
         if: ${{ !cancelled() }}
         # A hung test ends its own step, not the job.
@@ -93,18 +105,6 @@ jobs:
           cargo test --no-fail-fast
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
           -p crabitty-plugin-agents
-      - name: the Repositories plugin from the folders of a bundle
-        if: ${{ !cancelled() }}
-        # A hung test ends its own step, not the job.
-        timeout-minutes: 20
-        run: |
-          cargo build --bins -p crabitty-plugin-repositories
-          cargo test --no-fail-fast -p crabitty-plugin-host --test macos_app_bundle -- --nocapture
-      - name: tests of the agents plugin's window half
-        if: ${{ !cancelled() }}
-        # A hung test ends its own step, not the job.
-        timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-plugin-agents-ui
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # Last, so the tests' builds are kept too, also when a test failed.
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
