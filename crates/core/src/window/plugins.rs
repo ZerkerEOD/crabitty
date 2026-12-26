@@ -1370,7 +1370,7 @@ impl TerminalWindow {
                     ..Default::default()
                 });
                 Err(PaneOpenError::Other(
-                    "opened in a new window, whose pane id is not known yet".into(),
+                    crate::plugins::OPENED_IN_NEW_WINDOW.into(),
                 ))
             }
             _ => {

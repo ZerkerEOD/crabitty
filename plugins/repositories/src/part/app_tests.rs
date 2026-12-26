@@ -494,7 +494,7 @@ fn a_refusal_is_told_for_eight_seconds() {
     assert_eq!(w.text(1), Some("one"));
     // The host's word for a window that did open.
     w.h.answer = Err(WitError::Other(
-        "opened in a new window, whose pane id is not known yet".into(),
+        crabitty_core::plugins::OPENED_IN_NEW_WINDOW.into(),
     ));
     w.run("open", None).unwrap();
     assert_eq!(w.text(1), Some("one"));

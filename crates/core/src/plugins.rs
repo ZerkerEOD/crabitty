@@ -70,6 +70,11 @@ impl std::error::Error for BridgeError {}
 /// refused (followed by the folder).
 pub const PANE_FOLDER_RULE: &str = "the folder must be an absolute path of a folder that exists";
 
+/// What a plugin is told when what it asked to open went into a new
+/// window: the window opens, and no pane id can be given yet. A plugin
+/// that comes with the terminal knows this answer by this text.
+pub const OPENED_IN_NEW_WINDOW: &str = "opened in a new window, whose pane id is not known yet";
+
 /// Longest folder named in a refusal, in characters.
 const PANE_FOLDER_SHOWN: usize = 512;
 

@@ -527,7 +527,9 @@ impl App {
             Ok(_) => return,
             // A new window's pane is not known yet, which the host tells as
             // an error although the window opens.
-            Err(WitError::Other(m)) if m.contains("opened in a new window") => return,
+            Err(WitError::Other(m)) if m.contains(crabitty_core::plugins::OPENED_IN_NEW_WINDOW) => {
+                return;
+            }
             Err(WitError::Limited) => "there were too many requests at once".to_owned(),
             Err(WitError::Denied(_)) => "it is not allowed to open a pane".to_owned(),
             Err(WitError::Gone) => "the window is not there any more".to_owned(),
