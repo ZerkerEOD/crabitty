@@ -799,6 +799,39 @@ fn here_ends_with_a_request_and_comes_back_to_the_row() {
     assert_eq!(s.end(), Outcome::Left);
 }
 
+/// Broken, what a person types right behind the key that opens something
+/// here, or that leaves, goes to nobody: the screen had read it already, and
+/// the shell or the editor starts without it.
+#[test]
+fn what_is_typed_behind_the_last_key_is_left_in_the_terminal() {
+    use std::sync::atomic::Ordering;
+    for (last, leaves) in [
+        ("\r", false),
+        ("e", false),
+        ("q", true),
+        ("\x1b[13;1u", false),
+    ] {
+        let mut setup = usual_setup();
+        setup.settings.open_in = OpenIn::Here;
+        let s = setup.start();
+        s.shows("tools");
+        // The screen waits for the next key: all before it was read.
+        let before = s.until("the last read", |s| {
+            let n = s.taken.load(Ordering::Relaxed);
+            (n > 0).then_some(n)
+        });
+        s.typed(&format!("{last}ls -l\r"));
+        let taken = s.taken.clone();
+        let end = s.end();
+        assert_eq!(matches!(end, Outcome::Left), leaves, "{last:?}: {end:?}");
+        assert_eq!(
+            taken.load(Ordering::Relaxed) - before,
+            last.len() as u64,
+            "bytes read for {last:?}"
+        );
+    }
+}
+
 /// Broken, this shows a press that chooses another row than the one under
 /// the pointer, or headings and signs that do not answer.
 #[test]

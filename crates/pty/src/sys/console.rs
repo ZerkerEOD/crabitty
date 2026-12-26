@@ -243,14 +243,15 @@ pub enum ConsoleEvent {
 /// How many records one read takes at most.
 const RECORDS: usize = 128;
 
-/// Waits for input on the console and appends the records read to `out`
-/// (at least one).
+/// Waits for input on the console and appends the records read to `out`:
+/// at least one, at most `most` (and never more than 128). What is not taken
+/// stays in the console for the next reader, which may be another program.
 ///
 /// # Errors
 /// Standard input is not a console, or the console went away.
-pub fn read_events(out: &mut Vec<ConsoleEvent>) -> io::Result<()> {
+pub fn read_events(out: &mut Vec<ConsoleEvent>, most: usize) -> io::Result<()> {
     let h = std_handle(STD_INPUT_HANDLE)?;
-    let mut buf = vec![INPUT_RECORD::default(); RECORDS];
+    let mut buf = vec![INPUT_RECORD::default(); most.clamp(1, RECORDS)];
     let mut n = 0u32;
     let len = u32::try_from(buf.len()).unwrap_or(1);
     // SAFETY: `buf` holds `len` writable records and `n` a writable `u32`;

@@ -226,9 +226,21 @@ pub fn usual(root: &Path) -> Tree {
     let mut t = Tree::new();
     let top = t.add(None, NodeKind::Location, root);
     let shell = t.add(Some(top), NodeKind::Group, &root.join("shell"));
-    let term = t.add(Some(shell), NodeKind::Repository, &root.join("shell/term"));
-    let lane = t.add(Some(term), NodeKind::Worktree, &root.join("shell/lane"));
-    let phone = t.add(Some(shell), NodeKind::Repository, &root.join("shell/phone"));
+    let term = t.add(
+        Some(shell),
+        NodeKind::Repository,
+        &root.join("shell").join("term"),
+    );
+    let lane = t.add(
+        Some(term),
+        NodeKind::Worktree,
+        &root.join("shell").join("lane"),
+    );
+    let phone = t.add(
+        Some(shell),
+        NodeKind::Repository,
+        &root.join("shell").join("phone"),
+    );
     let notes = t.add(Some(top), NodeKind::Repository, &root.join("notes"));
     let tools = t.add(Some(top), NodeKind::Repository, &root.join("tools"));
     let r = t.repo(term);
@@ -461,6 +473,7 @@ impl Setup {
 struct Keys {
     from: Receiver<Vec<u8>>,
     left: Vec<u8>,
+    taken: Arc<AtomicU64>,
 }
 
 impl Read for Keys {
@@ -474,6 +487,7 @@ impl Read for Keys {
         let n = self.left.len().min(buf.len());
         buf[..n].copy_from_slice(&self.left[..n]);
         self.left.drain(..n);
+        self.taken.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
     }
 }
@@ -501,6 +515,8 @@ pub struct Screen {
     pub raw: Arc<Mutex<Vec<u8>>>,
     pub asked: Arc<Mutex<Asked>>,
     pub outside: Arc<FakeOutside>,
+    /// How many bytes the screen read from the terminal.
+    pub taken: Arc<AtomicU64>,
     keys: Option<Sender<Vec<u8>>>,
     size: Arc<Mutex<(u16, u16)>>,
     resized: Arc<Mutex<Option<ResizeHook>>>,
@@ -537,6 +553,7 @@ impl Screen {
         // can do, so the screen runs with 16 colours and no extras.
         keys.send(b"\x1b[?62c".to_vec())
             .expect("the probe's answer");
+        let taken = Arc::new(AtomicU64::new(0));
         let size = Arc::new(Mutex::new(s.size));
         let resized: Arc<Mutex<Option<ResizeHook>>> = Arc::default();
         let wake: Arc<Mutex<Option<Wake>>> = Arc::default();
@@ -560,6 +577,7 @@ impl Screen {
             input: Box::new(Keys {
                 from,
                 left: Vec::new(),
+                taken: taken.clone(),
             }),
         };
         let thread = {
@@ -593,6 +611,7 @@ impl Screen {
             raw,
             asked,
             outside,
+            taken,
             keys: Some(keys),
             size,
             resized,
