@@ -255,6 +255,46 @@ fn each_window_follows_its_own_focused_pane() {
     assert_eq!(w.text(2), None);
 }
 
+// Broken, closing the focused tab would take the branch away until git has
+// answered again for the pane that got the focus, although its branch is
+// known: the mark would blink at every closed tab.
+#[test]
+fn a_closed_pane_leaves_the_mark_of_the_one_that_takes_over() {
+    let mut w = World::started();
+    w.pass(1_000);
+    w.focus(2);
+    assert_eq!(w.text(1), Some("two"));
+    // No question can be asked now: the last one was this instant.
+    let asked = w.h.asked.len();
+    w.h.panes.retain(|p| p.id != 2);
+    for p in &mut w.h.panes {
+        p.focused = p.id == 1;
+    }
+    w.events(&[Event::Focused(1), Event::Closed(2)]);
+    assert_eq!(w.h.asked.len(), asked, "too soon for another question");
+    assert_eq!(
+        w.text(1),
+        Some("one"),
+        "what is known of pane 1 shows at once"
+    );
+    // The other order of the same batch.
+    let mut w = World::started();
+    w.pass(1_000);
+    w.focus(2);
+    w.h.panes.retain(|p| p.id != 2);
+    for p in &mut w.h.panes {
+        p.focused = p.id == 1;
+    }
+    w.events(&[Event::Closed(2), Event::Focused(1)]);
+    assert_eq!(w.text(1), Some("one"));
+    // A closed pane with nothing taking over still takes its mark along.
+    let mut w = World::started();
+    w.pass(1_000);
+    w.h.panes.retain(|p| p.id != 1);
+    w.events(&[Event::Closed(1)]);
+    assert_eq!(w.text(1), None);
+}
+
 // Broken, moving the pointer over many panes would start git for each of
 // them, or a pane would show the branch of the one before it.
 #[test]

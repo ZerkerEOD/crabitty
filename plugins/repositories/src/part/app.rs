@@ -261,6 +261,11 @@ impl App {
         // Of several panes that had the focus in one batch, only the last of
         // each window counts.
         let mut to: BTreeMap<u64, u64> = BTreeMap::new();
+        // Closed panes are forgotten after the new focus is applied: a
+        // window whose focused pane closed and whose other pane took the
+        // focus in the same batch keeps its place in the strip, and shows
+        // what is known of that pane at once.
+        let mut closed: Vec<u64> = Vec::new();
         for e in batch {
             match *e {
                 Event::Focused(p) => {
@@ -276,7 +281,7 @@ impl App {
                 }
                 Event::Closed(p) => {
                     to.retain(|_, q| *q != p);
-                    self.forget(h, p);
+                    closed.push(p);
                 }
                 Event::Settings | Event::Lost | Event::Other => {}
             }
@@ -284,6 +289,9 @@ impl App {
         let last = self.last;
         for (w, p) in to {
             self.focus(w, p, h);
+        }
+        for p in closed {
+            self.forget(h, p);
         }
         self.last = last.filter(|w| self.focused.contains_key(w)).or(self.last);
         self.serve(h);
