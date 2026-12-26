@@ -574,6 +574,18 @@ fn the_capability_log_writes_json_lines() {
     let uses = ledger.log().read_all();
     assert_eq!(uses.len(), 2);
     assert_eq!(uses[0].plugin, uses[1].plugin);
+    // The same again is counted, not written, whoever reports it; what
+    // waits is written when the host ends.
+    for _ in 0..3 {
+        read(&b, "~/.ssh/config").unwrap();
+    }
+    assert_eq!(ledger.log().read_all().len(), 2);
+    crabitty_plugin_host::seams::CapabilityLog::flush(&crabitty_plugin_host::seams::LedgerLog(
+        ledger.clone(),
+    ));
+    let uses = ledger.log().read_all();
+    assert_eq!(uses.len(), 3);
+    assert_eq!((uses[2].cap.as_str(), uses[2].times()), ("fs.read", 3));
     // The allowed use is remembered as the first use in the grants file.
     let g = std::fs::read_to_string(fx.p("app/state/plugins/grants.toml")).unwrap();
     assert!(g.contains("fs.read"), "{g}");

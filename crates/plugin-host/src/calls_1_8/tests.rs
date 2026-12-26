@@ -170,6 +170,7 @@ fn seen(head: Head, status: Option<Status>, why_not: Option<&'static str>) -> Se
     Seen {
         root: "/work/project".into(),
         head,
+        started: status.is_some(),
         status,
         why_not,
     }
@@ -415,8 +416,8 @@ fn the_facts_reach_a_service() {
         [
             "terminal.info 1",
             "process.spawn git",
+            // In no repository: no git was started.
             "terminal.info 1",
-            "process.spawn git"
         ]
     );
 }
@@ -476,6 +477,18 @@ fn what_was_not_read_says_why_and_names_are_cleaned() {
     let not_plain = || Judgement::NotPlain {
         keys: vec!["core.fsmonitor".into()],
     };
+    // Whether git was started is what the capability log is told.
+    for (error, started) in [
+        (RunError::NotPlain(vec![]), false),
+        (RunError::Start("no such file".into()), false),
+        (RunError::TimedOut, true),
+        (RunError::TooMuch, true),
+        (RunError::Parse("x"), true),
+    ] {
+        let s = seen_of(state(Judgement::Plain, Some(error.clone())));
+        assert_eq!(s.started, started, "{error:?}");
+    }
+    assert!(!seen_of(state(not_plain(), None)).started);
     for (s, want) in [
         (state(not_plain(), None), ro::why_not::SETTINGS),
         (
@@ -522,6 +535,13 @@ fn what_was_not_read_says_why_and_names_are_cleaned() {
         ..state(Judgement::Plain, None)
     }));
     assert!(r.state_read && r.why_not.is_none());
+    assert!(
+        seen_of(FolderState {
+            status: Some(Status::default()),
+            ..state(Judgement::Plain, None)
+        })
+        .started
+    );
     assert_eq!((r.ahead, r.behind), (None, None));
 
     let oid = "0123456789abcdef0123456789abcdef01234567";

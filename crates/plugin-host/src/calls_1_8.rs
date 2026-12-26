@@ -180,6 +180,9 @@ pub struct Seen {
     pub status: Option<Status>,
     /// Why there is no `status`: one of [`ro::why_not`].
     pub why_not: Option<&'static str>,
+    /// Whether a git was started for it (the capability log tells only
+    /// what happened).
+    pub started: bool,
 }
 
 /// Reads the repository a folder is in (`None`: in none). A value, so
@@ -261,6 +264,7 @@ fn read_folder(places: &GitPlaces, folder: &Path) -> Option<Seen> {
             root: repo.root,
             status: None,
             why_not: Some(why),
+            started: false,
         })
     };
     // Nothing goes first: the host never looks for git on a `PATH`.
@@ -289,11 +293,18 @@ fn seen_of(s: FolderState) -> Seen {
         (None, _, Some(RunError::TimedOut)) => Some(ro::why_not::TIMED_OUT),
         (None, _, _) => Some(ro::why_not::FAILED),
     };
+    // Settings that are not plain are found before git is started.
+    let started = match &s.error {
+        None => s.status.is_some(),
+        Some(RunError::NotPlain(_) | RunError::Start(_)) => false,
+        Some(_) => true,
+    };
     Seen {
         root: s.repo.root,
         head: s.head,
         status: s.status,
         why_not,
+        started,
     }
 }
 
@@ -381,7 +392,6 @@ impl PluginCtx {
             }
             Some(PaneFolder::Here(f)) => f,
         };
-        self.used("process.spawn", "git");
         let places = GitPlaces {
             home: shared
                 .env
@@ -394,7 +404,13 @@ impl PluginCtx {
             // reaches.
             empty: shared.env.layout.cache.join("plugins").join("git-no-hooks"),
         };
-        Ok((shared.git.read)(&places, &folder).map(record_of))
+        let seen = (shared.git.read)(&places, &folder);
+        // Not for a folder in no repository, nor for one whose state was
+        // read from its files alone.
+        if seen.as_ref().is_some_and(|s| s.started) {
+            self.used("process.spawn", "git");
+        }
+        Ok(seen.map(record_of))
     }
 }
 
