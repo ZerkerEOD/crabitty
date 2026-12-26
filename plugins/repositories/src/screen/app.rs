@@ -683,24 +683,14 @@ impl App {
     /// wish stays until its own row is there or the folders are read.
     fn go_when_there(&mut self) {
         let Some(wanted) = &mut self.at else { return };
-        // As the rows are written; what is said to the person stays as it
-        // was asked.
-        let (asked, want) = (wanted.folder.clone(), wanted.in_rows(&self.snap));
-        if self.snap.nodes.is_empty() {
-            if !self.snap.reading && self.snap.read_at_ms.is_some() {
+        let Some((id, exact)) = wanted.row(&self.snap) else {
+            let read = !self.snap.nodes.is_empty() || self.snap.read_at_ms.is_some();
+            if read && !self.snap.reading {
+                self.not_found = self.at_asked.then(|| wanted.folder.clone());
                 self.at = None;
-                self.not_found = self.at_asked.then_some(asked);
-            }
-            return;
-        }
-        let Some(id) = rows::nearest(&self.snap, &want) else {
-            if !self.snap.reading {
-                self.at = None;
-                self.not_found = self.at_asked.then_some(asked);
             }
             return;
         };
-        let exact = rows::get(&self.snap, id).is_some_and(|n| n.path == want);
         self.reveal(id);
         if exact || !self.snap.reading {
             self.at = None;
