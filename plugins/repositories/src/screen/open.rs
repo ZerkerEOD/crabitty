@@ -348,12 +348,14 @@ impl Openers {
             if let Some(p) = self.vars.find(OsStr::new(value.trim())) {
                 return Ok((p, Vec::new()));
             }
-            let mut words = value.split_whitespace();
-            let first = words.next().unwrap_or_default();
+            let words = crate::settings::split_line(value);
+            let Some((first, rest)) = words.split_first() else {
+                continue;
+            };
             return self
                 .vars
                 .find(OsStr::new(first))
-                .map(|p| (p, words.map(OsString::from).collect()))
+                .map(|p| (p, rest.iter().map(OsString::from).collect()))
                 .ok_or_else(|| {
                     format!("The editor {first}, which {name} names, was not found. {HINT}")
                 });

@@ -3,8 +3,9 @@
 //! what would have been done.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::open::{Command, Place, failure};
@@ -38,15 +39,22 @@ pub trait Outside: Send + Sync {
     fn remove_folder(&self, folder: &Path) -> Result<(), EditError>;
     /// The settings as they are now, and what to say about them.
     fn settings(&self) -> (Settings, Vec<String>);
+    /// Whether git's settings, the person's own or those of one of these
+    /// repositories, name the person's address: without one no commit can
+    /// be told to be theirs. Reads files; called on a thread of its own.
+    fn knows_address(&self, repositories: &[PathBuf]) -> bool;
 }
 
 /// The real one.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct System;
+#[derive(Clone, Debug, Default)]
+pub struct System {
+    /// The screen's own folder, for what a new window's command says.
+    pub folder: Option<PathBuf>,
+}
 
 impl Outside for System {
     fn run(&self, command: &Command) -> Result<(), String> {
-        run(command)
+        run(command, self.folder.as_deref())
     }
     fn add_folder(&self, folder: &Path) -> Result<(), EditError> {
         settings::add_folder(folder)
@@ -57,9 +65,19 @@ impl Outside for System {
     fn settings(&self) -> (Settings, Vec<String>) {
         Settings::load()
     }
+    fn knows_address(&self, repositories: &[PathBuf]) -> bool {
+        let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        crate::store::activity::own_email(crate::scan::paths::home().as_deref(), config.as_deref())
+            .is_some()
+            || repositories.iter().any(|r| {
+                crabitty_gitread::find::at(r)
+                    .and_then(|r| crabitty_gitread::config::user_email(&r))
+                    .is_some()
+            })
+    }
 }
 
-fn run(c: &Command) -> Result<(), String> {
+fn run(c: &Command, folder: Option<&Path>) -> Result<(), String> {
     if !c.dir.is_dir() {
         return Err(format!(
             "The folder {} is not there any more.",
@@ -71,7 +89,7 @@ fn run(c: &Command) -> Result<(), String> {
         .env_remove(crabitty_tui::app::term::guarded_variable())
         .stdin(Stdio::null());
     if c.place == Place::Window {
-        return window(cmd);
+        return window(cmd, folder);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
@@ -95,9 +113,15 @@ fn run(c: &Command) -> Result<(), String> {
 
 /// Opens a window. Its command is left running: it may be the window's own
 /// process, so it gets a process group of its own (closing this pane does
-/// not end it) and no pipe that would break under it.
-fn window(mut cmd: std::process::Command) -> Result<(), String> {
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+/// not end it), and what it says goes to a file and not to a pipe, which
+/// would break under it when the screen ends.
+fn window(mut cmd: std::process::Command, folder: Option<&Path>) -> Result<(), String> {
+    let said = folder.and_then(Said::new);
+    cmd.stdout(Stdio::null())
+        .stderr(match said.as_ref().and_then(Said::writer) {
+            Some(f) => Stdio::from(f),
+            None => Stdio::null(),
+        });
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -107,7 +131,10 @@ fn window(mut cmd: std::process::Command) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("The window did not open. {}", cause(&e)))?;
     match wait(&mut child, WINDOW_WATCH) {
-        Some(s) if !s.success() => Err(failure(Place::Window, s.code(), "", "")),
+        Some(s) if !s.success() => {
+            let text = said.as_ref().map(Said::text).unwrap_or_default();
+            Err(failure(Place::Window, s.code(), "", &text))
+        }
         Some(_) => Ok(()),
         None => {
             // Reaped when it ends, however long that takes.
@@ -116,6 +143,50 @@ fn window(mut cmd: std::process::Command) -> Result<(), String> {
                 .spawn(move || child.wait());
             Ok(())
         }
+    }
+}
+
+/// A file for what a command says on its error output, removed when it was
+/// read or is no longer wanted (a program that still has it open goes on
+/// writing into nothing).
+struct Said(PathBuf, std::fs::File);
+
+impl Said {
+    fn new(folder: &Path) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        super::view_state::make_folder(folder).ok()?;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = folder.join(format!("window-{}-{nanos}-{n}.txt", std::process::id()));
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            o.mode(0o600);
+        }
+        let file = o.open(&path).ok()?;
+        Some(Self(path, file))
+    }
+
+    fn writer(&self) -> Option<std::fs::File> {
+        self.1.try_clone().ok()
+    }
+
+    fn text(&self) -> String {
+        let mut kept = Vec::new();
+        if let Ok(f) = std::fs::File::open(&self.0) {
+            let _ = f.take(MAX_OUTPUT).read_to_end(&mut kept);
+        }
+        String::from_utf8_lossy(&kept).into_owned()
+    }
+}
+
+impl Drop for Said {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -151,6 +222,102 @@ fn wait(child: &mut Child, patience: Duration) -> Option<std::process::ExitStatu
             Ok(Some(s)) => return Some(s),
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(15)),
             _ => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp(name: &str) -> Temp {
+        let dir = std::env::temp_dir().join(format!("rs-out-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        Temp(dir)
+    }
+
+    /// The system's own command interpreter with a script of ours.
+    fn command(dir: &Path, unix: &str, windows: &str) -> Command {
+        let (program, args) = if cfg!(windows) {
+            let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+            (PathBuf::from(shell), ["/d", "/c", windows])
+        } else {
+            (PathBuf::from("/bin/sh"), ["-c", unix, "sh"])
+        };
+        Command {
+            program,
+            args: args.iter().map(std::ffi::OsString::from).collect(),
+            dir: dir.to_owned(),
+            place: Place::Window,
+            done: String::new(),
+        }
+    }
+
+    /// Broken, this shows a window that did not open told by a number, or
+    /// the file for its words left behind.
+    #[test]
+    fn a_window_that_fails_says_why() {
+        let t = temp("window");
+        let own = t.0.join("own");
+        let system = System {
+            folder: Some(own.clone()),
+        };
+        let c = command(
+            &t.0,
+            "echo 'no display was found' >&2; exit 1",
+            "echo no display was found 1>&2& exit 1",
+        );
+        let said = system.run(&c).expect_err("it failed");
+        assert_eq!(said, "The window did not open. no display was found.");
+        let left: Vec<_> = std::fs::read_dir(&own).expect("own folder").collect();
+        assert!(left.is_empty(), "{left:?}");
+        // Without a folder the exit code still says something.
+        let said = System::default().run(&c).expect_err("it failed");
+        assert_eq!(
+            said,
+            "The window did not open. The command ended with exit code 1."
+        );
+        let gone = Command {
+            dir: t.0.join("gone"),
+            ..c
+        };
+        let said = system.run(&gone).expect_err("no folder");
+        assert!(said.contains("is not there any more"), "{said}");
+    }
+
+    /// Broken, this shows the screen waiting for as long as a window is
+    /// open, or its command ended with the watch.
+    #[test]
+    fn a_window_that_stays_open_is_left_alone() {
+        let t = temp("stays");
+        let mark = t.0.join("done.txt");
+        let system = System {
+            folder: Some(t.0.join("own")),
+        };
+        let mut c = command(
+            &t.0,
+            "sleep 8; echo words >&2; echo x > \"$1\"",
+            &format!(
+                "ping -n 9 127.0.0.1 >nul& echo words 1>&2& echo x> {}",
+                mark.display()
+            ),
+        );
+        if cfg!(not(windows)) {
+            c.args.push(mark.clone().into_os_string());
+        }
+        system.run(&c).expect("it is open");
+        assert!(!mark.exists(), "waited for the end");
+        let end = Instant::now() + Duration::from_secs(30);
+        while !mark.exists() {
+            assert!(Instant::now() < end, "the command did not go on");
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

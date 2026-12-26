@@ -81,6 +81,19 @@ enum Ev {
     Wake,
     Settings,
     Opened(Result<String, String>),
+    /// Whether git knows the person's address.
+    Address(bool),
+}
+
+/// Puts the terminal back when the loop ends, before the reading side is
+/// told to stop: that may wait a moment for its threads, and nobody should
+/// have to watch it.
+struct RestoreFirst(Restorer);
+
+impl Drop for RestoreFirst {
+    fn drop(&mut self) {
+        self.0.restore(&[]);
+    }
 }
 
 /// Runs the screen until it ends; the terminal is restored when this
@@ -243,6 +256,7 @@ impl Loop {
         // Reading starts before the terminal is asked: the first frame has
         // more to show.
         let source = source(settings.clone(), self.wake());
+        let _restore_first = RestoreFirst(self.restorer.clone());
         let _watching = watch({
             let tx = Mutex::new(self.tx.clone());
             Box::new(move || {
@@ -389,6 +403,10 @@ impl Loop {
                     }
                     dirty = true;
                 }
+                Some(Ev::Address(known)) => {
+                    app.set_address_known(known);
+                    dirty = true;
+                }
                 None => {
                     waiting = decoder.timeout(now);
                     // A message ended, a key was decided, an age went on.
@@ -426,6 +444,16 @@ impl Loop {
                 Effect::Activity(scope, everybody) => {
                     source.want_activity(scope.as_deref(), everybody);
                     app.set_activity(source.activity());
+                }
+                Effect::Address(repositories) => {
+                    let (tx, outside) = (self.tx.clone(), outside.clone());
+                    // Without the thread the line is not shown.
+                    let _ = std::thread::Builder::new()
+                        .name("address".into())
+                        .spawn(move || {
+                            let known = outside.knows_address(&repositories);
+                            let _ = tx.send(Ev::Address(known));
+                        });
                 }
                 Effect::Open {
                     what,

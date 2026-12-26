@@ -430,6 +430,134 @@ fn what_is_not_known_is_said() {
     assert_eq!(s.end(), Outcome::Left);
 }
 
+/// Broken, this shows a worktree nobody can place, a branch that is only
+/// here as one that is pushed, or a fetch that waits for its turn as news.
+#[test]
+fn worktrees_branches_and_fetches_as_the_reading_side_gives_them() {
+    let r = root();
+    let far = std::env::temp_dir().join("rs-far");
+    let mut t = usual(&r);
+    let top = t.0.roots[0];
+    let id =
+        |t: &Tree, name: &str| t.0.nodes.iter().position(|n| n.name == name).unwrap() as NodeId;
+    // Its repository is in no location.
+    let lone = t.add(Some(top), NodeKind::Repository, &r.join("lone"));
+    t.node(lone).worktree_of = Some(far.join("mother"));
+    t.repo(lone).fetch = FetchState::NeedsPerson;
+    // Its repository is listed and it lies elsewhere.
+    let tools = id(&t, "tools");
+    let away = t.add(Some(tools), NodeKind::Worktree, &far.join("away"));
+    t.node(away).worktree_of = Some(r.join("tools"));
+    t.repo(away).fetch = FetchState::Due;
+    // A branch that follows nothing, with and without a remote.
+    let fresh = t.add(Some(top), NodeKind::Repository, &r.join("fresh"));
+    let only = t.add(Some(top), NodeKind::Repository, &r.join("only"));
+    for (id, remote) in [(fresh, true), (only, false)] {
+        let f = t.repo(id);
+        f.follows = None;
+        f.ahead_behind = None;
+        f.has_remote = remote;
+    }
+    let mut setup = Setup::new(settings(&[&r]), t.done()).size(200, 45);
+    setup.start.at = Some(far.join("away"));
+    let s = setup.start();
+    s.selected("away");
+    let rows = s.shows("outside your locations");
+    assert!(rows[at(&rows, "\u{21b3} away")].contains("rs-far"));
+    assert!(rows[at(&rows, " lone ")].contains("worktree of mother"));
+    assert!(rows[at(&rows, " fresh ")].contains("local"));
+    assert!(!rows[at(&rows, " only ")].contains("local"));
+    assert!(
+        !rows.iter().any(|r| r.contains("etching")),
+        "nothing to say"
+    );
+    s.typed("/lone\r");
+    s.shows("Fetching needs your key");
+    s.shows("that is not in your locations");
+    s.typed("\x1b");
+    s.shows("fresh");
+    s.typed("/only\r");
+    s.shows("It is only on this computer.");
+    s.typed("q");
+    assert_eq!(s.end(), Outcome::Left);
+}
+
+/// Broken, this shows an empty heading for a source with nothing to say, or
+/// a reason that is not shown.
+#[test]
+fn github_says_why_or_nothing() {
+    let r = root();
+    let mut t = usual(&r);
+    let tools = t.0.nodes.iter().position(|n| n.name == "tools").unwrap() as NodeId;
+    t.repo(tools).github = Some("owner/tools".into());
+    let mut setup = Setup::new(settings(&[&r]), t.done());
+    setup.start.at = Some(r.join("tools"));
+    let s = setup.start();
+    s.shows("Asking");
+    let answer = |github| {
+        Some(Arc::new(Details {
+            path: r.join("tools"),
+            github: Some(github),
+            ..Details::default()
+        }))
+    };
+    s.change(|a| a.details = answer(GithubFacts::Not("gh was not found".into())));
+    s.shows("gh was not found");
+    s.change(|a| a.details = answer(GithubFacts::Not(String::new())));
+    let rows = s.hides("gh was not found");
+    assert!(!rows.iter().any(|r| r.contains("GitHub")));
+    s.typed("q");
+    assert_eq!(s.end(), Outcome::Left);
+}
+
+/// Broken, this shows a person without an address in git's settings a
+/// month in which they did nothing, or that line where it is not true.
+#[test]
+fn no_address_is_not_no_work() {
+    let r = root();
+    let none = Arc::new(Activity {
+        commits_per_day: vec![0; 30],
+        complete: true,
+        ..Activity::default()
+    });
+    for known in [false, true] {
+        let mut setup = usual_setup().size(80, 24);
+        // A repository: the page is about everything.
+        setup.start.at = Some(r.join("tools"));
+        setup.start.page = Page::Activity;
+        let s = setup.start();
+        *lock(&s.outside.address) = known;
+        s.shows("Reading the last 30 days.");
+        s.change(|a| a.activity = Some(none.clone()));
+        if known {
+            s.shows("0 commits today");
+            assert!(!s.rows().iter().any(|r| r.contains("user.email")));
+        } else {
+            let rows = s.shows("user.email");
+            assert!(!rows.iter().any(|r| r.contains("commits today")));
+        }
+        s.typed("q");
+        assert_eq!(s.end(), Outcome::Left);
+    }
+}
+
+/// Broken, this shows an editor in a folder with a space in its name that
+/// cannot be started, or its arguments lost.
+#[test]
+fn an_editor_variable_is_split_as_the_setting_is() {
+    let own = own_program();
+    let mut setup = usual_setup();
+    setup.settings.editor.clear();
+    setup.openers.vars.editor = Some(format!("\"{own}\" --wait"));
+    let s = setup.start();
+    s.shows("tools");
+    s.typed("e");
+    let args = s.command(1).args;
+    assert_eq!(args[args.len() - 2..], [own.as_str(), "--wait"]);
+    s.typed("q");
+    assert_eq!(s.end(), Outcome::Left);
+}
+
 /// Broken, this shows the same empty line for three different things: a
 /// folder without repositories, one that does not exist, one being read.
 #[test]

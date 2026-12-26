@@ -63,9 +63,15 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("+", "add a location"),
             ("-", "remove the location under the cursor"),
-            ("R", "read everything again"),
-            ("t", "read a repository with settings of its own once"),
-            ("T", "trust it until its settings change"),
+            ("R", "read everything again, commands and GitHub too"),
+            (
+                "t",
+                "read a repository with settings of its own once; after that only R reads it again",
+            ),
+            (
+                "T",
+                "trust it until its settings change, and read it like any other",
+            ),
         ],
     ),
     (

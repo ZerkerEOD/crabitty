@@ -116,6 +116,31 @@ fn here_runs_a_program_and_comes_back_to_the_row() {
     ended(&p);
 }
 
+/// Broken, this shows a pane that stands still for good after a shell run
+/// "here" was killed: it had taken the terminal for its own group of
+/// processes, and the screen coming back was stopped for touching it.
+#[cfg(unix)]
+#[test]
+fn a_shell_killed_here_does_not_stop_the_screen() {
+    let private = filled("killed", "open_in = \"here\"");
+    let at = private.root.join("code").join("group").join("beta");
+    let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
+    p.selected("beta");
+    p.typed("\r");
+    p.hides("NAME");
+    // The shell answers, so it has the terminal.
+    p.typed("echo AT-$((40+2))\r");
+    p.shows("AT-42");
+    p.typed("kill -9 $$\r");
+    p.shows("NAME");
+    p.selected("beta");
+    // The screen reads keys again.
+    p.typed("k");
+    p.selected("alpha");
+    p.typed("q");
+    ended(&p);
+}
+
 /// The request files anywhere below `dir`.
 fn requests(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();

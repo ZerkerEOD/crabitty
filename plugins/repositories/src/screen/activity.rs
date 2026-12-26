@@ -104,6 +104,16 @@ fn commits(app: &App, a: &Activity, c: &mut Canvas, area: CellRect, hits: &mut H
     }
     put(c, x, y, end, &head);
     y += 1;
+    if !a.everybody && total == 0 && app.address_known == Some(false) {
+        // Bars of nothing would say that the person did nothing.
+        let text = "Git's settings name no address of yours (user.email), so no commit can be \
+                    told to be yours. Press A to count everybody's.";
+        for l in wrap(text, area.cols.saturating_sub(2)) {
+            c.text(x, y, end, &l, FAINT);
+            y += 1;
+        }
+        return y + 1;
+    }
     let height: u32 = if area.rows >= 20 { 6 } else { 3 };
     // A gap between the bars where there is room.
     let step: u16 = if area.cols >= 62 { 2 } else { 1 };

@@ -961,6 +961,13 @@ impl App {
         }
     }
 
+    /// Whether a key typed now has a pane to go to: the session's layout
+    /// and the engine of its focused pane are here.
+    pub(super) fn ready_for_keys(&self) -> bool {
+        self.focused_pane()
+            .is_some_and(|p| self.panes.contains_key(&p))
+    }
+
     fn focused_pane(&self) -> Option<PaneId> {
         self.layout.as_ref().and_then(ViewLayout::focused)
     }
