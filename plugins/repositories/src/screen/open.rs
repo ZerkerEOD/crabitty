@@ -454,9 +454,6 @@ impl Openers {
     }
 }
 
-/// The word that makes the session program run a command of the product.
-const CONTROL: &str = "ctl";
-
 impl Command {
     /// The same command run by the programs of `product`; `None` when it has
     /// none for it. Tabs and splits are the session program's; the launcher
@@ -465,18 +462,13 @@ impl Command {
     /// build has a folder of its own).
     #[must_use]
     pub fn through(&self, product: &Product) -> Option<Self> {
-        let words = self
-            .args
-            .iter()
-            .skip(usize::from(self.args.first().is_some_and(|a| a == CONTROL)))
-            .cloned();
-        let session = product.session.as_ref();
-        let (program, args) = match session.filter(|_| self.place != Place::Window) {
-            Some(s) => (s, std::iter::once(CONTROL.into()).chain(words).collect()),
-            None => (product.launcher.as_ref()?, words.collect()),
+        let (program, args) = if self.place == Place::Window {
+            (product.launcher.clone()?, self.args.clone())
+        } else {
+            product.control(&self.args)?
         };
         Some(Self {
-            program: program.clone(),
+            program,
             args,
             ..self.clone()
         })
