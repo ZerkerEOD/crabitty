@@ -20,7 +20,7 @@ use crabitty_plugin_repositories::model::*;
 use crabitty_plugin_repositories::product::{InSession, Product};
 use crabitty_plugin_repositories::screen::app::Start;
 use crabitty_plugin_repositories::screen::open::{Command, Openers, Vars};
-use crabitty_plugin_repositories::screen::outside::Outside;
+use crabitty_plugin_repositories::screen::outside::{Failed, Outside};
 use crabitty_plugin_repositories::screen::run::{Outcome, Parts, run_on};
 use crabitty_plugin_repositories::screen::source::Source;
 use crabitty_plugin_repositories::settings::{EditError, OpenIn, Settings};
@@ -371,12 +371,25 @@ pub struct FakeOutside {
     pub edit: Mutex<Result<(), EditError>>,
     /// Whether git knows the person's address.
     pub address: Mutex<bool>,
+    /// Programs that are gone.
+    pub gone: Mutex<Vec<PathBuf>>,
+    /// What looking for the product's programs again finds.
+    pub product: Mutex<Product>,
+    /// How often that was done.
+    pub looked: AtomicU64,
 }
 
 impl Outside for FakeOutside {
-    fn run(&self, command: &Command) -> Result<(), String> {
+    fn run(&self, command: &Command) -> Result<(), Failed> {
+        if lock(&self.gone).contains(&command.program) {
+            return Err(Failed::NotThere);
+        }
         lock(&self.commands).push(command.clone());
-        lock(&self.answer).clone()
+        lock(&self.answer).clone().map_err(Failed::Said)
+    }
+    fn product(&self) -> Product {
+        self.looked.fetch_add(1, Ordering::Relaxed);
+        lock(&self.product).clone()
     }
     fn add_folder(&self, folder: &Path) -> Result<(), EditError> {
         lock(&self.edit).clone()?;
@@ -512,6 +525,12 @@ impl Screen {
             answer: Mutex::new(Ok(())),
             edit: Mutex::new(Ok(())),
             address: Mutex::new(true),
+            gone: Mutex::default(),
+            product: Mutex::new(Product {
+                session: None,
+                launcher: None,
+            }),
+            looked: AtomicU64::new(0),
         });
         let (keys, from) = channel();
         // The answer that ends the probe: a terminal that names nothing it

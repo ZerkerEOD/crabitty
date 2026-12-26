@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::open::{Command, Place, failure};
+use crate::product::Product;
 use crate::settings::{self, EditError, Settings};
 
 /// How long a command that opens a tab or a split may take.
@@ -19,14 +20,31 @@ const WINDOW_WATCH: Duration = Duration::from_secs(3);
 /// Most bytes kept of a command's output.
 const MAX_OUTPUT: u64 = 64 << 10;
 
+/// Why a command opened nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// Its program is not there (any more).
+    NotThere,
+    /// Anything else, as a sentence.
+    Said(String),
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Self::Said(why)
+    }
+}
+
 /// The world outside the screen.
 pub trait Outside: Send + Sync {
     /// Runs a command that opens something and waits for its answer; called
     /// on a thread of its own.
     ///
     /// # Errors
-    /// Why nothing opened, as a sentence.
-    fn run(&self, command: &Command) -> Result<(), String>;
+    /// Why nothing opened.
+    fn run(&self, command: &Command) -> Result<(), Failed>;
+    /// Looks for the product's programs.
+    fn product(&self) -> Product;
     /// Adds a location to the settings.
     ///
     /// # Errors
@@ -53,8 +71,11 @@ pub struct System {
 }
 
 impl Outside for System {
-    fn run(&self, command: &Command) -> Result<(), String> {
+    fn run(&self, command: &Command) -> Result<(), Failed> {
         run(command, self.folder.as_deref())
+    }
+    fn product(&self) -> Product {
+        Product::find()
     }
     fn add_folder(&self, folder: &Path) -> Result<(), EditError> {
         settings::add_folder(folder)
@@ -77,12 +98,53 @@ impl Outside for System {
     }
 }
 
-fn run(c: &Command, folder: Option<&Path>) -> Result<(), String> {
+/// Runs `command`; when its program is gone (an update took the old build
+/// away under an open screen), looks for the product's programs once more
+/// and runs it with those. Also returns the programs found, for what is
+/// opened next.
+pub fn run_or_look_again(
+    outside: &dyn Outside,
+    command: &Command,
+) -> (Result<(), String>, Option<Product>) {
+    match outside.run(command) {
+        Ok(()) => return (Ok(()), None),
+        Err(Failed::Said(why)) => return (Err(why), None),
+        Err(Failed::NotThere) => {}
+    }
+    let product = outside.product();
+    let again = match command.through(&product) {
+        Some(c) => outside.run(&c),
+        None => Err(Failed::NotThere),
+    };
+    match again {
+        Ok(()) => (Ok(()), Some(product)),
+        Err(Failed::Said(why)) => (Err(why), Some(product)),
+        Err(Failed::NotThere) => (
+            Err(format!(
+                "The {} did not open: its program is gone, as after an update. Close this screen \
+                 and open it again.",
+                command.place.noun()
+            )),
+            None,
+        ),
+    }
+}
+
+/// A command that did not start.
+fn not_started(place: Place, e: &std::io::Error) -> Failed {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Failed::NotThere
+    } else {
+        Failed::Said(format!("The {} did not open. {}", place.noun(), cause(e)))
+    }
+}
+
+fn run(c: &Command, folder: Option<&Path>) -> Result<(), Failed> {
     if !c.dir.is_dir() {
-        return Err(format!(
+        return Err(Failed::Said(format!(
             "The folder {} is not there any more.",
             super::text::sentence(&c.dir.to_string_lossy()).trim_end_matches('.')
-        ));
+        )));
     }
     let mut cmd = std::process::Command::new(&c.program);
     cmd.args(&c.args)
@@ -92,30 +154,28 @@ fn run(c: &Command, folder: Option<&Path>) -> Result<(), String> {
         return window(cmd, folder);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("The {} did not open. {}", c.place.noun(), cause(&e)))?;
+    let mut child = cmd.spawn().map_err(|e| not_started(c.place, &e))?;
     let out = reader(child.stdout.take());
     let err = reader(child.stderr.take());
     let Some(status) = wait(&mut child, PATIENCE) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!(
+        return Err(Failed::Said(format!(
             "The {} did not open. The session did not answer in time.",
             c.place.noun()
-        ));
+        )));
     };
     if status.success() {
         return Ok(());
     }
-    Err(failure(c.place, status.code(), &text(out), &text(err)))
+    Err(failure(c.place, status.code(), &text(out), &text(err)).into())
 }
 
 /// Opens a window. Its command is left running: it may be the window's own
 /// process, so it gets a process group of its own (closing this pane does
 /// not end it), and what it says goes to a file and not to a pipe, which
 /// would break under it when the screen ends.
-fn window(mut cmd: std::process::Command, folder: Option<&Path>) -> Result<(), String> {
+fn window(mut cmd: std::process::Command, folder: Option<&Path>) -> Result<(), Failed> {
     let said = folder.and_then(Said::new);
     cmd.stdout(Stdio::null())
         .stderr(match said.as_ref().and_then(Said::writer) {
@@ -127,13 +187,11 @@ fn window(mut cmd: std::process::Command, folder: Option<&Path>) -> Result<(), S
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("The window did not open. {}", cause(&e)))?;
+    let mut child = cmd.spawn().map_err(|e| not_started(Place::Window, &e))?;
     match wait(&mut child, WINDOW_WATCH) {
         Some(s) if !s.success() => {
             let text = said.as_ref().map(Said::text).unwrap_or_default();
-            Err(failure(Place::Window, s.code(), "", &text))
+            Err(failure(Place::Window, s.code(), "", &text).into())
         }
         Some(_) => Ok(()),
         None => {
@@ -275,21 +333,37 @@ mod tests {
             "echo no display was found 1>&2& exit 1",
         );
         let said = system.run(&c).expect_err("it failed");
-        assert_eq!(said, "The window did not open. no display was found.");
+        assert_eq!(
+            said,
+            Failed::Said("The window did not open. no display was found.".into())
+        );
         let left: Vec<_> = std::fs::read_dir(&own).expect("own folder").collect();
         assert!(left.is_empty(), "{left:?}");
         // Without a folder the exit code still says something.
         let said = System::default().run(&c).expect_err("it failed");
         assert_eq!(
             said,
-            "The window did not open. The command ended with exit code 1."
+            Failed::Said("The window did not open. The command ended with exit code 1.".into())
         );
         let gone = Command {
             dir: t.0.join("gone"),
             ..c
         };
         let said = system.run(&gone).expect_err("no folder");
-        assert!(said.contains("is not there any more"), "{said}");
+        assert!(
+            matches!(&said, Failed::Said(s) if s.contains("is not there any more")),
+            "{said:?}"
+        );
+        // The program itself.
+        for place in [Place::Window, Place::Tab] {
+            let gone = Command {
+                program: t.0.join("no-program"),
+                dir: t.0.clone(),
+                place,
+                ..gone.clone()
+            };
+            assert_eq!(system.run(&gone), Err(Failed::NotThere), "{place:?}");
+        }
     }
 
     /// Broken, this shows the screen waiting for as long as a window is

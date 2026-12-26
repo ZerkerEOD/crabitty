@@ -403,6 +403,11 @@ impl App {
         }
     }
 
+    /// Which places things can open in changed.
+    pub fn set_places(&mut self, places: Places) {
+        self.places = places;
+    }
+
     /// Whether git knows the person's address.
     pub fn set_address_known(&mut self, known: bool) {
         self.address_known = Some(known);

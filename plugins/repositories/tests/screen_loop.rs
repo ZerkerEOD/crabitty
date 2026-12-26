@@ -680,6 +680,46 @@ fn opening_in_tabs_splits_and_windows() {
     assert_eq!(s.end(), Outcome::Left);
 }
 
+/// Broken, a screen left open across an update opens no tab, split or window
+/// any more, or says nothing a person can act on.
+#[test]
+fn after_an_update_the_programs_are_looked_for_again() {
+    use std::sync::atomic::Ordering;
+    let s = usual_setup().start();
+    s.shows("tools");
+    let looked = |s: &Screen| s.outside.looked.load(Ordering::Relaxed);
+    *lock(&s.outside.gone) = vec!["/product/session".into(), "/product/launcher".into()];
+    // Nothing is found.
+    s.typed("\r");
+    s.shows("Close this screen and open it again.");
+    assert_eq!(looked(&s), 1);
+    // A new build of both.
+    lock(&s.outside.product).session = Some("/new/session".into());
+    lock(&s.outside.product).launcher = Some("/new/launcher".into());
+    s.typed("\r");
+    let first = s.command(1);
+    assert_eq!(first.program, Path::new("/new/session"));
+    assert_eq!(first.args[..2], ["ctl", "new-tab"]);
+    s.shows("Opened a shell in");
+    assert_eq!(looked(&s), 2);
+    // It is kept: no second look.
+    s.typed("e");
+    assert_eq!(s.command(2).program, Path::new("/new/session"));
+    s.shows("Opened your editor in");
+    assert_eq!(looked(&s), 2);
+    // Only the launcher is found from here: it passes the command on.
+    lock(&s.outside.gone).push("/new/session".into());
+    lock(&s.outside.product).session = None;
+    s.typed("\r");
+    let last = s.command(3);
+    assert_eq!(last.program, Path::new("/new/launcher"));
+    assert_eq!(last.args[..2], ["new-tab", "-c"]);
+    assert_eq!(looked(&s), 3);
+    s.shows("Opened a shell in");
+    s.typed("q");
+    assert_eq!(s.end(), Outcome::Left);
+}
+
 /// Broken, this shows a tab opened in some other window when the screen
 /// runs in a terminal without a session, or a refusal without a reason.
 #[test]
