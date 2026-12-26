@@ -27,6 +27,10 @@
 //! (Windows) killed at the timeout, and only the first line of output kept,
 //! cleaned by [`command::clean`].
 //!
+//! The [`tree`] module holds a started program with everything it starts and
+//! ends all of it at once; the command runner uses it, and so does whoever
+//! runs a program with a time limit.
+//!
 //! The types here are the figures as this crate reads them; they know
 //! nothing of the session protocol. The code that knows both converts.
 //!
@@ -39,6 +43,7 @@ pub mod command;
 pub mod fuzz;
 mod parse;
 mod sys;
+pub mod tree;
 
 /// The most folders a [`Sampler`] reports free space for; folders after
 /// the fourth are ignored.

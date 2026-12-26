@@ -21,8 +21,7 @@ pub(crate) use macos::Sys;
 mod windows;
 #[cfg(windows)]
 pub(crate) use windows::Sys;
-// The command runner's job object and the resume of a process created
-// suspended.
+// The job object of `tree` and the resume of a process created suspended.
 #[cfg(all(windows, test))]
 pub(crate) use windows::live_children;
 #[cfg(windows)]

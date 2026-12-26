@@ -1,11 +1,8 @@
 //! One run of a program with a limit on its time and its output.
 //!
-//! The program leads a process group of its own (Linux, macOS). At a limit
-//! the group is ended by the system shell's `kill`, because the standard
-//! library can only end the program itself and this crate has neither
-//! `unsafe` nor a dependency. On Windows the system's `taskkill` ends the
-//! program and what descends from it; a process whose own parent has
-//! already ended is not found that way.
+//! At a limit the program ends with everything it started
+//! (`crabitty_hoststat::tree`: a process group, or a job on Windows). When
+//! it ends by itself, what it left behind on purpose lives on.
 //!
 //! The program is not waited for before its output has ended, so at a
 //! limit its process id still belongs to it and names no other process.
@@ -16,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
+
+use crabitty_hoststat::tree::{self, Tree};
 
 use super::{Limits, RunError};
 
@@ -98,28 +97,26 @@ fn read(from: impl Read + Send + 'static, limit: usize) -> std::io::Result<Arc<S
 /// to a limit.
 pub(super) fn run(mut command: Command, limits: Limits) -> Result<Done, RunError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+    tree::prepare(&mut command);
     let deadline = Instant::now() + limits.time;
     let not_started = |e: std::io::Error| RunError::Start(e.to_string());
     let mut child = command.spawn().map_err(not_started)?;
+    let tree = Tree::hold(&mut child).map_err(not_started)?;
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
-        end(child);
+        end(&tree, child);
         return Err(RunError::Start("its output could not be read".to_owned()));
     };
     let (out, err) = match (read(out, limits.output), read(err, limits.output)) {
         (Ok(out), Ok(err)) => (out, err),
         (Err(e), _) | (_, Err(e)) => {
-            end(child);
+            end(&tree, child);
             return Err(not_started(e));
         }
     };
     let mut step = Duration::from_millis(1);
     let code = loop {
         if out.is_over() || err.is_over() {
-            end(child);
+            end(&tree, child);
             return Err(RunError::TooMuch);
         }
         if out.has_ended() {
@@ -127,14 +124,14 @@ pub(super) fn run(mut command: Command, limits: Limits) -> Result<Done, RunError
                 Ok(Some(status)) => break status.code(),
                 Ok(None) => {}
                 Err(e) => {
-                    end(child);
+                    end(&tree, child);
                     return Err(not_started(e));
                 }
             }
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            end(child);
+            end(&tree, child);
             return Err(RunError::TimedOut);
         }
         thread::park_timeout(step.min(left));
@@ -154,17 +151,11 @@ pub(super) fn run(mut command: Command, limits: Limits) -> Result<Done, RunError
     })
 }
 
-/// `CREATE_NO_WINDOW` (Microsoft's "Process Creation Flags"): no console
-/// window appears for a window program's child.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// Ends the program and everything it started, and takes its exit status.
 /// Never waits long: a process stuck in the system (a dead network disk)
 /// is left to a thread.
-fn end(mut child: Child) {
-    end_descendants(child.id());
-    let _ = child.kill();
+fn end(tree: &Tree, mut child: Child) {
+    tree.end(&mut child);
     if !gone_within(&mut child, ENDING) {
         let _ = thread::Builder::new()
             .name("git ending".into())
@@ -180,37 +171,5 @@ fn gone_within(child: &mut Child, time: Duration) -> bool {
             Ok(None) => return false,
             Ok(Some(_)) | Err(_) => return true,
         }
-    }
-}
-
-/// The command that ends the process group `leader` leads.
-#[cfg(not(windows))]
-fn ending(leader: u32) -> Command {
-    let mut kill = Command::new("/bin/sh");
-    kill.args(["-c", "kill -KILL \"-$1\"", "sh", &leader.to_string()])
-        .env_clear();
-    kill
-}
-
-/// The command that ends `parent` and its descendants.
-#[cfg(windows)]
-fn ending(parent: u32) -> Command {
-    let mut kill = Command::new(super::system_root().join(r"System32\taskkill.exe"));
-    kill.args(["/F", "/T", "/PID", &parent.to_string()]);
-    std::os::windows::process::CommandExt::creation_flags(&mut kill, CREATE_NO_WINDOW);
-    kill
-}
-
-fn end_descendants(pid: u32) {
-    let kill = ending(pid)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Ok(mut kill) = kill
-        && !gone_within(&mut kill, ENDING)
-    {
-        let _ = kill.kill();
-        let _ = kill.wait();
     }
 }

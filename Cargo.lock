@@ -653,6 +653,9 @@ dependencies = [
 [[package]]
 name = "crabitty-gitread"
 version = "0.0.0"
+dependencies = [
+ "crabitty-hoststat",
+]
 
 [[package]]
 name = "crabitty-grant"

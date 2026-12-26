@@ -1,6 +1,6 @@
 [package]
 name = "crabitty-gitread"
-description = "Reads the state of a git repository for the plugin host's branch state and the Repositories screen: finds the repository of a folder, judges whether its own config is plain, builds every git command line and environment in one place, runs git with limits, and parses its machine-readable output. No third-party dependency; never writes to a repository."
+description = "Reads the state of a git repository for the plugin host's branch state and the Repositories screen: finds the repository of a folder, judges whether its own config is plain, builds every git command line and environment in one place, runs git with limits, and parses its machine-readable output. Its only dependency is the workspace crate that ends a program with everything it started; never writes to a repository."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `tree`: a run that reaches its limit ends with all its descendants.
+crabitty-hoststat = { version = "0.0.0", path = "../hoststat" }
 
 [lints]
 workspace = true

@@ -8,7 +8,7 @@
 //! - Uptime: `GetTickCount64`. Battery: `GetSystemPowerStatus`.
 //! - No load average: Windows keeps none.
 //!
-//! And for the command runner: a job object that ends everything in it
+//! And for `tree`: a job object that ends everything in it
 //! when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, with no
 //! breakaway allowed), and the resume of a process created suspended, so
 //! that the process is in the job before it runs a single instruction (the
@@ -28,9 +28,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::SystemInformation::{
@@ -41,7 +41,7 @@ use windows_sys::Win32::System::Threading::{
     THREAD_SUSPEND_RESUME,
 };
 
-/// How the command runner creates a process: suspended (it joins its job
+/// How `tree` creates a process: suspended (it joins its job
 /// before it runs) and without a console window of its own (a window
 /// process has none to share).
 pub(crate) const CREATION_FLAGS: u32 = CREATE_SUSPENDED | CREATE_NO_WINDOW;
@@ -138,9 +138,10 @@ impl Sys {
     }
 }
 
-// ------------------------------------------------------- command runner
+// ------------------------------------------- a program and its descendants
 
-/// A job object whose processes end when it is closed or terminated.
+/// A job object whose processes end when it is terminated, or closed
+/// without [`Job::let_go`].
 #[derive(Debug)]
 pub(crate) struct Job(OwnedHandle);
 
@@ -157,19 +158,33 @@ impl Job {
         // SAFETY: a successful `CreateJobObjectW` returns a handle that is
         // ours to close.
         let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let job = Self(job);
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).then_some(job)
+    }
+
+    /// Sets the job's limits to `flags` alone; whether the system did.
+    fn limit(&self, flags: JOB_OBJECT_LIMIT) -> bool {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
+        let Ok(size) = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()) else {
+            return false;
+        };
         // SAFETY: the structure of that information class and its size;
-        // `job` is open.
+        // the job handle is open.
         let ok = unsafe {
             SetInformationJobObject(
-                job.as_raw_handle(),
+                self.0.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast::<c_void>(),
-                u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?,
+                size,
             )
         };
-        (ok != 0).then_some(Self(job))
+        ok != 0
+    }
+
+    /// Lets what is in the job live on when its last handle closes.
+    pub(crate) fn let_go(&self) {
+        self.limit(0);
     }
 
     /// Puts `process` (a handle of a process created suspended) in the job.

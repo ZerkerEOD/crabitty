@@ -422,6 +422,11 @@ impl Runner {
             Use::Fetching => {
                 env.push(("GIT_ALLOW_PROTOCOL", "https:ssh".into()));
                 env.push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes".into()));
+                // Nobody is asked in a window either: not by ssh, not by
+                // Git Credential Manager.
+                env.push(("SSH_ASKPASS", "".into()));
+                env.push(("SSH_ASKPASS_REQUIRE", "never".into()));
+                env.push(("GCM_INTERACTIVE", "never".into()));
             }
         }
         // Git must not go on to a folder above when it finds no repository
@@ -449,7 +454,20 @@ impl Runner {
             env.push(("HOME", home));
             &["USER", "LOGNAME"]
         };
-        for name in passed_on {
+        let to_fetch: &[&'static str] = match what {
+            Use::Reading => &[],
+            // The person's ssh agent holds their keys.
+            Use::Fetching if cfg!(windows) => &["SSH_AUTH_SOCK"],
+            // A credential helper of the person's own config reaches their
+            // keyring through the session bus. The display is never passed
+            // on: no window can open.
+            Use::Fetching => &[
+                "SSH_AUTH_SOCK",
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
+            ],
+        };
+        for name in passed_on.iter().chain(to_fetch) {
             if let Some(value) = std::env::var_os(name) {
                 env.push((*name, value));
             }

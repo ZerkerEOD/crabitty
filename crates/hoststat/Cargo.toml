@@ -1,6 +1,6 @@
 [package]
 name = "crabitty-hoststat"
-description = "Figures of a machine (processor use, load, memory and swap, free disk space, battery, uptime) for the status bar, and the runner of the bar's command items. Links no window code and no daemon code: the daemon, the window and the terminal client all use it."
+description = "Figures of a machine (processor use, load, memory and swap, free disk space, battery, uptime) for the status bar, the runner of the bar's command items, and the module that ends a program with everything it started. Links no window code and no daemon code: the daemon, the window and the terminal client all use it."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

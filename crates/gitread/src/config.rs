@@ -684,7 +684,8 @@ pub(crate) fn is_remote_name(name: &str) -> bool {
 
 /// Whether an address is one git reaches without a program the address
 /// names: `https://`, `ssh://`, `host:path` (with or without `user@`) or a
-/// path. `file://` only for reading, where nothing is contacted.
+/// path. `http://`, `git://` and `file://` only for reading, where nothing
+/// is contacted: a fetch uses https and ssh alone.
 fn plain_address(address: &str, allow_fetch: bool) -> bool {
     // `name::address` runs a program called `git-remote-name`.
     if address.is_empty()
@@ -698,10 +699,10 @@ fn plain_address(address: &str, allow_fetch: bool) -> bool {
         // A host that starts with `-` would be an option of ssh.
         let host = rest.split('/').next().unwrap_or_default();
         let named = host.rsplit('@').next().unwrap_or_default();
+        let sound = !host.starts_with('-') && !named.starts_with('-') && !named.is_empty();
         return match scheme {
-            "https" | "ssh" => {
-                !host.starts_with('-') && !named.starts_with('-') && !named.is_empty()
-            }
+            "https" | "ssh" => sound,
+            "http" | "git" => sound && !allow_fetch,
             "file" => !allow_fetch,
             // Text with a `/` before `://` is a path.
             _ => scheme.contains('/'),
