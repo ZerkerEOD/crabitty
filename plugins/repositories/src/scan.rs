@@ -97,8 +97,8 @@ pub enum Limit {
 pub struct Walked {
     /// The repositories and worktrees, by location, level by level.
     pub repos: Vec<Found>,
-    /// The key each location really is, in the order of the setting.
-    pub location_ids: Vec<PathBuf>,
+    /// What each location really is.
+    pub places: paths::Places,
     /// Locations that are not there, are not folders or cannot be read.
     pub missing: Vec<PathBuf>,
     /// The first folders that could not be read.
@@ -180,7 +180,7 @@ impl Walk<'_> {
         after_each: &mut dyn FnMut(&Walked),
     ) -> Option<Walked> {
         let mut out = Walked {
-            location_ids: locations.iter().map(|l| paths::real_key(l)).collect(),
+            places: paths::Places::look(locations),
             ..Walked::default()
         };
         let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -404,7 +404,7 @@ mod tests {
         let at: Vec<Option<usize>> = w.repos.iter().map(|f| f.location).collect();
         assert_eq!(at, [Some(0), Some(2)]);
         assert_eq!(w.missing, [gone]);
-        assert_eq!((steps, w.location_ids.len()), (2, 3));
+        assert_eq!(steps, 2);
         assert_eq!(w.notes(None).len(), 1);
     }
 
@@ -423,10 +423,10 @@ mod tests {
         let git = ByHand::default();
         // The location itself may be a link, and is then the same place.
         let w = walk(&git, 8, &[])
-            .run(&[as_link, top], &mut |_| {})
+            .run(&[as_link.clone(), top.clone()], &mut |_| {})
             .expect("not cancelled");
         assert_eq!(w.repos.len(), 1);
-        assert_eq!(w.location_ids[0], w.location_ids[1]);
+        assert!(w.places.same(&as_link, &top));
     }
 
     // Broken, a folder without permission would end the read or go

@@ -442,3 +442,106 @@ fn a_closed_folder_and_a_link_loop() {
         assert!(s.notes[0].contains("closed"));
     }
 }
+
+/// The agents plugin with one working run in one folder.
+#[cfg(unix)]
+struct RunIn(PathBuf);
+
+#[cfg(unix)]
+impl Outside for RunIn {
+    fn look(&self) {}
+    fn product(&self, q: &[OsString], _: Duration, _: &dyn Fn() -> bool) -> Result<Output, Stop> {
+        let mut lines = vec![serde_json::json!({"v": 1, "type": "status", "state": "on"})];
+        if q.iter().any(|w| w == "runs") {
+            lines.push(serde_json::json!({
+                "v": 1, "type": "run", "id": "r", "agent": "claude", "title": "Claude Code",
+                "cwd": self.0.to_str().unwrap(), "started_ms": 10, "changed_ms": 20,
+                "state": "working",
+            }));
+        }
+        let count = lines.len() - 1;
+        lines.push(serde_json::json!({"v": 1, "type": "end", "count": count}));
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        Ok(Output {
+            code: Some(0),
+            out: lines.join("\n").into_bytes(),
+            err: Vec::new(),
+        })
+    }
+    fn gh(&self, _: &[OsString], _: &dyn Fn() -> bool) -> Result<Output, Stop> {
+        Err(Stop::NotFound)
+    }
+}
+
+// Broken, an agent started in the folder that holds several repositories
+// would count for the whole location when the location is written through a
+// link, and a row asked for as the system says it would have no details.
+#[cfg(unix)]
+#[test]
+fn a_location_through_a_link_and_folders_as_the_system_says_them() {
+    let Some(p) = Place::new() else { return };
+    let app = p.repository("code/shell/app");
+    p.repository("code/shell/web");
+    p.repository("code/other");
+    let link = p.at("link");
+    std::os::unix::fs::symlink(p.at("code"), &link).unwrap();
+    // `Place` has the real path of its folder, as an agent says it.
+    let shell = p.at("code/shell");
+    let (state, home) = (Some(p.at("state")), Some(p.at("home")));
+    let store = Store::start_with(
+        Settings {
+            folders: vec![link.clone()],
+            agents_on: true,
+            history_on: false,
+            github: false,
+            ..Settings::default()
+        },
+        Box::new(|| {}),
+        Parts {
+            git: Arc::new(SystemGit::new(state.clone(), home.clone())),
+            outside: Arc::new(RunIn(shell.clone())),
+            state,
+            home,
+            settings_folder: None,
+            host: None,
+            workers: 2,
+            pace: Pace::default(),
+        },
+    );
+    let s = read_until(&store, "the run", |s| {
+        s.nodes.iter().any(|n| !n.runs.is_empty())
+    });
+    let on: Vec<&str> = s
+        .nodes
+        .iter()
+        .filter(|n| !n.runs.is_empty())
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(on, ["shell"], "the rows that show the run");
+    assert_eq!(row(&s, "shell").path, link.join("shell"));
+
+    store.want_details(&app);
+    let until = Instant::now() + Duration::from_secs(30);
+    let details = loop {
+        if let Some(d) = store.details().filter(|d| d.commits.is_some()) {
+            break d;
+        }
+        assert!(Instant::now() < until, "no details");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        (&details.path, details.commits.as_ref().unwrap().len()),
+        (&app, 1)
+    );
+
+    store.want_activity(Some(&shell), true);
+    let page = loop {
+        if let Some(a) = store.activity().filter(|a| a.complete) {
+            break a;
+        }
+        assert!(Instant::now() < until, "no activity page");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(page.scope.as_ref(), Some(&shell));
+    assert_eq!(page.commits_per_day.iter().sum::<u32>(), 2);
+}

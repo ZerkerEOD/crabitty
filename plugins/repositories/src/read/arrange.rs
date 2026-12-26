@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::paths::Places;
 use super::{Found, paths, repo};
 use crate::model::{Node, NodeId, NodeKind, RepoFacts, RunFact, RunState, Totals, UsedFrom};
 
@@ -49,8 +50,8 @@ pub struct Row<'a> {
 pub struct Input<'a> {
     /// The locations, in the order of the setting.
     pub locations: &'a [PathBuf],
-    /// The keys they really are, when the folders were read.
-    pub location_ids: &'a [PathBuf],
+    /// What they really are, when the folders were read.
+    pub places: &'a Places,
     /// The locations that are not there or cannot be read.
     pub missing: &'a [PathBuf],
     /// The home folder, shown as `~`.
@@ -105,36 +106,58 @@ impl<'a> Draft<'a> {
 }
 
 /// Which row a folder belongs to: the row whose folder is the longest
-/// beginning of it, by whole components.
+/// beginning of it, by whole components. Rows and folders are compared as
+/// [`Places::key`] has them, so it does not matter which of the two ways to
+/// a location either is written.
 #[derive(Clone, Debug, Default)]
 pub struct Owners {
     at: HashMap<PathBuf, usize>,
+    places: Places,
 }
 
 impl Owners {
-    /// The owners of a finished tree, by row id. `ids` gives the key a
-    /// row's folder really is, when it is known.
+    /// The owners of a finished tree, by row id.
     #[must_use]
-    pub fn of(nodes: &[Node], ids: impl Fn(&Path) -> Option<PathBuf>) -> Self {
-        let mut o = Self::default();
-        // A repository that is itself a location comes after it.
+    pub fn of(nodes: &[Node], places: &Places) -> Self {
+        let mut o = Self::new(places);
         for n in nodes {
-            o.put(&n.path, ids(&n.path).as_ref(), n.id as usize);
+            // Of two rows of one folder: the repository and not the
+            // location it is, and the first of two locations.
+            if n.repo.is_some() {
+                o.put(&n.path, n.id as usize);
+            } else {
+                o.put_new(&n.path, n.id as usize);
+            }
         }
         o
     }
 
-    fn put(&mut self, path: &Path, id: Option<&PathBuf>, index: usize) {
-        self.at.insert(paths::key(path), index);
-        if let Some(id) = id {
-            self.at.insert(id.clone(), index);
+    fn new(places: &Places) -> Self {
+        Self {
+            at: HashMap::new(),
+            places: places.clone(),
         }
+    }
+
+    fn put(&mut self, path: &Path, index: usize) {
+        self.at.insert(self.places.key(path), index);
+    }
+
+    fn put_new(&mut self, path: &Path, index: usize) {
+        self.at.entry(self.places.key(path)).or_insert(index);
+    }
+
+    /// The form folders are compared in.
+    #[must_use]
+    pub fn places(&self) -> &Places {
+        &self.places
     }
 
     /// The row `folder` belongs to.
     #[must_use]
     pub fn find(&self, folder: &Path) -> Option<usize> {
-        paths::key(folder)
+        self.places
+            .key(folder)
             .ancestors()
             .find_map(|a| self.at.get(a).copied())
     }
@@ -144,14 +167,11 @@ impl Owners {
 #[must_use]
 pub fn arrange(input: &Input<'_>) -> Arranged {
     let mut drafts: Vec<Draft<'_>> = Vec::new();
-    let mut owners = Owners::default();
+    let mut owners = Owners::new(input.places);
     for (i, l) in input.locations.iter().enumerate() {
         drafts.push(Draft::new(NodeKind::Location, l, None));
         // Of two locations that are one folder, the first counts.
-        if owners.at.contains_key(&paths::key(l)) {
-            continue;
-        }
-        owners.put(l, input.location_ids.get(i), i);
+        owners.put_new(l, i);
     }
 
     // Repositories, and worktrees whose repository is not in the list.
@@ -189,7 +209,7 @@ pub fn arrange(input: &Input<'_>) -> Arranged {
         d.worktree_of.clone_from(&f.main);
         drafts.push(d);
         drafts[above].below.push(index);
-        owners.put(&f.repo.root, Some(&f.id), index);
+        owners.put(&f.repo.root, index);
         if !f.repo.linked {
             mains.insert(&f.id, index);
         }
@@ -211,13 +231,13 @@ pub fn arrange(input: &Input<'_>) -> Arranged {
         let inside = input
             .locations
             .iter()
-            .any(|l| paths::is_under(&f.repo.root, l));
+            .any(|l| input.places.is_under(&f.repo.root, l));
         if !inside && f.location.is_none() {
             d.worktree_of.clone_from(&f.main);
         }
         drafts.push(d);
         drafts[above].below.push(index);
-        owners.put(&f.repo.root, Some(&f.id), index);
+        owners.put(&f.repo.root, index);
     }
 
     // Runs, then the groups that are only a step on the way, then
@@ -276,7 +296,7 @@ fn group<'a>(
             let index = drafts.len();
             drafts.push(Draft::new(NodeKind::Group, step, Some(above)));
             drafts[above].below.push(index);
-            owners.at.entry(paths::key(step)).or_insert(index);
+            owners.put_new(step, index);
             index
         });
     }
@@ -468,6 +488,7 @@ mod tests {
     }
 
     struct Known {
+        places: Places,
         locations: Vec<PathBuf>,
         rows: Vec<(Found, RepoFacts, Option<u64>)>,
         runs: Vec<Run>,
@@ -487,7 +508,7 @@ mod tests {
                 .collect();
             arrange(&Input {
                 locations: &self.locations,
-                location_ids: &[],
+                places: &self.places,
                 missing: &[abs("srv")],
                 home: Some(&abs("home/dana")),
                 rows: &rows,
@@ -517,6 +538,7 @@ mod tests {
 
     fn known() -> Known {
         Known {
+            places: Places::default(),
             locations: vec![abs("home/dana/code"), abs("srv")],
             rows: vec![
                 (
@@ -678,6 +700,37 @@ mod tests {
         );
     }
 
+    // Broken, an agent started in the folder that holds several
+    // repositories would count for the whole location whenever the location
+    // is written through a link: agents say the folder it really is.
+    #[test]
+    fn both_ways_to_a_location_lead_to_its_rows() {
+        let mut k = known();
+        let (written, disk) = (abs("home/dana/code"), abs("data/src"));
+        k.places = Places::of([(paths::key(&written), paths::key(&disk))].into_iter());
+        k.runs = vec![
+            run("1", "data/src/shell", RunState::Working, 1),
+            run("2", "home/dana/code/shell", RunState::Working, 2),
+            run("3", "data/src/shell/app/src", RunState::Working, 3),
+            run("4", "data/src/shell/trees/x", RunState::Working, 4),
+            run("5", "data/src", RunState::Working, 5),
+        ];
+        k.commands = vec![(abs("data/src/shell"), 70)];
+        let a = k.arrange();
+        let runs = |n: &str| {
+            let n = a.nodes.iter().find(|x| x.name == n).expect("a row");
+            n.runs.iter().map(|r| r.started_ms).collect::<Vec<_>>()
+        };
+        assert_eq!(runs("shell"), [2, 1]);
+        assert_eq!((runs("app"), runs("x")), (vec![3], vec![4]));
+        assert_eq!(a.nodes[a.roots[0] as usize].runs.len(), 1);
+        let shell = a.nodes.iter().find(|x| x.name == "shell").expect("a row");
+        assert_eq!(shell.last_command_ms, Some(70));
+        let o = Owners::of(&a.nodes, &k.places);
+        assert_eq!(o.find(&abs("data/src/shell/x")), Some(shell.id as usize));
+        assert_eq!(o.find(&shell.path), Some(shell.id as usize));
+    }
+
     // Broken, a location that is a repository itself would be empty, and
     // the folder of a run would belong to the location only.
     #[test]
@@ -694,7 +747,7 @@ mod tests {
         );
         assert!(a.nodes[0].runs.is_empty());
         assert_eq!(a.nodes[0].totals.working, 1);
-        let o = Owners::of(&a.nodes, |_| None);
+        let o = Owners::of(&a.nodes, &Places::default());
         assert_eq!(o.find(&abs("solo/x")), Some(1));
         assert_eq!(o.find(&abs("sol")), None);
     }
