@@ -242,8 +242,32 @@ impl std::fmt::Debug for Restorer {
     }
 }
 
-/// The process's restorer, for the panic hook and the signal thread.
-static PROCESS: OnceLock<Restorer> = OnceLock::new();
+/// The process's restorer, for the panic hook and the signal thread: the
+/// newest one [`Restorer::raw`] made.
+static PROCESS: Mutex<Option<Restorer>> = Mutex::new(None);
+
+/// Makes `r` the restorer in `slot`. One that restored already is replaced
+/// (a client that attaches again after the session picker takes the
+/// terminal a second time); one still in charge of the terminal is not.
+fn take_charge(slot: &Mutex<Option<Restorer>>, r: &Restorer) -> io::Result<()> {
+    let mut slot = lock(slot);
+    if slot.as_ref().is_some_and(|old| !old.restored()) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "this program has the terminal in raw mode already",
+        ));
+    }
+    *slot = Some(r.clone());
+    Ok(())
+}
+
+/// Restores the process's terminal, if a restorer has it.
+fn restore_process() {
+    let r = lock(&PROCESS).clone();
+    if let Some(r) = r {
+        r.restore(&[]);
+    }
+}
 
 /// What the signal thread calls on `SIGWINCH` ([`on_resize`]).
 pub type ResizeHook = Box<dyn Fn() + Send>;
@@ -271,22 +295,31 @@ impl Restorer {
     /// before raw mode, so no signal finds the terminal raw and unwatched).
     ///
     /// # Errors
-    /// The terminal's settings cannot be read or changed, or the signal
-    /// thread cannot be started.
+    /// The terminal's settings cannot be read or changed, the signal
+    /// thread cannot be started, or another restorer of this process has
+    /// the terminal and has not restored it.
     pub fn raw() -> io::Result<Self> {
         let settings = Settings::get()?;
         let raw = settings.raw();
         let r = Self::new(Box::new(io::stdout()), Some(settings));
-        let _ = PROCESS.set(r.clone());
+        take_charge(&PROCESS, &r)?;
         install_panic_hook();
-        start_signal_thread()?;
+        if let Err(e) = start_signal_thread() {
+            // Nothing was changed: the next try may take the terminal.
+            lock(&r.state).done = true;
+            return Err(e);
+        }
         // Under the lock: a signal that restored already wins.
         let st = lock(&r.state);
         if st.done {
             return Err(io::Error::other("interrupted"));
         }
-        raw.apply().map_err(raw_error)?;
+        let applied = raw.apply().map_err(raw_error);
         drop(st);
+        if let Err(e) = applied {
+            r.restore(&[]);
+            return Err(e);
+        }
         Ok(r)
     }
 
@@ -406,9 +439,7 @@ fn start_signal_thread() -> io::Result<()> {
                         }
                         continue;
                     }
-                    if let Some(r) = PROCESS.get() {
-                        r.restore(&[]);
-                    }
+                    restore_process();
                     die_by(sig);
                 }
             })?;
@@ -419,9 +450,7 @@ fn start_signal_thread() -> io::Result<()> {
         // Ctrl+C is a key in raw mode; what still comes as an event ends
         // the client as the system's handler would, after the restore.
         crabitty_pty::console::on_ctrl(Box::new(|_| {
-            if let Some(r) = PROCESS.get() {
-                r.restore(&[]);
-            }
+            restore_process();
             std::process::exit(CTRL_EXIT)
         }))?;
     }
@@ -456,9 +485,7 @@ pub fn watch_guardian() {
             .name("guardian-watch".into())
             .spawn(move || {
                 if crabitty_pty::console::wait_for_exit(pid).is_ok() {
-                    if let Some(r) = PROCESS.get() {
-                        r.restore(&[]);
-                    }
+                    restore_process();
                     std::process::exit(1);
                 }
             });
@@ -506,7 +533,10 @@ fn install_panic_hook() {
     ONCE.get_or_init(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if let Some(r) = PROCESS.get() {
+            // `try_lock`: a panic while the slot is held must not wait for
+            // itself; the guardian restores then.
+            let current = PROCESS.try_lock().ok().and_then(|slot| slot.clone());
+            if let Some(r) = current {
                 // `try_lock`: a panic while writing holds the lock; the
                 // guardian restores then.
                 if let Ok(mut st) = r.state.try_lock()
@@ -566,17 +596,42 @@ pub fn guard(child: Command) -> io::Result<ExitStatus> {
 
 #[cfg(unix)]
 fn guard_unix(mut child: Command) -> io::Result<ExitStatus> {
+    let settings = Settings::get()?;
+    child.env(guarded_variable(), std::process::id().to_string());
+    let (status, sig) = wait_passing_on(child, false)?;
+    if killed(&status) {
+        let mut out = io::stdout();
+        let _ = out.write_all(&reset_bytes());
+        let _ = out.flush();
+    }
+    // Harmless when the child restored already.
+    let _ = settings.apply();
+    if sig != 0 {
+        die_by(sig);
+    }
+    Ok(status)
+}
+
+/// Starts `child`, waits for it, and passes `SIGTERM`, `SIGHUP` and `SIGINT`
+/// received meanwhile on to it. Returns its status and the first signal
+/// passed on (0: none). With `keys`, `SIGINT` and `SIGQUIT` are dropped
+/// instead: the terminal sent them to the child itself, for keys the person
+/// pressed.
+#[cfg(unix)]
+fn wait_passing_on(mut child: Command, keys: bool) -> io::Result<(ExitStatus, i32)> {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
     use rustix::process::{Pid, Signal, kill_process};
-    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-    let settings = Settings::get()?;
     // Registered before the child exists: a signal from now on is queued
     // and passed on once the child's id is known.
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT])?;
+    let mut signals = if keys {
+        signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT])?
+    } else {
+        signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT])?
+    };
     let handle = signals.handle();
-    child.env(guarded_variable(), std::process::id().to_string());
     let mut proc = match child.spawn() {
         Ok(p) => p,
         Err(e) => {
@@ -593,6 +648,9 @@ fn guard_unix(mut child: Command) -> io::Result<ExitStatus> {
             .name("guardian-signals".into())
             .spawn(move || {
                 for sig in signals.forever() {
+                    if keys && (sig == SIGINT || sig == SIGQUIT) {
+                        continue;
+                    }
                     let _ = first.compare_exchange(0, sig, Ordering::AcqRel, Ordering::Acquire);
                     // Not after the wait reaped it: the id may be reused.
                     if !reaped.load(Ordering::Acquire)
@@ -606,19 +664,46 @@ fn guard_unix(mut child: Command) -> io::Result<ExitStatus> {
     let status = proc.wait();
     reaped.store(true, Ordering::Release);
     handle.close();
-    let status = status?;
-    if killed(&status) {
-        let mut out = io::stdout();
-        let _ = out.write_all(&reset_bytes());
-        let _ = out.flush();
+    Ok((status?, first.load(Ordering::Acquire)))
+}
+
+/// Runs `child` on the terminal as it is, waits for it, and puts the
+/// terminal's settings back if it left others: what a guardian does with
+/// another program between two runs of its own screen. The child does not
+/// inherit [`guarded_variable`]. Ctrl+C, Ctrl+Break and Ctrl+\ reach the
+/// child and leave this process alone; on Unix a `SIGTERM` or `SIGHUP` is
+/// passed on, and once the child ended this process dies by it.
+///
+/// # Errors
+/// The settings cannot be read, the signals cannot be watched, or the
+/// child cannot be started.
+pub fn run_between(mut child: Command) -> io::Result<ExitStatus> {
+    let settings = Settings::get()?;
+    child.env_remove(guarded_variable());
+    #[cfg(unix)]
+    {
+        let ended = wait_passing_on(child, true);
+        let _ = settings.apply();
+        let (status, sig) = ended?;
+        if sig != 0 {
+            die_by(sig);
+        }
+        Ok(status)
     }
-    // Harmless when the child restored already.
-    let _ = settings.apply();
-    let sig = first.load(Ordering::Acquire);
-    if sig != 0 {
-        die_by(sig);
+    #[cfg(windows)]
+    {
+        use crabitty_pty::console::{self, CtrlEvent};
+        console::on_ctrl(Box::new(|ev| matches!(ev, CtrlEvent::C | CtrlEvent::Break)))?;
+        let ended = child.spawn().and_then(|mut c| c.wait());
+        let _ = settings.apply();
+        ended
     }
-    Ok(status)
+    #[cfg(not(any(unix, windows)))]
+    {
+        let ended = child.status();
+        let _ = settings.apply();
+        ended
+    }
 }
 
 #[cfg(windows)]
@@ -773,6 +858,36 @@ mod tests {
         lock(&sink.0).clear();
         r.restore(b"");
         assert!(!String::from_utf8_lossy(&lock(&sink.0)).contains("\x1b[<u"));
+    }
+
+    /// Broken, this shows a second take of the terminal that looks as if it
+    /// worked while a signal or a panic would still restore through the
+    /// first, finished restorer and leave the terminal raw (the session
+    /// picker attaches again in one process), or two restorers at once.
+    #[test]
+    fn a_second_restorer_takes_over_only_after_the_first_restored() {
+        let slot = Mutex::new(None);
+        let first = Restorer::new(Box::new(Sink::default()), None);
+        take_charge(&slot, &first).expect("the first");
+        let sink = Sink::default();
+        let second = Restorer::new(Box::new(sink.clone()), None);
+        let refused = take_charge(&slot, &second).expect_err("the first still has it");
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        first.restore(b"");
+        take_charge(&slot, &second).expect("the first restored");
+        second.enter(&OuterCaps::default());
+        let current = lock(&slot).clone().expect("one in charge");
+        current.restore(b"");
+        assert!(second.restored(), "the second is the one restored");
+        assert!(String::from_utf8_lossy(&lock(&sink.0)).contains("\x1b[?1049l"));
+    }
+
+    /// Broken, a program started in a pane by a guarded client would carry
+    /// the guardian's mark, and the same client started there would run
+    /// with no guardian: a kill would leave its terminal raw.
+    #[test]
+    fn panes_do_not_inherit_the_guardians_mark() {
+        assert!(crabitty_core::env::SCRUBBED.contains(&guarded_variable().as_str()));
     }
 
     #[test]

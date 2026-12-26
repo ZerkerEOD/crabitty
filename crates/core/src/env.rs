@@ -56,7 +56,34 @@ pub const DEFAULT_TERM: &str = "xterm-256color";
 pub const TERMINFO_SOURCE: &str = include_str!("../shell-integration/terminfo/entry.terminfo");
 
 /// Variables removed from the inherited environment (spec 8.4).
-pub const SCRUBBED: &[&str] = &["LINES", "COLUMNS", "TERMCAP", "VTE_VERSION"];
+/// The last one marks the child of a terminal guardian (`<ENV_PREFIX>` and
+/// `_CLIENT_GUARDED`): a program that inherited it would take itself for a
+/// guarded one and run without a guardian of its own.
+pub const SCRUBBED: &[&str] = &["LINES", "COLUMNS", "TERMCAP", "VTE_VERSION", GUARDED];
+
+/// The end of the name of the variable that marks a guardian's child (the
+/// terminal client's `guarded_variable` builds the same name; a test there
+/// compares the two).
+const GUARDED_SUFFIX: &str = "_CLIENT_GUARDED";
+
+const GUARDED_BYTES: [u8; crabitty_brand::ENV_PREFIX.len() + GUARDED_SUFFIX.len()] = {
+    let (a, b) = (
+        crabitty_brand::ENV_PREFIX.as_bytes(),
+        GUARDED_SUFFIX.as_bytes(),
+    );
+    let mut out = [0u8; crabitty_brand::ENV_PREFIX.len() + GUARDED_SUFFIX.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = if i < a.len() { a[i] } else { b[i - a.len()] };
+        i += 1;
+    }
+    out
+};
+
+const GUARDED: &str = match std::str::from_utf8(&GUARDED_BYTES) {
+    Ok(s) => s,
+    Err(_) => panic!("the brand's prefix is UTF-8"),
+};
 
 /// Builds the command for a new pane. `injected` lists the variables the
 /// shell added to its own environment.

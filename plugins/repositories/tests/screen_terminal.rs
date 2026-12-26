@@ -1,0 +1,144 @@
+//! The real program in a pseudoterminal (a pseudoconsole on Windows), with
+//! private folders and repositories made by hand: the first question, the
+//! list, "here" and back at the same row, and the terminal as it was
+//! afterwards.
+
+mod screen_support;
+
+use std::path::Path;
+
+use screen_support::program::{Private, Program};
+
+/// Three repositories in a group, the other plugins off.
+fn filled(name: &str, more: &str) -> Private {
+    let p = Private::new(name);
+    let code = p.root.join("code");
+    for r in ["alpha", "beta", "gamma"] {
+        p.repository(&code.join("group").join(r), &format!("on-{r}"));
+    }
+    p.config(&[&code], more, false);
+    p
+}
+
+fn observed(p: &Program, what: &str) {
+    println!("OBSERVED: {what}:\n{}", p.rows().join("\n"));
+}
+
+/// Broken, this shows a program that does not start on this system, does
+/// not ask where the repositories are, or does not write the answer down.
+#[test]
+fn the_first_question_is_asked_and_kept() {
+    let private = Private::new("ask");
+    private.repository(&private.root.join("work").join("one"), "trunk");
+    std::fs::write(private.config_file(), "").expect("an empty config");
+    let p = Program::start(&private, &[], 100, 30);
+    p.shows("Where are your repositories?");
+    observed(&p, "the first question");
+    // The current folder, `work`.
+    p.typed("2");
+    p.shows("trunk");
+    observed(&p, "after the answer");
+    let config = std::fs::read_to_string(private.config_file()).expect("config");
+    assert!(config.contains("folders"), "{config}");
+    p.typed("q");
+    ended(&p);
+}
+
+/// Broken, this shows the list, the detail side or a resize not working on
+/// this system's terminal.
+#[test]
+fn the_list_moves_filters_and_follows_the_size() {
+    let private = filled("list", "");
+    let mut p = Program::start(&private, &[], 140, 40);
+    p.shows("group");
+    p.typed("j");
+    p.selected("group");
+    p.typed("l");
+    for r in ["on-alpha", "on-beta", "on-gamma"] {
+        p.shows(r);
+    }
+    observed(&p, "at 140x40");
+    p.typed("/bet");
+    p.hides("on-gamma");
+    p.selected("beta");
+    p.typed("\r");
+    p.typed("\x1b");
+    p.shows("on-gamma");
+    p.resize(100, 30);
+    p.shows("on-gamma");
+    observed(&p, "at 100x30");
+    p.resize(60, 16);
+    p.shows("d details");
+    p.resize(40, 10);
+    p.shows("Repositories needs");
+    observed(&p, "at 40x10");
+    p.resize(100, 30);
+    p.shows("on-gamma");
+    p.typed("?");
+    p.shows("Keys");
+    p.typed("?");
+    p.hides("one screen");
+    p.typed("q");
+    ended(&p);
+}
+
+/// Broken, this shows a program run "here" that does not get the terminal
+/// (its text is not seen, its keys are taken), or a screen that does not
+/// come back, or comes back at another row.
+#[test]
+fn here_runs_a_program_and_comes_back_to_the_row() {
+    let private = filled("here", "");
+    let speaker = private.speaker("speaker", "IT RAN HERE");
+    let editor = serde_json::to_string(&speaker.to_string_lossy()).expect("a string");
+    private.config(
+        &[&private.root.join("code")],
+        &format!("open_in = \"here\"\neditor = {editor}"),
+        false,
+    );
+    let at = private.root.join("code").join("group").join("beta");
+    let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
+    p.selected("beta");
+    p.typed("e");
+    p.shows("IT RAN HERE");
+    observed(&p, "while the program runs");
+    p.shows("NAME");
+    p.selected("beta");
+    observed(&p, "back again");
+    // Nothing is left of the request.
+    let left = requests(&private.root.0);
+    assert!(left.is_empty(), "{left:?}");
+    // A second time: the guardian does it as often as it is asked.
+    p.typed("e");
+    p.shows("IT RAN HERE");
+    p.shows("NAME");
+    p.selected("beta");
+    p.typed("q");
+    ended(&p);
+}
+
+/// The request files anywhere below `dir`.
+fn requests(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            found.extend(requests(&e.path()));
+        } else if name.starts_with("here-") {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+fn ended(p: &Program) {
+    assert_eq!(p.restored(), 0);
+}
+
+/// A pseudoconsole has no shell around the program to ask afterwards: the
+/// screen's last frame goes away with the alternate screen.
+#[cfg(not(unix))]
+fn ended(p: &Program) {
+    p.hides("q quit");
+    observed(p, "after leaving");
+}
