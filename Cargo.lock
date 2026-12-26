@@ -1060,6 +1060,7 @@ dependencies = [
  "crabitty-config",
  "crabitty-core",
  "crabitty-gitread",
+ "crabitty-hoststat",
  "crabitty-plugin-api",
  "crabitty-plugin-rpc",
  "crabitty-tui",

@@ -18,6 +18,9 @@ path = "src/main.rs"
 crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
 # Finding repositories, judging their config, running git, parsing.
 crabitty-gitread = { version = "0.0.0", path = "../../crates/gitread" }
+# The product's own command line and `gh` end with everything they started
+# when their time is up (`tree`). Already in the graph through gitread.
+crabitty-hoststat = { version = "0.0.0", path = "../../crates/hoststat" }
 # The screen reads the plugin's settings from the person's config file,
 # follows changes and edits the list of locations.
 crabitty-config = { version = "0.0.0", path = "../../crates/config" }
