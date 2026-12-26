@@ -102,5 +102,11 @@ harness = false
 name = "plugin_windows"
 harness = false
 
+# The bundled Repositories plugin in the window end to end (macOS); a `main`
+# of its own for the same reason.
+[[test]]
+name = "repositories"
+harness = false
+
 [lints]
 workspace = true
