@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crabitty_gitread::config::{self, Judgement};
 use crabitty_gitread::find::{self, DotGit, Head, Midway, Repo, Stamps};
-use crabitty_gitread::run::{Commit, Finder, Limits, RunError, Runner, Trust};
+use crabitty_gitread::run::{Cancel, Commit, Finder, Limits, RunError, Runner, Trust};
 use crabitty_gitread::status::Status;
 use crabitty_gitread::worktree::Listed;
 
@@ -39,6 +39,9 @@ pub trait Git: Send + Sync {
     fn look(&self);
     /// Whether git was found by the last look.
     fn found(&self) -> bool;
+    /// Ends every git that runs now; each answers
+    /// [`RunError::Cancelled`]. With `for_good` no other one starts.
+    fn end_running(&self, for_good: bool);
     /// The state.
     fn status(&self, repo: &Repo, trust: Trust) -> Result<Status, RunError>;
     /// The work trees.
@@ -64,6 +67,7 @@ pub struct SystemGit {
     home: Option<PathBuf>,
     state: Option<PathBuf>,
     runner: Mutex<Option<Runner>>,
+    cancel: Mutex<Cancel>,
 }
 
 impl SystemGit {
@@ -77,15 +81,24 @@ impl SystemGit {
             home,
             state,
             runner: Mutex::new(None),
+            cancel: Mutex::new(Cancel::new()),
         }
     }
 
+    /// The runner for one question, ended by the next [`Git::end_running`].
     fn runner(&self) -> Result<Runner, RunError> {
-        self.runner
+        let mut r = self
+            .runner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .ok_or_else(|| RunError::Start("git was not found".to_owned()))
+            .ok_or_else(|| RunError::Start("git was not found".to_owned()))?;
+        r.cancel = self
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Ok(r)
     }
 }
 
@@ -138,6 +151,7 @@ impl Git for SystemGit {
                 git,
                 empty_dir,
                 home: home.clone(),
+                cancel: Cancel::never(),
             }),
             _ => None,
         };
@@ -149,6 +163,14 @@ impl Git for SystemGit {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    fn end_running(&self, for_good: bool) {
+        let mut c = self.cancel.lock().unwrap_or_else(PoisonError::into_inner);
+        c.cancel();
+        if !for_good {
+            *c = Cancel::new();
+        }
     }
 
     fn status(&self, repo: &Repo, trust: Trust) -> Result<Status, RunError> {
@@ -180,8 +202,8 @@ pub(crate) mod testing {
     //! put in; it runs nothing.
 
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -200,7 +222,7 @@ pub(crate) mod testing {
         pub times: HashMap<String, Vec<i64>>,
         /// What a fetch gives.
         pub fetch: Option<RunError>,
-        /// How long a status takes.
+        /// How long a status and a fetch take, unless they are ended.
         pub slow: Duration,
     }
 
@@ -213,6 +235,10 @@ pub(crate) mod testing {
         pub ran: Mutex<Vec<String>>,
         /// No git on this computer.
         pub missing: AtomicBool,
+        /// Counts up with every [`Git::end_running`].
+        pub ended: AtomicU64,
+        /// The last one was for good.
+        pub closed: AtomicBool,
     }
 
     impl ByHand {
@@ -236,10 +262,25 @@ pub(crate) mod testing {
             let s = self.of(repo);
             let name = repo.root.file_name().unwrap().to_string_lossy();
             self.ran.lock().unwrap().push(format!("{verb} {name}"));
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(RunError::Cancelled);
+            }
             if !s.not_plain.is_empty() && trust == Trust::PlainOnly {
                 return Err(RunError::NotPlain(s.not_plain));
             }
             Ok(s)
+        }
+
+        /// Runs for `time`, or until everything is ended.
+        fn take_time(&self, time: Duration, ended: u64) -> Result<(), RunError> {
+            let until = Instant::now() + time;
+            while Instant::now() < until {
+                if self.ended.load(Ordering::SeqCst) != ended {
+                    return Err(RunError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
         }
     }
 
@@ -340,9 +381,14 @@ pub(crate) mod testing {
         fn found(&self) -> bool {
             !self.missing.load(Ordering::Relaxed)
         }
+        fn end_running(&self, for_good: bool) {
+            self.closed.store(for_good, Ordering::SeqCst);
+            self.ended.fetch_add(1, Ordering::SeqCst);
+        }
         fn status(&self, repo: &Repo, trust: Trust) -> Result<Status, RunError> {
+            let ended = self.ended.load(Ordering::SeqCst);
             let s = self.run("status", repo, trust)?;
-            std::thread::sleep(s.slow);
+            self.take_time(s.slow, ended)?;
             s.status.ok_or(RunError::TimedOut)
         }
         fn worktrees(&self, repo: &Repo, trust: Trust) -> Result<Vec<Listed>, RunError> {
@@ -367,7 +413,10 @@ pub(crate) mod testing {
                 .unwrap_or_default())
         }
         fn fetch(&self, repo: &Repo, trust: Trust) -> Result<(), RunError> {
-            self.run("fetch", repo, trust)?.fetch.map_or(Ok(()), Err)
+            let ended = self.ended.load(Ordering::SeqCst);
+            let s = self.run("fetch", repo, trust)?;
+            self.take_time(s.slow, ended)?;
+            s.fetch.map_or(Ok(()), Err)
         }
     }
 }

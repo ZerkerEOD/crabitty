@@ -36,6 +36,7 @@ fn the_command_line_of_a_status_run() {
         },
         empty_dir: "/state/empty".into(),
         home: "/home/a".into(),
+        cancel: crabitty_gitread::run::Cancel::never(),
     };
     let folder = std::env::temp_dir();
     assert_eq!(

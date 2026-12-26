@@ -110,6 +110,8 @@ impl World {
     }
 
     fn start(&self, settings: Settings) -> Store {
+        // An earlier store of this test closed it.
+        self.git.closed.store(false, Ordering::SeqCst);
         let wakes = self.wakes.clone();
         Store::start_with(
             settings,
@@ -231,10 +233,10 @@ fn rows_come_and_are_read() {
     assert!(matches!(r.read, ReadState::Kept(_)), "{:?}", r.read);
     assert_eq!(r.changed, 3);
     wait("the kept worktree", || row(&store.snapshot(), "tree"));
-    // Closing does not wait for the slow reads.
+    // Closing ends the slow reads.
     let begun = Instant::now();
     drop(store);
-    assert!(begun.elapsed() < Duration::from_millis(2_500));
+    assert!(begun.elapsed() < Duration::from_secs(1));
 }
 
 // Broken, git would run in a repository whose own settings name programs
@@ -415,6 +417,7 @@ fn new_settings_are_followed() {
     assert_eq!(last.roots.len(), 2);
     let missing: Vec<bool> = last.nodes.iter().map(|n| n.missing).collect();
     assert_eq!(missing, [false, false, true]);
+    assert!(last.nodes[2].children.is_empty());
 }
 
 // Broken, a commit made in another pane would show only a minute later.
@@ -543,6 +546,7 @@ fn details_and_github() {
             .filter(|d| d.github.is_some() && d.commits.is_some())
     });
     assert_eq!(d.commits.as_deref(), Some(&[][..]));
+    assert_eq!(d.github, Some(GithubFacts::Not(String::new())));
 }
 
 // Broken, the activity page would stay incomplete, count everybody as the
@@ -599,14 +603,90 @@ fn without_an_address_nothing_is_shown_as_the_persons() {
     s.times = HashMap::from([(String::new(), vec![now])]);
     w.git.set("one", s);
     let store = w.start(w.settings());
-    store.want_activity(Some(&one), false);
+    // Written another way than the row's own folder; it comes back as it
+    // was asked, or the screen would not know its answer.
+    let asked = PathBuf::from(format!("{}/", one.display()));
+    store.want_activity(Some(&asked), false);
     let a = wait("the page", || store.activity().filter(|a| a.complete));
+    assert_eq!(
+        a.scope.as_ref().map(|s| s.as_os_str()),
+        Some(asked.as_os_str())
+    );
     assert_eq!(
         (a.scope.as_deref(), a.everybody),
         (Some(one.as_path()), false)
     );
     assert_eq!(a.commits_per_day.iter().sum::<u32>(), 0);
     assert!(w.git.runs().iter().all(|r| !r.starts_with("times")));
+}
+
+// Broken, leaving the screen or reading again would wait for a slow git,
+// or a row whose read was ended would never be read.
+#[test]
+fn a_running_git_is_ended() {
+    let w = World::new("store11");
+    let one = repository(&w.t, "code/one", "main", "follows=origin");
+    let slow = Scripted {
+        slow: Duration::from_secs(60),
+        ..status("main", 1)
+    };
+    let runs = |verb: &str| w.git.runs().iter().filter(|r| r.starts_with(verb)).count();
+    let soon = Duration::from_secs(10);
+    w.git.set("one", slow.clone());
+    let store = w.start(w.settings());
+    wait("the first status", || (runs("status") == 1).then_some(()));
+
+    // Reading everything again.
+    let begun = Instant::now();
+    store.read_all_again();
+    wait("the second status", || (runs("status") >= 2).then_some(()));
+    assert!(begun.elapsed() < soon);
+
+    // New settings that read other folders; the row stays and is read.
+    w.git.set("one", status("main", 7));
+    let mut s = w.settings();
+    s.depth = 2;
+    let begun = Instant::now();
+    store.set_settings(s.clone());
+    let n = fresh(&store, "one");
+    assert_eq!(n.repo.unwrap().changed, 7);
+    assert!(begun.elapsed() < soon);
+
+    // A fetch ends when the setting goes off.
+    w.git.set("one", slow.clone());
+    s.fetch = true;
+    store.set_settings(s.clone());
+    wait("the fetch", || (runs("fetch") == 1).then_some(()));
+    wait("the fetch on its row", || {
+        row(&store.snapshot(), "one")
+            .filter(|n| n.repo.as_ref().unwrap().fetch == FetchState::Running)
+    });
+    s.fetch = false;
+    let before = w.git.ended.load(Ordering::SeqCst);
+    store.set_settings(s);
+    assert_eq!(w.git.ended.load(Ordering::SeqCst), before + 1);
+    wait("no fetch on its row", || {
+        row(&store.snapshot(), "one").filter(|n| n.repo.as_ref().unwrap().fetch == FetchState::Off)
+    });
+
+    // Leaving, with a status running that would take a minute.
+    let before = runs("status");
+    w.t.file("code/one/.git/config", "changed");
+    store.read_not_plain(&one, false);
+    wait("one more status", || {
+        (runs("status") > before).then_some(())
+    });
+    let begun = Instant::now();
+    drop(store);
+    assert!(
+        begun.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        begun.elapsed()
+    );
+    println!("OBSERVED: the store closed after {:?}", begun.elapsed());
+    let after = w.git.runs().len();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(w.git.runs().len(), after, "git was started after the end");
 }
 
 // Broken, a computer without git would show an empty screen.

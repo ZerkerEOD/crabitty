@@ -75,8 +75,13 @@ impl Fetches {
         Some(best.found)
     }
 
-    /// A fetch ended.
+    /// A fetch ended. One that was ended by the screen counts as never
+    /// tried.
     pub fn done(&mut self, found: &Found, now: u64, result: &Result<(), RunError>) {
+        if matches!(result, Err(RunError::Cancelled)) {
+            self.tried.remove(&found.shared);
+            return;
+        }
         let t = self.tried.entry(found.shared.clone()).or_default();
         *t = Tried {
             at_ms: now,
@@ -190,5 +195,8 @@ mod tests {
         assert!(matches!(f.state(&all[0].0), FetchState::Failed(_)));
         assert_eq!(take(&mut f, &all, NOW + 14 * MINUTE), "");
         assert_eq!(take(&mut f, &all, NOW + 15 * MINUTE), "a", "tried again");
+        f.done(&all[0].0, NOW, &Err(RunError::Cancelled));
+        assert_eq!(f.state(&all[0].0), FetchState::Due);
+        assert_eq!(take(&mut f, &all, NOW + 1), "a", "it was not its turn");
     }
 }

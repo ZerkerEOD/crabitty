@@ -1,6 +1,6 @@
 //! One run of a program with a limit on its time and its output.
 //!
-//! At a limit the program ends with everything it started
+//! At a limit, or when the caller cancels, the program ends with everything it started
 //! (`crabitty_hoststat::tree`: a process group, or a job on Windows). When
 //! it ends by itself, what it left behind on purpose lives on.
 //!
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_hoststat::tree::{self, Tree};
 
-use super::{Limits, RunError};
+use super::{Cancel, Limits, RunError};
 
 /// The longest pause between two looks.
 const LOOK: Duration = Duration::from_millis(20);
@@ -93,9 +93,12 @@ fn read(from: impl Read + Send + 'static, limit: usize) -> std::io::Result<Arc<S
     Ok(sink)
 }
 
-/// Runs `command`, whose standard input the caller has set, to its end or
-/// to a limit.
-pub(super) fn run(mut command: Command, limits: Limits) -> Result<Done, RunError> {
+/// Runs `command`, whose standard input the caller has set, to its end, to
+/// a limit, or until `cancel`.
+pub(super) fn run(mut command: Command, limits: Limits, cancel: &Cancel) -> Result<Done, RunError> {
+    if cancel.is_cancelled() {
+        return Err(RunError::Cancelled);
+    }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     tree::prepare(&mut command);
     let deadline = Instant::now() + limits.time;
@@ -115,6 +118,10 @@ pub(super) fn run(mut command: Command, limits: Limits) -> Result<Done, RunError
     };
     let mut step = Duration::from_millis(1);
     let code = loop {
+        if cancel.is_cancelled() {
+            end(&tree, child);
+            return Err(RunError::Cancelled);
+        }
         if out.is_over() || err.is_over() {
             end(&tree, child);
             return Err(RunError::TooMuch);
@@ -138,7 +145,7 @@ pub(super) fn run(mut command: Command, limits: Limits) -> Result<Done, RunError
         step = (step * 2).min(LOOK);
     };
     let until = Instant::now() + LEFT_OPEN;
-    while !err.has_ended() && Instant::now() < until {
+    while !err.has_ended() && !cancel.is_cancelled() && Instant::now() < until {
         thread::park_timeout(Duration::from_millis(5));
     }
     if err.is_over() {

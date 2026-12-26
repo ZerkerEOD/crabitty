@@ -321,6 +321,13 @@ impl State {
         self.walked.clone_from(&w.repos);
         self.location_ids.clone_from(&w.location_ids);
         self.missing.clone_from(&w.missing);
+        // Nothing is shown below a location that is not there.
+        let (missing, folders) = (&self.missing, &self.settings.folders);
+        self.kept.retain(|f| {
+            !f.location
+                .and_then(|l| folders.get(l))
+                .is_some_and(|l| missing.contains(l))
+        });
         if complete {
             self.walked_notes = w.notes(self.home.as_deref());
             self.read_at_ms = Some(wall_ms);
@@ -509,10 +516,11 @@ impl State {
 
     // ---------------------------------------------- the screen's wishes
 
-    /// New settings.
-    pub fn set_settings(&mut self, new: Settings, signals: &Signals) {
+    /// New settings; whether what git does now is not wanted any more.
+    pub fn set_settings(&mut self, new: Settings, signals: &Signals) -> bool {
         let old = std::mem::replace(&mut self.settings, new);
         let n = &self.settings;
+        let mut end = old.fetch && !n.fetch;
         if (&old.folders, old.depth, &old.skip) != (&n.folders, n.depth, &n.skip) {
             let locations = &self.settings.folders;
             for f in self.walked.iter_mut().chain(&mut self.kept) {
@@ -522,6 +530,7 @@ impl State {
                         .position(|l| paths::is_under(&f.repo.root, l));
                 }
             }
+            end = true;
             self.walked.retain(|f| f.location.is_some());
             self.kept
                 .retain(|f| f.location.is_some() || f.main.is_some());
@@ -561,6 +570,7 @@ impl State {
             self.again_details(0, signals);
         }
         self.dirty = true;
+        end
     }
 
     /// Everything again.

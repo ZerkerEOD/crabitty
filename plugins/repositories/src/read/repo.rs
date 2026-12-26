@@ -150,6 +150,7 @@ pub fn sentence(e: &RunError) -> String {
         RunError::Failed { said: s, .. } => format!("git said: {}.", said(s)),
         RunError::Parse(_) => "The answer of git was not understood.".to_owned(),
         RunError::NeedsPerson => "It needs your key or password.".to_owned(),
+        RunError::Cancelled => "The read was stopped.".to_owned(),
     }
 }
 
@@ -187,28 +188,28 @@ fn put_status(f: &mut RepoFacts, s: &Status) {
 
 /// The worktrees its own list names and whose folders agree that they
 /// belong to it.
-fn listed(git: &dyn Git, found: &Found, trust: Trust) -> Option<Vec<Found>> {
+fn listed(git: &dyn Git, found: &Found, trust: Trust) -> Result<Vec<Found>, RunError> {
     // Without this folder there is no worktree, and git need not be asked.
     if !found.repo.common_dir.join("worktrees").is_dir() {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
-    let list = git.worktrees(&found.repo, trust).ok()?;
-    Some(
-        list.into_iter()
-            .take(crabitty_gitread::worktree::MAX_WORKTREES)
-            .filter(|l| !l.bare && !l.prunable)
-            .filter(|l| l.path.is_absolute() && l.path.as_os_str().len() <= text::PATH)
-            .filter_map(|l| git.at(&paths::tidy(&l.path)))
-            .filter(|r| r.linked)
-            .map(|r| Found::new(r, None))
-            .filter(|f| f.main_id.as_ref() == Some(&found.id))
-            .collect(),
-    )
+    let list = git.worktrees(&found.repo, trust)?;
+    Ok(list
+        .into_iter()
+        .take(crabitty_gitread::worktree::MAX_WORKTREES)
+        .filter(|l| !l.bare && !l.prunable)
+        .filter(|l| l.path.is_absolute() && l.path.as_os_str().len() <= text::PATH)
+        .filter_map(|l| git.at(&paths::tidy(&l.path)))
+        .filter(|r| r.linked)
+        .map(|r| Found::new(r, None))
+        .filter(|f| f.main_id.as_ref() == Some(&found.id))
+        .collect())
 }
 
 /// Reads `found` as far as `permission` allows. Nothing is written, and git
 /// is not started in a repository whose config is not plain without one.
-pub fn read(git: &dyn Git, found: &Found, permission: &Permission) -> Answer {
+/// `None` when git was ended in the middle: nothing is known then.
+pub fn read(git: &dyn Git, found: &Found, permission: &Permission) -> Option<Answer> {
     let repo = &found.repo;
     let stamps = git.stamps(repo);
     let raw_head = git.head(repo);
@@ -258,25 +259,26 @@ pub fn read(git: &dyn Git, found: &Found, permission: &Permission) -> Answer {
             };
             let Some(access) = allowed else {
                 answer.facts.read = ReadState::NotPlain(named(&keys));
-                return answer;
+                return Some(answer);
             };
             (Trust::Person, access)
         }
     };
     if !git.found() {
         answer.facts.read = ReadState::NoGit;
-        return answer;
+        return Some(answer);
     }
     let status = match git.status(repo, trust) {
         Ok(s) => s,
+        Err(RunError::Cancelled) => return None,
         Err(RunError::NotPlain(keys)) => {
             answer.facts.read = ReadState::NotPlain(named(&keys));
-            return answer;
+            return Some(answer);
         }
         Err(e) => {
             answer.facts.read = ReadState::Failed(sentence(&e));
             answer.access = access;
-            return answer;
+            return Some(answer);
         }
     };
     put_status(&mut answer.facts, &status);
@@ -291,6 +293,7 @@ pub fn read(git: &dyn Git, found: &Found, permission: &Permission) -> Answer {
                     answer.commits = Some(c.iter().map(commit_fact).collect());
                 }
             }
+            Err(RunError::Cancelled) => return None,
             Err(e) => {
                 let mut f = unread(ReadState::Failed(sentence(&e)));
                 f.head = answer.facts.head.clone();
@@ -300,16 +303,19 @@ pub fn read(git: &dyn Git, found: &Found, permission: &Permission) -> Answer {
                 f.last_fetch_ms = answer.facts.last_fetch_ms;
                 answer.facts = f;
                 answer.access = access;
-                return answer;
+                return Some(answer);
             }
         }
     }
     if !repo.linked {
-        answer.worktrees = listed(git, found, trust);
+        answer.worktrees = match listed(git, found, trust) {
+            Err(RunError::Cancelled) => return None,
+            l => l.ok(),
+        };
     }
     answer.access = access;
     answer.facts.read = ReadState::Fresh(wall_ms());
-    answer
+    Some(answer)
 }
 
 fn named(keys: &[String]) -> Vec<String> {
@@ -338,6 +344,11 @@ mod tests {
             author: "Dana".to_owned(),
             subject: subject.to_owned(),
         }
+    }
+
+    /// [`super::read`], which nobody ends here.
+    fn read(git: &ByHand, found: &Found, permission: &Permission) -> Answer {
+        super::read(git, found, permission).expect("not ended")
     }
 
     fn found(git: &ByHand, folder: &Path) -> Found {
@@ -560,6 +571,7 @@ mod tests {
             },
             RunError::Parse("x"),
             RunError::NeedsPerson,
+            RunError::Cancelled,
         ] {
             let s = sentence(&e);
             assert!(

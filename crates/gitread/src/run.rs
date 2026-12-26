@@ -10,6 +10,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::config::{self, Judgement};
@@ -181,6 +183,43 @@ pub enum RunError {
     Parse(&'static str),
     /// A fetch that would have needed a key, a password or an answer.
     NeedsPerson,
+    /// The caller ended it ([`Cancel::cancel`]); nothing is known.
+    Cancelled,
+}
+
+/// Ends runs from another thread. Clones are one: when one is cancelled,
+/// every run of every [`Runner`] that holds it ends with
+/// [`RunError::Cancelled`], those that begin later too. There is no way
+/// back; a new one is made for new runs.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Option<Arc<AtomicBool>>);
+
+impl Cancel {
+    /// One that can be cancelled.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Some(Arc::default()))
+    }
+
+    /// For runs that only their limits end.
+    #[must_use]
+    pub const fn never() -> Self {
+        Self(None)
+    }
+
+    /// Ends the runs, each within a few hundredths of a second, with
+    /// everything git started.
+    pub fn cancel(&self) {
+        if let Some(flag) = &self.0 {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether [`Self::cancel`] was called.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+    }
 }
 
 /// Whether the person trusts a repository whose config is not plain.
@@ -202,6 +241,8 @@ pub struct Runner {
     pub empty_dir: PathBuf,
     /// The home folder given to git (the person's own config is theirs).
     pub home: PathBuf,
+    /// Ends the runs before their limits.
+    pub cancel: Cancel,
 }
 
 /// One commit of a log.
@@ -525,7 +566,7 @@ impl Runner {
         if self.home.is_dir() {
             command.current_dir(&self.home);
         }
-        process::run(command, limits)
+        process::run(command, limits, &self.cancel)
     }
 }
 

@@ -8,7 +8,6 @@
 //! calls take the finished answers from places of their own.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -39,13 +38,12 @@ use threads::Shared;
 /// activity is ready; the screen wakes its loop and asks again.
 pub type Wake = Box<dyn Fn() + Send + Sync>;
 
-/// How long a closing store waits for its threads. One that waits for git
-/// goes on for at most git's own time limit and changes nothing any more.
+/// How long a closing store waits for its threads. One stuck in the system
+/// (a dead network disk) is left behind and changes nothing any more.
 const LEAVE: Duration = Duration::from_millis(500);
 
 /// The reading side. Dropping it ends every background thread and every
-/// `gh` and product command it started; a git command that is running ends
-/// by its own limit.
+/// git, `gh` and product command it started.
 pub struct Store {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
@@ -99,7 +97,8 @@ impl Store {
     /// New settings (the config file changed): locations are read again
     /// when `folders`, `depth` or `skip` differ.
     pub fn set_settings(&self, settings: Settings) {
-        self.shared.change(|s, g| s.set_settings(settings, g));
+        self.shared
+            .change_and_end(|s, g| s.set_settings(settings, g));
     }
 
     /// The rows now on screen, by folder: they are read first and kept
@@ -118,7 +117,10 @@ impl Store {
     /// Reads everything again and asks the other plugins again (`R`).
     /// Also lets a fetch that needed the person be tried again.
     pub fn read_all_again(&self) {
-        self.shared.change(state::State::read_all_again);
+        self.shared.change_and_end(|s, g| {
+            s.read_all_again(g);
+            true
+        });
     }
 
     /// Reads a repository whose config is not plain, once (`t`), or
@@ -160,8 +162,7 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        self.shared
-            .change(|_, g| g.gone.store(true, Ordering::Relaxed));
+        self.shared.close();
         // It writes the kept answers last.
         if let Some(p) = self.publisher.take() {
             let _ = p.join();
