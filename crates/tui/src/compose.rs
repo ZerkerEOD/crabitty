@@ -691,7 +691,7 @@ fn clip(r: CellRect, to: CellRect) -> CellRect {
     }
 }
 
-fn fill(f: &mut Frame, r: CellRect, ch: char, style: OuterStyle) {
+pub(crate) fn fill(f: &mut Frame, r: CellRect, ch: char, style: OuterStyle) {
     for y in r.y..r.y.saturating_add(r.rows) {
         for x in r.x..r.x.saturating_add(r.cols) {
             if let Some(c) = f.cell_mut(x, y) {
@@ -722,7 +722,14 @@ fn cluster_w(g: &str) -> u8 {
 /// Draws sanitised text from `col` up to (not including) `end`; returns the
 /// column after the last cell drawn. Clusters that do not fit are dropped;
 /// zero-width ones are skipped.
-fn draw_text(f: &mut Frame, row: u16, col: u16, end: u16, text: &str, style: OuterStyle) -> u16 {
+pub(crate) fn draw_text(
+    f: &mut Frame,
+    row: u16,
+    col: u16,
+    end: u16,
+    text: &str,
+    style: OuterStyle,
+) -> u16 {
     let mut col = col;
     for g in crabitty_vt_core::unicode::graphemes(text) {
         let w = cluster_w(g);
