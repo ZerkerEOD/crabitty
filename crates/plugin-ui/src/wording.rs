@@ -44,7 +44,10 @@ pub fn describe(cap: &Capability) -> String {
             "Open new terminals with its profiles".into()
         }
         Capability::PaneOpen { executables } => {
-            format!("Open new terminals running: {}", scope(executables))
+            format!(
+                "Open new terminals running: {}. They run as you, outside the plugin's sandbox",
+                scope(executables)
+            )
         }
         Capability::Profiles => "Add entries to the new-tab menu".into(),
         Capability::Secrets => "Keep its own passwords and tokens in the system keychain".into(),
@@ -186,6 +189,15 @@ mod tests {
             describe(&net),
             "Connect to: https://a.example/*, https://b.example/*"
         );
+        // Broken, a person would allow programs in a pane believing them
+        // to be held by the plugin's sandbox.
+        let open = Capability::parse("pane.open:ssh,mosh").unwrap();
+        assert_eq!(
+            describe(&open),
+            "Open new terminals running: ssh, mosh. They run as you, outside the plugin's sandbox"
+        );
+        let profiles = Capability::parse("pane.open").unwrap();
+        assert_eq!(describe(&profiles), "Open new terminals with its profiles");
     }
 
     /// Every high-risk permission has a phrase for the indicator ("Audit
