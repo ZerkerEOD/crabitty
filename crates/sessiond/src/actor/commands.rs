@@ -145,6 +145,17 @@ fn clock() -> Clock {
     }
 }
 
+impl PaneRecords {
+    /// The folder a command that starts now is announced with, the pane's
+    /// folder being `cwd`: none when the command runs on another computer
+    /// (the last folder report named one, or the daemon connected the pane
+    /// to one with ssh). `cwd` is always a folder of this computer, so it
+    /// would be the wrong one.
+    pub(super) fn started_folder(&self, cwd: Option<&std::path::Path>) -> Option<String> {
+        commands::record_folder(cwd, self.cwd_foreign || self.via.is_some())
+    }
+}
+
 /// This machine's name, read once. `None` when it has none.
 fn local_host() -> Option<&'static str> {
     static NAME: OnceLock<String> = OnceLock::new();

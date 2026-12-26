@@ -1,0 +1,9 @@
+{
+  "/home/user/parser/": "8d7f2b1c-0a3e-4b5d-8c6f-1e2d3c4b5a69",
+  "C:\\Users\\user\\work": "c1a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f8",
+  "relative/folder": "11111111-2222-4333-8444-555555555555",
+  "/home/user/../root": "11111111-2222-4333-8444-555555555555",
+  "/home/user/option": "--dangerous",
+  "/home/user/path": "../../x",
+  "/home/user/number": 7
+}

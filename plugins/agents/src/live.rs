@@ -1,7 +1,7 @@
 //! Which agents run, where, and which transcript is whose.
 //!
 //! A program runs an agent when the host's process list names it
-//! (`processes.list:claude,codex`). Where it runs: the pane whose program
+//! (`processes.list`). Where it runs: the pane whose program
 //! is the agent itself or one of its parents (`ancestors`), else outside
 //! the daemon's panes. Whose transcript: the one whose recorded folder
 //! (`cwd`) is the program's working folder and whose last write came after

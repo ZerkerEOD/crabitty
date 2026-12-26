@@ -1,0 +1,4 @@
+{"type":"session.start","data":{"sessionId":"../../etc/passwd","startTime":"yesterday","context":{"cwd":"relative/\u001b[2J"}}}
+{"type":"session.context_changed","data":{"cwd":"/a/../b"}}
+{"type":"session.resume","data":{"context":{"cwd":["/w"]}}}
+{"type":"session.context_changed","data":null}

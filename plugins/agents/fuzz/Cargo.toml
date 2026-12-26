@@ -1,5 +1,6 @@
 # cargo-fuzz project for the agents plugin (remote-sessions spec 23.4:
-# `claude_transcript`, `codex_rollout`, `hook_json`).
+# `claude_transcript`, `codex_rollout`, `hook_json`; ADR 0167:
+# `copilot_head`, `antigravity_map`, `run_record`).
 #
 # Kept out of the repository workspace like the other plugins' fuzz
 # projects: it declares its own workspace, so the root `cargo` commands,
@@ -51,6 +52,27 @@ bench = false
 [[bin]]
 name = "hook_json"
 path = "fuzz_targets/hook_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "copilot_head"
+path = "fuzz_targets/copilot_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "antigravity_map"
+path = "fuzz_targets/antigravity_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "run_record"
+path = "fuzz_targets/run_record.rs"
 test = false
 doc = false
 bench = false

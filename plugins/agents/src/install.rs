@@ -52,11 +52,17 @@ pub const STATUS_HOOK_TIMEOUT_S: u64 = 10;
 /// decision" reaches the agent before the agent kills the hook.
 pub const PERMISSION_MARGIN_S: u64 = 10;
 
-/// The settings file of an agent, as written in the brokered call.
-pub fn settings_path(agent: Agent) -> &'static str {
+const CLAUDE_SETTINGS: &str = "~/.claude/settings.json";
+const CODEX_CONFIG: &str = "~/.codex/config.toml";
+
+/// The settings file the plugin installs its hooks in, as written in the
+/// brokered call; `None` for an agent it installs none for (the README
+/// says why).
+pub fn settings_path(agent: Agent) -> Option<&'static str> {
     match agent {
-        Agent::Claude => "~/.claude/settings.json",
-        Agent::Codex => "~/.codex/config.toml",
+        Agent::Claude => Some(CLAUDE_SETTINGS),
+        Agent::Codex => Some(CODEX_CONFIG),
+        Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => None,
     }
 }
 
@@ -232,7 +238,7 @@ pub fn plan_claude(
     permission_timeout_s: u64,
     remove: bool,
 ) -> Plan {
-    let path = settings_path(Agent::Claude);
+    let path = CLAUDE_SETTINGS;
     if !valid_launcher(launcher) {
         return refused(
             "The launcher path cannot be written safely for a shell. Set an absolute path of letters, digits and / . _ + - (on Windows a drive path, which may also hold spaces and brackets) in the plugin's settings.",
@@ -405,7 +411,7 @@ fn find_notify(text: &str) -> Option<(usize, usize)> {
 
 /// Plans installing (or removing) the Codex `notify` program.
 pub fn plan_codex(current: Option<&[u8]>, launcher: &str, plugin: &str, remove: bool) -> Plan {
-    let path = settings_path(Agent::Codex);
+    let path = CODEX_CONFIG;
     if !valid_launcher(launcher) {
         return refused(
             "The launcher path cannot be written safely. Set an absolute path of letters, digits and / . _ + - (on Windows a drive path, which may also hold spaces and brackets) in the plugin's settings.",

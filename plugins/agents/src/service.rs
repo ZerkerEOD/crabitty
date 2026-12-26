@@ -1,13 +1,15 @@
 //! The plugin's behaviour (remote-sessions spec 17): hook calls, the
 //! `agents` channel, discovery and transcript polling on one timer, the
-//! permission broker, hook installation. Host calls go through
-//! [`Host`]; [`Service::handle`] dispatches the service RPC's calls.
+//! permission broker, hook installation, the kept record of runs. Host
+//! calls go through [`Host`]; [`Service::handle`] dispatches the service
+//! RPC's calls.
 //!
 //! The process is single-threaded: the host serialises its calls, so a
 //! held permission request is a `pending` hook reply that a later call
 //! (`on-channel` with a decision, or `on-timer` at the deadline) finishes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use crabitty_plugin_rpc::call::Response;
 use crabitty_plugin_rpc::remote::{self as rr, ClientRole};
@@ -19,19 +21,24 @@ use crate::host::{FsError, Host, Level};
 use crate::install;
 use crate::live::{self, Candidate, Claim, Running, StartUnit};
 use crate::registry::{self, Bound, Registry, Tail};
-use crate::sanitize;
+use crate::runs::Record;
 use crate::schema::{
-    Agent, ClientMsg, Entry, MAX_MESSAGE, MAX_PROMPT, SCHEMA, ServerMsg, SessionView, State,
+    Agent, ClientMsg, Entry, MAX_MESSAGE, MAX_PROMPT, SCHEMA, SCHEMA_FIRST, ServerMsg, SessionView,
+    State,
 };
 use crate::transcript::Format;
+use crate::{antigravity, copilot, events, runs_schema, sanitize};
+
+mod runs_channel;
+mod track;
+
+pub use runs_channel::MAX_LIMIT;
+pub use track::MARKS_A_MINUTE;
+use track::Tracker;
 
 /// The timer's period (spec 17.3: transcripts of watched sessions every
 /// 500 ms).
 pub const TICK_MS: u32 = 500;
-/// Unwatched transcripts are polled this often (spec 17.3). Only a
-/// watched transcript is read at all; the constant stays for watchers
-/// whose tick was missed.
-pub const IDLE_POLL_MS: u64 = 5_000;
 /// The process scan's period (spec 17.2).
 pub const SCAN_MS: u64 = 5_000;
 /// How long a program outside the panes must have run before it counts as
@@ -50,6 +57,11 @@ pub const MAX_FOLDERS: usize = 512;
 pub const PER_FOLDER: usize = 32;
 /// Codex day folders looked at per file scan at most, newest first.
 pub const CODEX_DAYS: usize = 31;
+/// Copilot CLI session folders looked at while one of its programs has no
+/// session yet, newest first (the file scan looks at [`MAX_FOLDERS`]).
+pub const COPILOT_NEW: usize = 32;
+/// Programs of the `also_count` setting at most.
+pub const MAX_ALSO: usize = 16;
 /// Transcript heads read per scan at most (each at most [`PEEK_BYTES`]).
 pub const MAX_PEEKS: usize = 64;
 /// Bytes of a transcript's head read to learn its session id and folder.
@@ -87,6 +99,10 @@ pub struct Settings {
     pub recent_hours: u64,
     /// Agents that no longer run are listed at most this many.
     pub recent_max: usize,
+    /// Days the record of runs is kept (0: none is).
+    pub keep_runs_days: u32,
+    /// Further programs counted as agents, by the shells' command marks.
+    pub also_count: Vec<String>,
 }
 
 impl Default for Settings {
@@ -98,6 +114,8 @@ impl Default for Settings {
             demo: false,
             recent_hours: 24,
             recent_max: 20,
+            keep_runs_days: 90,
+            also_count: Vec::new(),
         }
     }
 }
@@ -142,6 +160,23 @@ impl Settings {
                 }
                 ("recent_max", toml::Value::Integer(n)) if (1..=200).contains(n) => {
                     s.recent_max = *n as usize;
+                }
+                ("keep_runs_days", toml::Value::Integer(n)) if (0..=3650).contains(n) => {
+                    s.keep_runs_days = *n as u32;
+                }
+                ("also_count", toml::Value::Array(a)) => {
+                    let mut names: Vec<String> = Vec::new();
+                    for n in a.iter().filter_map(toml::Value::as_str) {
+                        // A known agent is counted already, and better.
+                        if crate::cmdline::valid_program(n)
+                            && Agent::from_name(n).is_none()
+                            && !names.iter().any(|x| x == n)
+                            && names.len() < MAX_ALSO
+                        {
+                            names.push(n.to_owned());
+                        }
+                    }
+                    s.also_count = names;
                 }
                 _ => {}
             }
@@ -241,6 +276,8 @@ struct Client {
     /// An admin peer of the daemon (`channels2-guest.on-channel-peer`;
     /// false when the host never said).
     admin: bool,
+    /// The schema it speaks ([`SCHEMA_FIRST`] until it says another).
+    schema: u16,
     watching: BTreeSet<String>,
 }
 
@@ -251,6 +288,15 @@ impl Client {
     fn can_decide(&self) -> bool {
         self.read_write && self.admin
     }
+
+    /// Whether it can decode a row of `agent`.
+    fn knows(&self, agent: Agent) -> bool {
+        knows(self.schema, agent)
+    }
+}
+
+fn knows(schema: u16, agent: Agent) -> bool {
+    schema > SCHEMA_FIRST || agent.in_schema_1()
 }
 
 /// Admin flags told for channels whose `opened` has not arrived yet, kept
@@ -267,6 +313,16 @@ pub struct Service {
     reg: Registry,
     broker: Broker,
     clients: BTreeMap<u64, Client>,
+    /// The open `runs` channels.
+    run_clients: BTreeSet<u64>,
+    /// Where the record of runs is kept (`None`: in memory only).
+    record_dir: Option<PathBuf>,
+    track: Tracker,
+    /// A write of the record failed (logged once).
+    record_logged: bool,
+    agy: Conversations,
+    /// Session files whose head was not understood.
+    not_understood: u64,
     /// `on-channel-peer` for channels not opened yet (bounded).
     peers_ahead: BTreeMap<u64, bool>,
     settings: Settings,
@@ -280,8 +336,10 @@ pub struct Service {
     fresh: std::cell::RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
     /// Transcript files found, by path.
     files: BTreeMap<String, FileRec>,
-    /// Running programs: identity to (start time, first seen in ms).
-    seen: BTreeMap<u64, (u64, u64)>,
+    /// Running programs, by identity.
+    seen: BTreeMap<u64, Seen>,
+    /// When the last process scan was.
+    prev_look: Option<u64>,
     /// Programs outside the panes that were too young to count at the
     /// last scan ([`CONFIRM_MS`]).
     young: BTreeSet<u64>,
@@ -315,12 +373,48 @@ pub struct FileRec {
     pub mtime: u64,
     /// Size when its head was read (0: not read yet).
     pub peeked_size: u64,
+    /// The time of its first record (ms).
+    pub started: Option<u64>,
+}
+
+/// A program the scans have seen.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    /// Its start time in the system's own unit.
+    raw: u64,
+    /// When it was first seen (ms).
+    first: u64,
+    /// The scan before that, which did not show it: it started after (0:
+    /// there was none).
+    floor: u64,
+}
+
+/// Antigravity's newest conversation of each folder.
+#[derive(Debug, Default)]
+struct Conversations {
+    /// The file's size and time when it was read.
+    stamp: Option<(u64, u64)>,
+    /// The file was looked for.
+    looked: bool,
+    /// By the folder's key.
+    folders: BTreeMap<String, Conversation>,
+}
+
+#[derive(Clone, Debug)]
+struct Conversation {
+    folder: String,
+    id: String,
+    /// The file's time when this entry was first seen in it (0: it was
+    /// there when the plugin first looked).
+    since: u64,
 }
 
 /// What one scan found running for one registry key.
 #[derive(Clone, Debug)]
 struct Run {
     agent: Agent,
+    /// The program's name, for one of the `also_count` setting.
+    program: Option<String>,
     pane: Option<u64>,
     pid: Option<u32>,
     cwd: Option<String>,
@@ -345,6 +439,12 @@ impl Service {
             reg: Registry::default(),
             broker: Broker::default(),
             clients: BTreeMap::new(),
+            run_clients: BTreeSet::new(),
+            record_dir: None,
+            track: Tracker::new(Record::in_memory(Settings::default().keep_runs_days), 0),
+            record_logged: false,
+            agy: Conversations::default(),
+            not_understood: 0,
             peers_ahead: BTreeMap::new(),
             settings: Settings::default(),
             timer: None,
@@ -356,6 +456,7 @@ impl Service {
             fresh: std::cell::RefCell::new(BTreeMap::new()),
             files: BTreeMap::new(),
             seen: BTreeMap::new(),
+            prev_look: None,
             young: BTreeSet::new(),
             ties: BTreeMap::new(),
             pane_pids: BTreeMap::new(),
@@ -364,6 +465,22 @@ impl Service {
             start_unit: StartUnit::HERE,
             no_procs_logged: false,
         }
+    }
+
+    /// Keeps the record of runs in `dir` from [`Self::activate`] on
+    /// (without it, in memory only).
+    pub fn set_record_dir(&mut self, dir: impl Into<PathBuf>) {
+        self.record_dir = Some(dir.into());
+    }
+
+    /// The record of runs (tests).
+    pub fn record(&self) -> &Record {
+        &self.track.record
+    }
+
+    /// Session files whose head was not understood and which were skipped.
+    pub fn not_understood(&self) -> u64 {
+        self.not_understood
     }
 
     /// Reads start times as `unit` (tests of another system's rules).
@@ -400,6 +517,33 @@ impl Service {
         }
         self.active = true;
         self.settings = Settings::parse(&h.settings());
+        let t = now(h);
+        let days = self.settings.keep_runs_days;
+        let record = match &self.record_dir {
+            Some(d) => Record::open(d, days, t),
+            None => Record::in_memory(days),
+        };
+        self.track = Tracker::new(record, t);
+        self.record_problem(h);
+        if let Err(e) = h.subscribe(events::COMMANDS | events::SETTINGS) {
+            h.log(
+                Level::Warn,
+                &format!(
+                    "no events of finished commands ({}): short runs are not recorded",
+                    sanitize::line(&e, 160)
+                ),
+            );
+            let _ = h.subscribe(events::SETTINGS);
+        }
+        if let Err(e) = h.subscribe_command_starts() {
+            h.log(
+                Level::Warn,
+                &format!(
+                    "no events of started commands ({}): agents are found by the process list only",
+                    sanitize::line(&e, 160)
+                ),
+            );
+        }
         self.timer = h.timer(TICK_MS);
         if self.timer.is_none() {
             h.log(
@@ -426,7 +570,57 @@ impl Service {
             h.hook_release(r.pending.call_id);
             self.decided(h, &r.pending.agent_session, r.id, r.outcome);
         }
+        let t = now(h);
+        self.track.record.alive(t, true);
         self.active = false;
+    }
+
+    /// Logs the record's first failed write, once.
+    fn record_problem(&mut self, h: &mut dyn Host) {
+        if let Some(e) = self.track.record.take_problem()
+            && !self.record_logged
+        {
+            self.record_logged = true;
+            h.log(
+                Level::Warn,
+                &format!(
+                    "the record of runs cannot be kept: {}",
+                    sanitize::line(&e, 200)
+                ),
+            );
+        }
+    }
+
+    /// The person changed the settings: they apply at once.
+    fn settings_changed(&mut self, h: &mut dyn Host) {
+        let new = Settings::parse(&h.settings());
+        if new == self.settings {
+            return;
+        }
+        let old = std::mem::replace(&mut self.settings, new);
+        h.log(Level::Info, "the settings changed");
+        let t = now(h);
+        if old.keep_runs_days != self.settings.keep_runs_days {
+            self.track
+                .record
+                .set_keep_days(self.settings.keep_runs_days, t);
+            self.record_problem(h);
+        }
+        if old.also_count != self.settings.also_count {
+            self.recount(h);
+        }
+        if old.demo != self.settings.demo && self.demo != self.settings.demo {
+            self.set_demo(h, self.settings.demo);
+        }
+        if (old.recent_hours, old.recent_max)
+            != (self.settings.recent_hours, self.settings.recent_max)
+        {
+            // Older transcripts may be wanted now: the next tick looks.
+            self.last_files_ms = None;
+            self.mirror_files(t);
+            self.expire(t);
+        }
+        self.broadcast_sessions(h);
     }
 
     // ---------------------------------------------------------- hooks
@@ -478,8 +672,9 @@ impl Service {
             }
             if let Some(p) = &e.transcript_path
                 && s.tail.as_ref().is_none_or(|tl| &tl.path != p)
+                && let Some(f) = format_of(e.agent)
             {
-                s.tail = Some(Tail::new(p.clone(), Format::Claude));
+                s.tail = Some(Tail::new(p.clone(), f));
             }
             s.state = match e.event {
                 Event::SessionStart => State::Started,
@@ -507,6 +702,9 @@ impl Service {
             self.reg.bind(&key, pane, session, Bound::Hook);
             if let Some(s) = self.reg.sessions.get_mut(&key) {
                 s.hook_ms = Some(t);
+            }
+            if e.event == Event::SessionStart {
+                self.track.hooks.insert(pane, (e.agent, t));
             }
         }
         let title = self.reg.sessions[&key].display_title();
@@ -595,11 +793,13 @@ impl Service {
         let d = serde_json::json!({"agent": agent, "session_id": sid, "outcome": outcome.name()});
         h.emit("permission-decided", &d.to_string());
         self.to_watchers(h, key, &ServerMsg::PermissionClosed { id, outcome });
+        let t = now(h);
         if self.broker.count_for(key) == 0
             && let Some(s) = self.reg.sessions.get_mut(key)
             && s.state == State::Permission
         {
             s.state = State::Working;
+            s.updated_ms = s.updated_ms.max(t);
         }
         self.status_changed(h, key);
     }
@@ -656,24 +856,25 @@ impl Service {
     }
 
     fn status_changed(&self, h: &mut dyn Host, key: &str) {
-        if !self.listed().iter().any(|s| s.key == key) {
-            return;
-        }
         let Some(v) = self.view(key) else { return };
+        let agent = v.agent;
         let m = ServerMsg::Status { session: v };
-        let chans: Vec<u64> = self.clients.keys().copied().collect();
-        for c in chans {
-            self.send(h, c, &m);
+        for (chan, c) in &self.clients {
+            if c.knows(agent) && self.listed(c.schema).iter().any(|s| s.key == key) {
+                self.send(h, *chan, &m);
+            }
         }
     }
 
     /// The agents listed: every running one (and the demo's), then those
     /// that no longer run, newest first, within the recent setting's hours
-    /// and count.
-    fn listed(&self) -> Vec<&registry::AgentSession> {
+    /// and count. Only those a client of `schema` can decode.
+    fn listed(&self, schema: u16) -> Vec<&registry::AgentSession> {
         let ordered = self.reg.ordered();
-        let (mut out, rest): (Vec<_>, Vec<_>) =
-            ordered.into_iter().partition(|s| s.running() || s.demo);
+        let (mut out, rest): (Vec<_>, Vec<_>) = ordered
+            .into_iter()
+            .filter(|s| knows(schema, s.agent))
+            .partition(|s| s.running() || s.demo);
         let recent = if self.settings.recent_hours == 0 {
             0
         } else {
@@ -687,10 +888,14 @@ impl Service {
         out
     }
 
-    fn sessions_msg(&self) -> ServerMsg {
+    fn sessions_msg(&self, schema: u16) -> ServerMsg {
         let mut sessions = Vec::new();
         let mut size = 64;
-        for s in self.listed().into_iter().take(crate::schema::MAX_SESSIONS) {
+        for s in self
+            .listed(schema)
+            .into_iter()
+            .take(crate::schema::MAX_SESSIONS)
+        {
             let Some(v) = self.view(&s.key) else { continue };
             let n = serde_json::to_vec(&v).map_or(0, |b| b.len()) + 1;
             if size + n > MAX_MESSAGE - 1024 {
@@ -703,10 +908,8 @@ impl Service {
     }
 
     fn broadcast_sessions(&self, h: &mut dyn Host) {
-        let m = self.sessions_msg();
-        let chans: Vec<u64> = self.clients.keys().copied().collect();
-        for c in chans {
-            self.send(h, c, &m);
+        for (chan, c) in &self.clients {
+            self.send(h, *chan, &self.sessions_msg(c.schema));
         }
     }
 
@@ -771,6 +974,16 @@ impl Service {
             let _ = self.activate(h);
         }
         match ev {
+            rr::ChannelEvent::Opened(o) if o.name == runs_schema::CHANNEL => {
+                // The host refuses read-only clients (`readonly = "deny"`)
+                // and paired devices (`peers`); the role is checked again.
+                self.peers_ahead.remove(&o.chan);
+                if o.role == ClientRole::ReadWrite {
+                    self.run_clients.insert(o.chan);
+                } else {
+                    h.close(o.chan);
+                }
+            }
             rr::ChannelEvent::Opened(o) => {
                 if o.name != "agents" {
                     h.close(o.chan);
@@ -784,6 +997,7 @@ impl Service {
                 let client = Client {
                     read_write,
                     admin,
+                    schema: SCHEMA_FIRST,
                     watching: BTreeSet::new(),
                 };
                 let hello = self.hello(&client);
@@ -793,12 +1007,16 @@ impl Service {
                 self.last_files_ms = None;
                 let t = now(h);
                 self.scan_files(h, t);
-                let m = self.sessions_msg();
+                let m = self.sessions_msg(SCHEMA_FIRST);
                 self.send(h, o.chan, &m);
+            }
+            rr::ChannelEvent::Data(chan, bytes) if self.run_clients.contains(&chan) => {
+                self.on_runs_data(h, chan, &bytes);
             }
             rr::ChannelEvent::Data(chan, bytes) => self.on_data(h, chan, &bytes),
             rr::ChannelEvent::Closed(chan, _) => {
                 self.peers_ahead.remove(&chan);
+                self.run_clients.remove(&chan);
                 if let Some(c) = self.clients.remove(&chan) {
                     for key in c.watching {
                         self.watchers_changed(h, &key);
@@ -861,7 +1079,7 @@ impl Service {
             return;
         };
         let Some(msg) = ClientMsg::decode(bytes) else {
-            self.result(h, chan, "decode", false, "not a message of schema 1");
+            self.result(h, chan, "decode", false, "not a message of this channel");
             return;
         };
         if msg.needs_write() && !client.read_write {
@@ -872,16 +1090,25 @@ impl Service {
             return;
         }
         match msg {
-            ClientMsg::Hello { .. } => {}
+            ClientMsg::Hello { schema } => {
+                if let Some(c) = self.clients.get_mut(&chan) {
+                    c.schema = schema.clamp(SCHEMA_FIRST, SCHEMA);
+                }
+            }
             ClientMsg::List => {
-                let m = self.sessions_msg();
+                let m = self.sessions_msg(client.schema);
                 self.send(h, chan, &m);
             }
             ClientMsg::Subscribe {
                 agent_session,
                 from,
             } => {
-                if !self.reg.sessions.contains_key(&agent_session) {
+                if self
+                    .reg
+                    .sessions
+                    .get(&agent_session)
+                    .is_none_or(|s| !client.knows(s.agent))
+                {
                     self.result(h, chan, "subscribe", false, "no such agent session");
                     return;
                 }
@@ -1096,6 +1323,10 @@ impl Service {
             );
             return;
         }
+        if agent == Agent::Other {
+            self.result(h, chan, "spawn", false, "This agent is not known here.");
+            return;
+        }
         match h.open_in_session(session, vec![agent.name().to_owned()], Some(cwd.to_owned())) {
             Ok(pane) => {
                 h.log(
@@ -1113,8 +1344,14 @@ impl Service {
         h: &mut dyn Host,
         agent: Agent,
         remove: bool,
-    ) -> Result<(Option<Vec<u8>>, install::Plan), String> {
-        let path = install::settings_path(agent);
+    ) -> Result<(&'static str, Option<Vec<u8>>, install::Plan), String> {
+        let none = || {
+            format!(
+                "The agents plugin installs no hooks for {}, so there is nothing to change.",
+                agent.title()
+            )
+        };
+        let path = install::settings_path(agent).ok_or_else(none)?;
         let current = match h.read_all(path, crate::json::MAX_INPUT) {
             Ok(c) => c,
             Err(FsError::NotFound) => None,
@@ -1135,14 +1372,16 @@ impl Service {
                 &self.plugin_id,
                 remove,
             ),
+            Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => {
+                return Err(none());
+            }
         };
-        Ok((current, plan))
+        Ok((path, current, plan))
     }
 
     fn preview(&mut self, h: &mut dyn Host, chan: u64, agent: Agent, remove: bool) {
-        let path = install::settings_path(agent).to_owned();
         match self.plan(h, agent, remove) {
-            Ok((current, plan)) => {
+            Ok((path, current, plan)) => {
                 let token = if plan.new.is_some() {
                     install::token_of(current.as_deref())
                 } else {
@@ -1158,7 +1397,7 @@ impl Service {
                     &ServerMsg::InstallDiff {
                         agent,
                         remove,
-                        path,
+                        path: path.to_owned(),
                         diff,
                         token,
                         note: plan.note,
@@ -1171,7 +1410,7 @@ impl Service {
 
     fn apply(&mut self, h: &mut dyn Host, chan: u64, agent: Agent, remove: bool, token: &str) {
         let op = "install_apply";
-        let (current, plan) = match self.plan(h, agent, remove) {
+        let (path, current, plan) = match self.plan(h, agent, remove) {
             Ok(x) => x,
             Err(e) => return self.result(h, chan, op, false, e),
         };
@@ -1187,7 +1426,6 @@ impl Service {
         let Some(new) = plan.new else {
             return self.result(h, chan, op, false, plan.note);
         };
-        let path = install::settings_path(agent);
         match h.replace_if(path, &new, &install::expected_of(token)) {
             Ok(true) => {
                 h.log(
@@ -1251,6 +1489,7 @@ impl Service {
         if !self.clients.is_empty() || !self.running.is_empty() {
             self.scan_files(h, t);
         }
+        self.record_problem(h);
         // Only a watched transcript is read (an agent nobody watches
         // shows its row from the file's head and time).
         let keys: Vec<String> = self
@@ -1279,8 +1518,7 @@ impl Service {
     /// channel `skip`: a channel that subscribes right now gets the
     /// transcript's end from its subscription, once.
     fn poll_one_but(&mut self, h: &mut dyn Host, key: &str, t: u64, skip: Option<u64>) {
-        let watched = self.watched(key);
-        if !watched {
+        if !self.watched(key) {
             return;
         }
         let Some(s) = self.reg.sessions.get_mut(key) else {
@@ -1291,19 +1529,15 @@ impl Service {
         if tail.failed || tail.path.is_empty() {
             return;
         }
-        let every = if watched {
-            u64::from(TICK_MS)
-        } else {
-            IDLE_POLL_MS
-        };
+        let every = u64::from(TICK_MS);
         if tail.polled_ms != 0 && t.saturating_sub(tail.polled_ms) < every.saturating_sub(50) {
             return;
         }
-        tail.polled_ms = t;
-        tail.format = match agent {
-            Agent::Claude => Format::Claude,
-            Agent::Codex => Format::Codex,
+        let Some(format) = format_of(agent) else {
+            return;
         };
+        tail.polled_ms = t;
+        tail.format = format;
         let path = tail.path.clone();
         let mut first = None;
         let mut meta = crate::transcript::Meta::default();
@@ -1443,7 +1677,7 @@ impl Service {
         }
         match self.start_unit.epoch_ms(r.started) {
             Some(ms) => ms.saturating_sub(live::START_SLACK_MS),
-            None => self.seen.get(&ident).map_or(u64::MAX, |(_, first)| *first),
+            None => self.seen.get(&ident).map_or(u64::MAX, |s| s.first),
         }
     }
 
@@ -1452,7 +1686,7 @@ impl Service {
     fn age_ms(&self, r: &Running, ident: u64, t: u64) -> u64 {
         let since = match self.start_unit.epoch_ms(r.started) {
             Some(ms) => ms,
-            None => self.seen.get(&ident).map_or(t, |(_, first)| *first),
+            None => self.seen.get(&ident).map_or(t, |s| s.first),
         };
         t.saturating_sub(since)
     }
@@ -1469,7 +1703,7 @@ impl Service {
     }
 
     fn listed_views(&self) -> Vec<SessionView> {
-        self.listed()
+        self.listed(SCHEMA)
             .iter()
             .filter_map(|s| self.view(&s.key))
             .collect()
@@ -1502,19 +1736,33 @@ impl Service {
                 );
             }
         }
-        let (running, exact) = self.running_now(h, &panes);
+        let (mut running, exact) = self.running_now(h, &panes);
+        // opencode keeps one program of its own running in the background,
+        // shared by all its windows, whose folder says nothing: outside
+        // the panes it is never an agent.
+        running.retain(|r| r.agent != Agent::Opencode || r.pane.is_some());
         let idents: Vec<u64> = running.iter().map(|r| ident(r, exact)).collect();
         // When each program was first seen.
-        self.seen.retain(|k, (st, _)| {
+        self.seen.retain(|k, s| {
             running
                 .iter()
                 .zip(&idents)
-                .any(|(r, i)| i == k && r.started == *st)
+                .any(|(r, i)| i == k && r.started == s.raw)
         });
+        let floor = self.prev_look.replace(t).unwrap_or(0);
         let mut fresh = false;
         for (r, i) in running.iter().zip(&idents) {
             if !self.seen.contains_key(i) {
-                self.seen.insert(*i, (r.started, t));
+                // One the record knows from before a restart started then.
+                let known = self.track.run_of(r, exact).map(|k| k.started_ms.min(t));
+                self.seen.insert(
+                    *i,
+                    Seen {
+                        raw: r.started,
+                        first: known.unwrap_or(t),
+                        floor: known.unwrap_or(floor),
+                    },
+                );
                 fresh = true;
             }
         }
@@ -1526,7 +1774,10 @@ impl Service {
             .into_iter()
             .zip(idents)
             .filter(|(r, i)| {
-                let counts = r.pane.is_some() || !exact || self.age_ms(r, *i, t) >= CONFIRM_MS;
+                let counts = r.pane.is_some()
+                    || !exact
+                    || self.age_ms(r, *i, t) >= CONFIRM_MS
+                    || self.track.run_of(r, exact).is_some();
                 if !counts {
                     young.insert(*i);
                 }
@@ -1545,6 +1796,8 @@ impl Service {
         }
         let mut runs: BTreeMap<String, Run> = BTreeMap::new();
         let mut claimed = vec![false; running.len()];
+        // The session of each program, where it is known.
+        let mut sids: Vec<Option<String>> = vec![None; running.len()];
         // 1. Hooks win: a pane a verified hook bound keeps its agent while
         // that agent's program runs in it.
         let hooked: Vec<(String, Agent, u64, bool)> = self
@@ -1569,6 +1822,7 @@ impl Service {
                     key,
                     Run {
                         agent,
+                        program: None,
                         pane: Some(pane),
                         pid: None,
                         cwd: None,
@@ -1580,11 +1834,13 @@ impl Service {
             }
             if let Some(i) = found {
                 claimed[i] = true;
+                sids[i] = key.split_once(':').map(|x| x.1.to_owned());
                 let r = &running[i];
                 runs.insert(
                     key,
                     Run {
                         agent,
+                        program: None,
                         pane: Some(pane),
                         pid: exact.then_some(r.pid),
                         cwd: r.cwd.clone(),
@@ -1618,24 +1874,34 @@ impl Service {
             );
         }
         // A Codex program without its rollout yet: the two newest day
-        // folders now (the file scan looks further back once a minute).
-        let codex_from = running
-            .iter()
-            .enumerate()
-            .filter(|(i, r)| {
-                !claimed[*i]
-                    && r.agent == Agent::Codex
-                    && !self
-                        .ties
-                        .get(&idents[*i])
-                        .is_some_and(|(st, _)| *st == r.started)
-            })
-            .map(|(i, r)| self.bound(r, idents[i], exact).min(t))
-            .min();
+        // folders now (the file scan looks further back once a minute);
+        // Copilot CLI's newest session folders likewise.
+        let untied = |agent: Agent| {
+            running
+                .iter()
+                .enumerate()
+                .filter(|(i, r)| {
+                    !claimed[*i]
+                        && r.agent == agent
+                        && !self
+                            .ties
+                            .get(&idents[*i])
+                            .is_some_and(|(st, _)| *st == r.started)
+                })
+                .map(|(i, r)| self.bound(r, idents[i], exact).min(t))
+                .min()
+        };
+        let (codex_from, copilot_from) = (untied(Agent::Codex), untied(Agent::Copilot));
         if let Some(from) = codex_from {
             for day in codex_days(h).into_iter().take(2) {
                 self.index_folder(h, Agent::Codex, &day, from, &mut peeks);
             }
+        }
+        if let Some(from) = copilot_from {
+            self.index_copilot(h, from, COPILOT_NEW, &mut peeks);
+        }
+        if !self.agy.looked || running.iter().any(|r| r.agent == Agent::Antigravity) {
+            self.read_conversations(h);
         }
         // 3. The transcripts whose folder is known.
         let cands = self.candidates(&runs);
@@ -1691,6 +1957,7 @@ impl Service {
             let (key, path, file_ms) = match pairs.get(&id) {
                 Some(k) => {
                     ties.insert(id, (r.started, k.clone()));
+                    sids[i] = k.split_once(':').map(|x| x.1.to_owned());
                     let c = cands.iter().find(|c| &c.key == k);
                     (
                         k.clone(),
@@ -1715,6 +1982,7 @@ impl Service {
                 key,
                 Run {
                     agent: r.agent,
+                    program: None,
                     pane: r.pane,
                     pid: exact.then_some(r.pid),
                     cwd: r.cwd.clone(),
@@ -1724,6 +1992,7 @@ impl Service {
             );
         }
         self.ties = ties;
+        self.counted_rows(&panes, &mut runs);
         self.running = running
             .iter()
             .zip(&idents)
@@ -1750,9 +2019,11 @@ impl Service {
             let s = self.reg.entry(run.agent, &id, run.file_ms.unwrap_or(t));
             if s.tail.is_none()
                 && let Some(p) = run.path
+                && let Some(f) = format_of(run.agent)
             {
-                s.tail = Some(Tail::new(p, format_of(run.agent)));
+                s.tail = Some(Tail::new(p, f));
             }
+            s.program = run.program;
             if s.cwd.is_none() {
                 s.cwd = run.cwd.as_deref().map(live::clean_folder);
             }
@@ -1760,7 +2031,12 @@ impl Service {
                 s.updated_ms = s.updated_ms.max(ms);
             }
             if matches!(s.state, State::Unknown | State::Ended) {
-                s.state = State::Started;
+                // Without hooks nothing says more than that it runs.
+                s.state = if install::settings_path(run.agent).is_some() {
+                    State::Started
+                } else {
+                    State::Working
+                };
             }
             s.pid = run.pid;
             s.may_run = false;
@@ -1787,6 +2063,7 @@ impl Service {
             }
         }
         self.unknown = unknown;
+        self.track_runs(t, &running, &sids, exact, &panes);
         self.mirror_files(t);
         self.expire(t);
         if self.listed_views() != before {
@@ -1814,6 +2091,15 @@ impl Service {
                 cwd: cwd.clone(),
                 mtime: f.mtime,
                 path: Some(path.clone()),
+            });
+        }
+        for c in self.agy.folders.values() {
+            push(Cand {
+                agent: Agent::Antigravity,
+                key: registry::key(Agent::Antigravity, &c.id),
+                cwd: c.folder.clone(),
+                mtime: c.since,
+                path: None,
             });
         }
         for s in self.reg.sessions.values() {
@@ -1882,8 +2168,10 @@ impl Service {
         for (path, f) in recs.into_iter().take(self.settings.recent_max + 32) {
             let Some(id) = f.id.clone() else { continue };
             let s = self.reg.entry(f.agent, &id, f.mtime);
-            if s.tail.is_none() {
-                s.tail = Some(Tail::new(path, format_of(f.agent)));
+            if s.tail.is_none()
+                && let Some(fmt) = format_of(f.agent)
+            {
+                s.tail = Some(Tail::new(path, fmt));
             }
             if s.cwd.is_none() {
                 s.cwd.clone_from(&f.cwd);
@@ -1956,25 +2244,135 @@ impl Service {
                     .filter(|i| sanitize::valid_session_id(i))
                     .map(str::to_owned),
                 Agent::Codex => registry::codex_id_from_name(&e.name),
+                Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => None,
             };
             let Some(id) = id else { continue };
             let path = format!("{base}/{}", e.name);
-            let rec = self.files.entry(path.clone()).or_insert(FileRec {
-                agent,
-                id: Some(id),
-                cwd: None,
-                mtime: e.modified_ms,
-                peeked_size: 0,
-            });
-            rec.mtime = e.modified_ms;
-            if rec.cwd.is_none() && e.size > rec.peeked_size && *peeks < MAX_PEEKS {
-                *peeks += 1;
-                let meta = peek(h, &path, agent);
-                if let Some(rec) = self.files.get_mut(&path) {
-                    rec.peeked_size = e.size.max(1);
-                    rec.cwd = meta.cwd;
+            self.index_file(h, agent, path, id, (e.modified_ms, e.size), peeks);
+        }
+    }
+
+    /// One session file the scan met: its time is kept, and its head read
+    /// when it is new (or grew while its folder is not known).
+    fn index_file(
+        &mut self,
+        h: &mut dyn Host,
+        agent: Agent,
+        path: String,
+        id: String,
+        (modified_ms, size): (u64, u64),
+        peeks: &mut usize,
+    ) {
+        let rec = self.files.entry(path.clone()).or_insert(FileRec {
+            agent,
+            id: Some(id),
+            cwd: None,
+            mtime: modified_ms,
+            peeked_size: 0,
+            started: None,
+        });
+        rec.mtime = modified_ms;
+        // Copilot CLI's head may name another folder later.
+        let more = agent == Agent::Copilot && rec.peeked_size < PEEK_BYTES as u64;
+        if (rec.cwd.is_some() && !more) || size <= rec.peeked_size || *peeks >= MAX_PEEKS {
+            return;
+        }
+        *peeks += 1;
+        let first = rec.peeked_size == 0;
+        rec.peeked_size = size.max(1);
+        let meta = match peek(h, &path, agent) {
+            Some(m) => m,
+            None => {
+                if first {
+                    self.skipped(h, agent);
                 }
+                return;
             }
+        };
+        if let Some(rec) = self.files.get_mut(&path) {
+            rec.cwd = meta.cwd.or(rec.cwd.take());
+            rec.started = rec.started.or(meta.time_ms);
+        }
+    }
+
+    /// A file of an agent is not understood: counted, and logged once.
+    fn skipped(&mut self, h: &mut dyn Host, agent: Agent) {
+        self.not_understood += 1;
+        if self.not_understood == 1 {
+            h.log(
+                Level::Info,
+                &format!(
+                    "a session file of {} is not understood and is skipped",
+                    agent.title()
+                ),
+            );
+        }
+    }
+
+    /// Copilot CLI's sessions: the session folders newest first (at most
+    /// `most`), each with one file that is looked at. A folder's own time
+    /// is only the order; the file's time decides.
+    fn index_copilot(&mut self, h: &mut dyn Host, from: u64, most: usize, peeks: &mut usize) {
+        let Ok(dirs) = h.list_dir_timed(copilot::SESSIONS) else {
+            return;
+        };
+        for d in dirs
+            .into_iter()
+            .filter(|d| d.is_folder && sanitize::valid_session_id(&d.name))
+            .take(most)
+        {
+            let base = format!("{}/{}", copilot::SESSIONS, d.name);
+            let Ok(files) = h.list_dir_timed(&base) else {
+                continue;
+            };
+            let Some(f) = files
+                .into_iter()
+                .find(|f| !f.is_folder && f.name == copilot::EVENTS && f.modified_ms >= from)
+            else {
+                continue;
+            };
+            let path = format!("{base}/{}", copilot::EVENTS);
+            self.index_file(
+                h,
+                Agent::Copilot,
+                path,
+                d.name,
+                (f.modified_ms, f.size),
+                peeks,
+            );
+        }
+    }
+
+    /// Antigravity's map of folders, read when its file changed.
+    fn read_conversations(&mut self, h: &mut dyn Host) {
+        let first = !std::mem::replace(&mut self.agy.looked, true);
+        let path = antigravity::LAST_CONVERSATIONS;
+        let Ok((size, mtime, _)) = h.stat(path) else {
+            return;
+        };
+        if self.agy.stamp == Some((size, mtime)) {
+            return;
+        }
+        self.agy.stamp = Some((size, mtime));
+        let map = match h.read_all(path, antigravity::MAX_FILE) {
+            Ok(Some(b)) => antigravity::read_map(&b),
+            Ok(None) => return,
+            Err(_) => None,
+        };
+        let Some(map) = map else {
+            return self.skipped(h, Agent::Antigravity);
+        };
+        let old = std::mem::take(&mut self.agy.folders);
+        for (folder, id) in map {
+            let key = live::folder_key(&folder);
+            let since = match old.get(&key) {
+                Some(c) if c.id == id => c.since,
+                _ if first => 0,
+                _ => mtime,
+            };
+            self.agy
+                .folders
+                .insert(key, Conversation { folder, id, since });
         }
     }
 
@@ -2015,6 +2413,8 @@ impl Service {
         for day in codex_days(h) {
             self.index_folder(h, Agent::Codex, &day, from, &mut peeks);
         }
+        self.index_copilot(h, from, MAX_FOLDERS, &mut peeks);
+        self.read_conversations(h);
         self.mirror_files(t);
         self.expire(t);
         if self.listed_views() != before {
@@ -2023,6 +2423,26 @@ impl Service {
     }
 
     // ---------------------------------------------------------- RPC
+
+    /// `guest.on-events`.
+    pub fn on_events(&mut self, h: &mut dyn Host, batch: &[events::Event]) {
+        self.flush(h);
+        for e in batch {
+            match e {
+                events::Event::Finished(f) => self.on_command_finished(h, f),
+                events::Event::SettingsChanged => self.settings_changed(h),
+                events::Event::Lost(kinds) => {
+                    if kinds & events::SETTINGS != 0 {
+                        self.settings_changed(h);
+                    }
+                    if kinds & events::COMMANDS != 0 {
+                        self.commands_lost(h);
+                    }
+                }
+                events::Event::Other => {}
+            }
+        }
+    }
 
     /// Answers one host call of the plugin's exports.
     pub fn handle(&mut self, h: &mut dyn Host, name: &str, args: &[u8]) -> Response {
@@ -2038,7 +2458,25 @@ impl Service {
                 self.on_timer(h);
                 ok_unit()
             }
-            "guest.on-events" | "guest.on-ui" => ok_unit(),
+            "guest.on-events" => match events::decode_batch(args) {
+                Ok(batch) => {
+                    self.on_events(h, &batch);
+                    ok_unit()
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            n::ON_TERMINAL_EVENTS => match rr::OnTerminalEventsArgs::from_bytes(args) {
+                Ok((batch,)) => {
+                    for e in &batch {
+                        if let rr::TerminalEvent::CommandStarted(c) = e {
+                            self.on_command_started(h, c);
+                        }
+                    }
+                    ok_unit()
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            "guest.on-ui" => ok_unit(),
             "guest.run-action" => Response::Returned(
                 Result::<(), String>::Err(
                     "this plugin has no actions in the session daemon".into(),
@@ -2092,10 +2530,13 @@ fn ident(r: &Running, exact: bool) -> u64 {
     }
 }
 
-fn format_of(agent: Agent) -> Format {
+/// The transcript format of an agent; `None` for one whose transcripts
+/// the plugin does not read.
+fn format_of(agent: Agent) -> Option<Format> {
     match agent {
-        Agent::Claude => Format::Claude,
-        Agent::Codex => Format::Codex,
+        Agent::Claude => Some(Format::Claude),
+        Agent::Codex => Some(Format::Codex),
+        Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => None,
     }
 }
 
@@ -2148,29 +2589,30 @@ fn codex_days(h: &mut dyn Host) -> Vec<String> {
     out
 }
 
-/// What a transcript's head says (session id, folder): one read of at
-/// most [`PEEK_BYTES`], the file let go at once.
-fn peek(h: &mut dyn Host, path: &str, agent: Agent) -> crate::transcript::Meta {
+/// What a session file's head says (session id, folder, the time of its
+/// first record): one read of at most [`PEEK_BYTES`], the file let go at
+/// once. `None`: the head was read and is not one of this agent's.
+fn peek(h: &mut dyn Host, path: &str, agent: Agent) -> Option<crate::transcript::Meta> {
     let mut meta = crate::transcript::Meta::default();
     let read = h.read_from(path, 0, PEEK_BYTES);
     h.forget(path);
     let Ok((bytes, _)) = read else {
-        return meta;
+        return Some(meta);
+    };
+    let Some(format) = format_of(agent) else {
+        return copilot::read_head(&bytes);
     };
     let mut lines = crate::transcript::Lines::default();
     for l in lines.push(&bytes) {
-        let (_, m) = format_of(agent).parse(&l);
-        if meta.session_id.is_none() {
-            meta.session_id = m.session_id;
-        }
-        if meta.cwd.is_none() {
-            meta.cwd = m.cwd;
-        }
-        if meta.cwd.is_some() && meta.session_id.is_some() {
+        let (_, m) = format.parse(&l);
+        meta.session_id = meta.session_id.or(m.session_id);
+        meta.cwd = meta.cwd.or(m.cwd);
+        meta.time_ms = meta.time_ms.or(m.time_ms);
+        if meta.cwd.is_some() && meta.session_id.is_some() && meta.time_ms.is_some() {
             break;
         }
     }
-    meta
+    Some(meta)
 }
 
 #[cfg(test)]
@@ -2237,6 +2679,30 @@ mod tests {
         ]);
         assert_eq!((s.recent_hours, s.recent_max), (24, 20));
         assert_eq!(s.recent_cutoff(100 * 3_600_000), Some(76 * 3_600_000));
+    }
+
+    /// Broken, a name with a path or a space in it would be counted, more
+    /// than the setting's sixteen, a known agent twice, or a number of
+    /// days out of range would be taken.
+    #[test]
+    fn run_settings() {
+        let s = Settings::parse(&[
+            (
+                "also_count".into(),
+                r#"["aider", "a b", "/bin/x", "", "aider", "claude", "codex.exe", "my.tool_2-x"]"#
+                    .into(),
+            ),
+            ("keep_runs_days".into(), "0".into()),
+        ]);
+        assert_eq!(s.also_count, ["aider", "my.tool_2-x"]);
+        assert_eq!(s.keep_runs_days, 0);
+        let many: Vec<String> = (0..20).map(|i| format!("\"p{i}\"")).collect();
+        let s = Settings::parse(&[
+            ("also_count".into(), format!("[{}]", many.join(","))),
+            ("keep_runs_days".into(), "3651".into()),
+        ]);
+        assert_eq!(s.also_count.len(), MAX_ALSO);
+        assert_eq!(s.keep_runs_days, 90);
     }
 
     /// Broken, a Windows folder could never be a workspace (or would match

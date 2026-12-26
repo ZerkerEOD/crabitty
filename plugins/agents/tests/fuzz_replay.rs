@@ -14,6 +14,12 @@ const TARGETS: &[(&str, Body)] = &[
     ),
     ("codex_rollout", crabitty_plugin_agents::fuzz::codex_rollout),
     ("hook_json", crabitty_plugin_agents::fuzz::hook_json),
+    ("copilot_head", crabitty_plugin_agents::fuzz::copilot_head),
+    (
+        "antigravity_map",
+        crabitty_plugin_agents::fuzz::antigravity_map,
+    ),
+    ("run_record", crabitty_plugin_agents::fuzz::run_record),
 ];
 
 #[test]

@@ -807,9 +807,8 @@ impl Actor {
 
     fn command_started(&self, p: PaneId, command: Option<String>) {
         let Some(host) = &self.ports.host else { return };
-        let Some(sid) = self.panes.get(&p).and_then(|s| s.session) else {
-            return;
-        };
+        let Some(st) = self.panes.get(&p) else { return };
+        let Some(sid) = st.session else { return };
         let Some(tab) = self
             .sessions
             .get(&sid)
@@ -824,11 +823,7 @@ impl Actor {
             tab: CoreTab(tab.0),
             pane: core_pane(p),
             command_line: command,
-            cwd: self
-                .panes
-                .get(&p)
-                .and_then(|s| s.cwd.as_ref())
-                .map(|c| c.to_string_lossy().into_owned()),
+            cwd: st.records.started_folder(st.cwd.as_deref()),
             started_at: SystemTime::now(),
             facts: crabitty_core::events::CommandFacts::default(),
         });

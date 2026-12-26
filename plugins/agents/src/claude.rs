@@ -103,7 +103,12 @@ pub fn parse_line(line: &[u8]) -> (Parsed, Meta) {
     let Value::Object(o) = &v else {
         return (Parsed::Malformed, Meta::default());
     };
+    let time = o
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(crate::time::parse_rfc3339);
     let meta = Meta {
+        time_ms: time,
         session_id: o
             .get("sessionId")
             .and_then(Value::as_str)
@@ -115,10 +120,6 @@ pub fn parse_line(line: &[u8]) -> (Parsed, Meta) {
             .filter(|s| crate::sanitize::valid_agent_path(s))
             .map(str::to_owned),
     };
-    let time = o
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(crate::time::parse_rfc3339);
     let Some(ty) = o.get("type").and_then(Value::as_str) else {
         return (Parsed::Malformed, meta);
     };

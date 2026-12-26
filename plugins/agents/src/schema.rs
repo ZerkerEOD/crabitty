@@ -1,4 +1,4 @@
-//! The `agents` channel, schema 1 (remote-sessions spec 17.7; ADR 0121):
+//! The `agents` channel, schema 2 (remote-sessions spec 17.7; ADR 0121, 0167):
 //! JSON messages, one per channel message (at most 64 KiB), each an object
 //! with a `type`. The GUI plugin (`plugins/agents-ui`) compiles this same
 //! file, so both sides agree by construction; mobile clients (Phase 7)
@@ -23,12 +23,22 @@
 //! (plain text, no controls, capped): receivers show it as text and never
 //! interpret it as markup.
 //!
+//! **Schemas.** Schema 1 knows two agents, [`Agent::Claude`] and
+//! [`Agent::Codex`]; a client built for it cannot decode a row of another
+//! one and would drop the whole list. So a channel is schema 1 until its
+//! client says `hello{schema: 2}`, and until then rows of other agents are
+//! left out ([`Agent::in_schema_1`]). From schema 2 on an agent a client
+//! does not know reads as [`Agent::Other`], and `agent_name` keeps its
+//! name, so a later agent needs no new schema.
+//!
 //! This file depends on `serde` and `serde_json` only.
 
 use serde::{Deserialize, Serialize};
 
 /// The schema version (`[[channel]] schema`).
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
+/// The schema of a client that has not said another one.
+pub const SCHEMA_FIRST: u16 = 1;
 /// Largest message either side sends (the channel's cap, spec 6.12).
 pub const MAX_MESSAGE: usize = 64 << 10;
 /// Most sessions in one `sessions` message.
@@ -47,14 +57,45 @@ pub enum Agent {
     Claude,
     /// Codex CLI.
     Codex,
+    /// GitHub Copilot CLI.
+    Copilot,
+    /// opencode.
+    Opencode,
+    /// Google Antigravity's terminal command, `agy`.
+    #[serde(rename = "agy")]
+    Antigravity,
+    /// An agent this build does not know by name: one a newer peer sent,
+    /// or a program of the `also_count` setting.
+    /// [`SessionView::agent_name`] says which.
+    #[serde(other)]
+    Other,
 }
 
 impl Agent {
-    /// The hook name and the program's basename.
+    /// Every agent known by name.
+    pub const KNOWN: [Self; 5] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Copilot,
+        Self::Opencode,
+        Self::Antigravity,
+    ];
+
+    /// Whether a client of schema 1 can decode it.
+    pub fn in_schema_1(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex)
+    }
+
+    /// The hook name and the program's basename ([`Self::Other`] has
+    /// neither: `other` only fills the place).
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Copilot => "copilot",
+            Self::Opencode => "opencode",
+            Self::Antigravity => "agy",
+            Self::Other => "other",
         }
     }
 
@@ -67,11 +108,7 @@ impl Agent {
             .iter()
             .find_map(|e| lower.strip_suffix(e))
             .unwrap_or(&lower);
-        match base {
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            _ => None,
-        }
+        Self::KNOWN.into_iter().find(|a| a.name() == base)
     }
 
     /// The name shown to people.
@@ -79,6 +116,10 @@ impl Agent {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::Copilot => "Copilot CLI",
+            Self::Opencode => "opencode",
+            Self::Antigravity => "Antigravity",
+            Self::Other => "Agent",
         }
     }
 }
@@ -207,6 +248,10 @@ pub struct SessionView {
     pub key: String,
     /// Which agent.
     pub agent: Agent,
+    /// The agent's name (its program), sent for every agent that schema 1
+    /// does not have: it tells what an [`Agent::Other`] is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     /// The agent's session id.
     pub session_id: String,
     /// State.
@@ -269,7 +314,8 @@ pub struct SessionView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    /// The client's schema (informational).
+    /// The client's schema. Ask for the list after it: what was sent
+    /// before was made for schema 1.
     Hello {
         /// Its schema version.
         schema: u16,
@@ -472,5 +518,41 @@ impl ServerMsg {
     /// The encoded message.
     pub fn encode(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Broken, one row of an agent this build does not know would make the
+    /// whole list unreadable, or its name would be lost.
+    #[test]
+    fn an_agent_of_a_newer_peer_does_not_empty_the_list() {
+        let m = ServerMsg::decode(
+            br#"{"type":"sessions","sessions":[
+                {"key":"claude:a","agent":"claude","session_id":"a","state":"working","title":"t","in_pane":false,"read_only":true,"updated_ms":1,"permissions":0,"entries":0},
+                {"key":"newone:b","agent":"newone","agent_name":"newone","session_id":"b","state":"working","title":"t","in_pane":false,"read_only":true,"updated_ms":1,"permissions":0,"entries":0}]}"#,
+        );
+        let Some(ServerMsg::Sessions { sessions }) = m else {
+            panic!("the list decodes")
+        };
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].agent, Agent::Claude);
+        assert_eq!(sessions[1].agent, Agent::Other);
+        assert_eq!(sessions[1].agent_name.as_deref(), Some("newone"));
+    }
+
+    /// Broken, an agent's name on the channel would not be its program's
+    /// name, or a program would not be found under its own name.
+    #[test]
+    fn names_are_the_same_everywhere() {
+        for a in Agent::KNOWN {
+            assert_eq!(serde_json::to_value(a).unwrap(), a.name());
+            assert_eq!(Agent::from_name(a.name()), Some(a));
+            assert_eq!(Agent::from_name(&format!("{}.exe", a.name())), Some(a));
+        }
+        assert_eq!(serde_json::to_value(Agent::Other).unwrap(), "other");
+        assert_eq!(Agent::from_name("other"), None, "no program");
     }
 }

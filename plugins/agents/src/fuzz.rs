@@ -3,6 +3,7 @@
 //! `tests/fuzz_replay.rs`. Each checks the parser's promises, not only
 //! that it does not panic.
 
+use crate::runs_schema::RunsRequest;
 use crate::schema::{Entry, MAX_MESSAGE};
 use crate::transcript::{Format, Lines, MAX_TEXT, Parsed, Ring};
 
@@ -50,8 +51,55 @@ pub fn codex_rollout(data: &[u8]) {
     transcript(Format::Codex, data);
 }
 
+/// `copilot_head`: the head of a Copilot CLI session file.
+pub fn copilot_head(data: &[u8]) {
+    let Some(m) = crate::copilot::read_head(data) else {
+        return;
+    };
+    assert!(
+        m.session_id
+            .as_deref()
+            .is_none_or(crate::sanitize::valid_session_id)
+    );
+    assert!(
+        m.cwd
+            .as_deref()
+            .is_none_or(crate::sanitize::valid_agent_path)
+    );
+    assert!(m.time_ms.is_none_or(|t| t <= crate::time::MAX_MS));
+}
+
+/// `antigravity_map`: Antigravity's map of folders to conversations.
+pub fn antigravity_map(data: &[u8]) {
+    for (folder, id) in crate::antigravity::read_map(data).unwrap_or_default() {
+        assert!(crate::sanitize::valid_agent_path(&folder));
+        let argv = crate::cmdline::resume_argv(crate::schema::Agent::Antigravity, &id)
+            .expect("an id that is kept can be resumed");
+        assert!(!argv[2].starts_with('-'));
+    }
+}
+
+/// `run_record`: the lines of the kept record of runs.
+pub fn run_record(data: &[u8]) {
+    let mut runs = std::collections::BTreeMap::new();
+    for line in data.split(|b| *b == b'\n') {
+        crate::runs::fold_line(&mut runs, line, 202_701);
+    }
+    for (id, r) in &runs {
+        assert_eq!(id, &r.id);
+        assert!(crate::sanitize::valid_session_id(id) && id.len() <= 64);
+        assert!(crate::cmdline::valid_program(&r.agent));
+        assert!(crate::sanitize::valid_agent_path(&r.cwd));
+        assert!(r.sessions.len() <= crate::runs::MAX_SESSION_IDS);
+        assert!(r.started_ms <= crate::time::MAX_MS);
+        assert!(r.ended_ms.is_none_or(|e| e >= r.started_ms));
+        assert_eq!(r.open(), r.ended_ms.is_none());
+    }
+}
+
 /// `hook_json`: hook payloads (Claude Code on standard input, Codex as an
-/// argument), channel messages from clients, and the settings files the
+/// argument, read as a typed command line too), messages from clients of
+/// both channels, and the settings files the
 /// hook installation edits. The first byte selects which.
 pub fn hook_json(data: &[u8]) {
     let Some((&sel, rest)) = data.split_first() else {
@@ -71,6 +119,9 @@ pub fn hook_json(data: &[u8]) {
         }
         1 => {
             let arg = String::from_utf8_lossy(rest).into_owned();
+            if let Some(p) = crate::cmdline::program_of(&arg) {
+                assert!(crate::cmdline::valid_program(p));
+            }
             if let Ok(e) = crate::hook::parse_codex(&["codex".into(), arg], b"") {
                 assert!(crate::sanitize::valid_session_id(&e.session_id));
             }
@@ -79,6 +130,14 @@ pub fn hook_json(data: &[u8]) {
             if let Some(m) = crate::schema::ClientMsg::decode(rest) {
                 // What decodes encodes again to the same message.
                 assert_eq!(crate::schema::ClientMsg::decode(&m.encode()), Some(m));
+            }
+            if let Some(m) = RunsRequest::decode(rest) {
+                assert_eq!(RunsRequest::decode(&m.encode()), Some(m.clone()));
+                if let RunsRequest::Runs { under: Some(u), .. } = &m
+                    && let Some(c) = crate::runs::components(u)
+                {
+                    assert!(crate::runs::is_under(u, &c), "a folder is under itself");
+                }
             }
         }
         3 => {

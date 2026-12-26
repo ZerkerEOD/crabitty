@@ -29,6 +29,9 @@ fn main() -> ExitCode {
     };
     let mut host = RpcHost::new(conn);
     let mut svc = Service::new(crabitty_plugin_agents::PLUGIN_ID);
+    // The working folder is the plugin's own data folder, the one folder
+    // its sandbox may write.
+    svc.set_record_dir(crabitty_plugin_agents::runs::FOLDER);
     loop {
         match host.conn.next_incoming() {
             Ok(Incoming::Call {

@@ -1,0 +1,5 @@
+{"id":"e1","timestamp":"2026-11-17T09:30:00.100Z","parentId":null,"type":"session.start","data":{"sessionId":"3f0d8c52-7a41-4e0b-9c1e-5d2b7a9e6f10","version":1,"producer":"copilot-agent","copilotVersion":"1.0.129","startTime":"2026-11-17T09:30:00.000Z","context":{"cwd":"/home/user/parser","gitRoot":"/home/user/parser","branch":"main"}}}
+{"id":"e2","timestamp":"2026-11-17T09:30:04.000Z","parentId":"e1","type":"user.message","data":{"content":"Fix the parser tests."}}
+{"id":"e3","timestamp":"2026-11-17T09:31:00.000Z","parentId":"e2","type":"session.context_changed","data":{"cwd":"/home/user/parser/docs","gitRoot":"/home/user/parser","branch":"main"}}
+not a record
+{"id":"e4","timestamp":"2026-11-17T09:31:05.000Z","parentId":"e3","type":"assistant.message","data":{"content":"Done."}}

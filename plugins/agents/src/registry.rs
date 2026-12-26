@@ -3,8 +3,8 @@
 //!
 //! Sources, most trusted first: a **verified** hook call (the daemon placed
 //! the caller below the named pane's shell) binds an agent session to its
-//! pane; the **process scan** (every 5 s: the account's `claude` and
-//! `codex` programs, placed in a pane by their parents) ties each running
+//! pane; the **process scan** (every 5 s: the account's agent programs,
+//! placed in a pane by their parents) ties each running
 //! program to its transcript ([`crate::live`]), or shows it with a
 //! placeholder ("transcript not known") when that cannot be told;
 //! **files** (the agents' transcript folders, newest first) add recent
@@ -111,6 +111,9 @@ pub struct AgentSession {
     pub key: String,
     /// Which agent.
     pub agent: Agent,
+    /// The program's name, when the agent is [`Agent::Other`] (a program
+    /// of the `also_count` setting).
+    pub program: Option<String>,
     /// The agent's session id.
     pub session_id: String,
     /// What it does.
@@ -164,6 +167,7 @@ impl AgentSession {
         Self {
             key: key(agent, session_id),
             agent,
+            program: None,
             session_id: session_id.to_owned(),
             state: State::Unknown,
             title: String::new(),
@@ -220,7 +224,9 @@ impl AgentSession {
             let last = c.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(c);
             return crate::sanitize::line(last, 96);
         }
-        self.agent.title().to_owned()
+        self.program
+            .clone()
+            .unwrap_or_else(|| self.agent.title().to_owned())
     }
 
     /// The view clients get.
@@ -228,6 +234,11 @@ impl AgentSession {
         SessionView {
             key: self.key.clone(),
             agent: self.agent,
+            agent_name: (!self.agent.in_schema_1()).then(|| {
+                self.program
+                    .clone()
+                    .unwrap_or_else(|| self.agent.name().to_owned())
+            }),
             session_id: self.session_id.clone(),
             state: self.state,
             title: self.display_title(),

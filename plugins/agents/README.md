@@ -2,8 +2,10 @@
 
 Remote-sessions spec section 17; ADR 0121. A bundled service plugin that runs in the session
 daemon (`hosts = ["daemon"]`) and lets a user see and steer coding-agent sessions (Claude Code,
-Codex) running in the daemon's panes. Its GUI part is `plugins/agents-ui`; both speak the `agents`
-channel, schema 1 (`src/schema.rs`, compiled by both crates). The user can disable it like any
+Codex, Copilot CLI, opencode, Antigravity) running in the daemon's panes, and keeps a record of which
+agent ran where and when. Its GUI part is `plugins/agents-ui`; both speak the `agents`
+channel, schema 2 (`src/schema.rs`, compiled by both crates). The product's command line reads the
+record over the `runs` channel (`src/runs_schema.rs`). The user can disable it like any
 plugin.
 
 ## What it does
@@ -17,6 +19,9 @@ plugin.
 | 17.4 hook installation as a reviewed diff | `install.rs`, `json.rs`, `service.rs` (`preview`, `apply`) |
 | 17.5 prompts (typed text then Enter, read-write only), starting agents from another device within `workspaces` | `service.rs` (`prompt`, `spawn`) |
 | 17.7 channel schema | `schema.rs` |
+| kept record of runs (ADR 0167) | `runs.rs` (the files), `service/track.rs` (what starts and ends a run), `service/runs_channel.rs` |
+| which program a command started | `cmdline.rs`, `events.rs` |
+| Copilot CLI and Antigravity: session and folder | `copilot.rs`, `antigravity.rs` |
 | demo mode (scripted data, inert) | `demo.rs` |
 
 Rules of the permission broker (each has a test in `src/broker.rs` and `tests/service.rs`, and
@@ -69,14 +74,21 @@ Still Unverified (each isolated in one place, with hand-written fixtures in `tes
    those are not read.
 7. Whether `claude` offers a JSON session listing (spec 17.5): not used; `process.spawn:claude`
    is not declared.
-8. Codex has a hooks engine of its own in 0.163.0 (strings `codex_hooks`); not used: Codex
+8. Copilot CLI's session files (`copilot.rs`): the record types come from the types GitHub publishes in
+   its Copilot SDK, read 2026-12-26; that the file on disk has the same shape was not checked. A file
+   that is not understood is counted and skipped.
+9. Antigravity's `last_conversations.json` (`antigravity.rs`), and the resume words `copilot
+   --resume=<id>` and `agy --conversation <id>`: from the vendors' documentation, read 2026-12-26.
+10. The process names `copilot`, `opencode` and `agy`: from the files the installers place. None of the
+   three was run here.
+11. Codex has a hooks engine of its own in 0.163.0 (strings `codex_hooks`); not used: Codex
    permission requests are not brokered, only its turn-complete notification is read.
 
 ## Running agents and recent ones
 
 An agent is listed as running only while its program runs. Every 5 s the plugin asks the host
-for the account's `claude` and `codex` programs (`processes.list:claude,codex`: process id,
-start time, working folder and parents; never arguments). A program whose parent chain holds a
+for the account's programs of the known agents (`processes.list`: process id, start time, working
+folder and parents; never arguments). A program whose parent chain holds a
 pane's program runs in that pane (the row names the session and the tab); any other runs outside
 the daemon's panes (another terminal, tmux outside the daemon: the row says so, with its pid,
 read-only). A program below another of the same agent is its helper (npm's Codex) and is not
@@ -101,13 +113,75 @@ before, with Windows's `.exe`, `.cmd` and `.bat` names understood. On Windows th
 of a 32-bit program or of another account's cannot be read: it is listed as running with its pid
 and no transcript.
 
+## What is known of each agent
+
+| | Claude Code | Codex | Copilot CLI | opencode | Antigravity |
+|---|---|---|---|---|---|
+| program | `claude` | `codex` | `copilot` | `opencode` | `agy` |
+| found outside the panes | yes | yes | yes | no | yes |
+| session and folder from | transcript | rollout | `~/.copilot/session-state/<id>/events.jsonl` | nothing | `~/.gemini/antigravity-cli/cache/last_conversations.json` |
+| transcript shown | yes | yes | no | no | no |
+| hooks (waiting, permission) | yes | turn finished | no | no | no |
+| resume | `claude --resume <id>` | `codex resume <id>` | `copilot --resume=<id>` | none | `agy --conversation <id>` |
+
+- **No hooks for the last three.** Copilot CLI and Antigravity document hook files, and opencode takes
+  plugins. The plugin does not write them: nobody has run them against the real programs here, and a
+  file such a program does not accept could keep it from starting. So these three show that they run
+  and that they ended, not that they wait.
+- **opencode only in panes.** Version 2 keeps one program running in the background for the whole
+  account, started by whichever window came first, so its folder says nothing. Its sessions are in a
+  database, which is not read. npm names its program `opencode.exe` on every system, so the manifest
+  names that too.
+- **Antigravity means its terminal command.** The desktop application and the editor give no way to
+  see which folder they work in. An editor may start `agy` itself; it is then listed as running outside
+  the panes.
+- **Copilot CLI's folder** is looked for in `~/.copilot` only. The variable `COPILOT_HOME`, which moves
+  it, is not honoured: a service plugin runs with an empty environment and cannot see it. Agents are
+  still found by their program; only their session is not known. With npm a `node` program starts the
+  native one: they are one agent.
+- An agent this list does not have can be named in the `also_count` setting. It is found by the shells'
+  command marks alone, under its own name, in panes only.
+
+A client that says `hello{schema: 2}` gets every agent. Until it does, a channel is schema 1 and rows of
+the last three and of `also_count` programs are left out: a client built for schema 1 cannot decode them
+and would show an empty list. An agent a client does not know reads as `other`, with its name in
+`agent_name`.
+
+## The record of runs
+
+A run is one agent program from its start to its end, with the sessions it had (`/clear` begins another
+session in the same program). It is kept in the plugin's data folder, `runs/<YYYYMM>.jsonl`, readable by
+the account only: the agent's name, the folder, start and end and how they are known, the session ids,
+the pane, the process id. Never what was typed after the program's name, and nothing of a conversation.
+
+- **Start**, best source first: the shell's mark for the command (`command`), the agent's start hook
+  (`hook`), the session file's first record (`file`), the first scan that showed the program (`seen`; on
+  macOS and Windows the system tells the program's real start). A better source that comes later
+  replaces a worse one. The session file counts only when it can be this program's own start: on Linux a
+  session that was resumed in a program older than the daemon can still date it too early, when no run
+  of that session is on record.
+- **End**: the command's end mark, else the scan that no longer shows the program (at most 5 s late). A
+  mark alone never ends a run whose program still runs, because any program can print one.
+- **After a restart** of the daemon the first scan finds the programs that still run, by process id and
+  start time. The other open runs are closed as "end not known" at the last time the plugin was seen
+  working (`runs/alive`, written once a minute).
+- **Kept** for `keep_runs_days` (default 90; 0 keeps nothing and removes what is there). A month's file
+  goes when all of it is older. All files together stay under 8 MiB, the oldest month going first; a
+  line is at most 8 KiB, and at most 20 000 runs are held in memory.
+- **The `runs` channel** answers local and ssh clients with full rights (`runs_schema.rs`), from memory:
+  no request reads files. The first request after the plugin starts asks for the process list once.
+  An ended run has a resume command line when its agent has one, its session is known and nothing runs
+  that session.
+
 ## Reading panes and their commands
 
 The manifest also holds `terminal.commands` (the `commands` event kind, with each finished
 command's line, folder and exit code, and `command-started`) and `scrollback.read` (`read-rows`).
 As a bundled plugin it gets them with the others, without a new question; the plugins page lists
-them with their risk like every other capability. The plugin's code does not use them yet: they
-will let it see which command an agent ran in a pane and read what the command printed.
+them with their risk like every other capability. Of a command line the plugin looks at the first
+word only, and keeps it only when it names an agent; at most 30 such commands are looked at in a
+minute. A command without a folder of this computer (typed over ssh) is no run of this one.
+`scrollback.read` is not used by the plugin's code yet.
 
 A plugin that reads a pane and types into it can be steered by what it reads: text on a screen
 can ask whoever reads it to type it. The session daemon guards against text that comes straight
@@ -155,10 +229,12 @@ read: a reworded, split or older line passes, and then only the `pty.write` gran
 
 ## Tests
 
-- `src/*` unit tests; `tests/parsers.rs` (fixtures), `tests/service.rs` (every rule over a scripted
+- `src/*` unit tests; `tests/parsers.rs` (fixtures), `tests/running.rs` (which agents run, whose
+  transcript is whose), `tests/runs.rs` (the record, the `runs` channel, marks, every agent), `tests/service.rs` (every rule over a scripted
   host), `tests/fuzz_replay.rs`.
 - `tests/exit_agents.rs`: spec 23.5 item 8 in the real headless plugin host with the real
   supervisor, sandbox launcher and broker; `long_permission_hold_is_not_cut` (125 s hold) is
   ignored by default: `cargo test -p crabitty-plugin-agents --test exit_agents -- --ignored
   long_permission_hold` after `cargo build --workspace --bins`.
-- Fuzz: `fuzz/` (`claude_transcript`, `codex_rollout`, `hook_json`).
+- Fuzz: `fuzz/` (`claude_transcript`, `codex_rollout`, `hook_json`, `copilot_head`,
+  `antigravity_map`, `run_record`).

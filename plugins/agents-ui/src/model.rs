@@ -259,6 +259,7 @@ pub fn resume_argv(agent: Agent, session_id: &str) -> Option<Vec<String>> {
     Some(match agent {
         Agent::Claude => vec!["claude".into(), "--resume".into(), session_id.into()],
         Agent::Codex => vec!["codex".into(), "resume".into(), session_id.into()],
+        Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => return None,
     })
 }
 

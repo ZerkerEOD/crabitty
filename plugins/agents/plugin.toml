@@ -8,22 +8,23 @@ kind = "service"
 # its own; the GUI part is io.zerkersec.agents-ui, over the `agents` channel.
 hosts = ["daemon"]
 part_of = "io.zerkersec.agents-ui"
-description = "Shows the coding agents (Claude Code, Codex) that are running, where they run, and the ones that stopped recently: status, transcripts, permission requests answered from a watching client."
+description = "Shows the coding agents (Claude Code, Codex, Copilot CLI, opencode, Antigravity) that are running, where they run, and the ones that stopped recently: status, transcripts, permission requests answered from a watching client. Keeps a record of which agent ran in which folder and when."
 publisher = "Crabitty"
 license = "Apache-2.0"
-activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onSession"]
+activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onChannel:runs", "onSession"]
 # Spec 17.8, with two corrections (see the plugin's README):
 # - the broker's globs have no `**` (`*` matches one path component), so the
 #   transcript trees are granted level by level;
 # - `process.spawn:claude` (a session listing through the CLI) is not
 #   declared: the broker has no argument rules for `claude` yet.
 # fs.write is used only by "install hooks" after the user confirmed the diff.
-# terminal.commands and scrollback.read let it see a pane's commands and
-# read its rows; a write that repeats text it (or any program) was just
+# terminal.commands tells when a command starts and ends in a pane: only
+# the name of its program is looked at, and kept only when it is an agent.
+# scrollback.read lets it read a pane's rows; a write that repeats text it (or any program) was just
 # shown is held for a person by the session daemon (see the README).
-# processes.list:claude,codex tells which agents run now (process id, start
-# time, folder and parents of your own `claude` and `codex` programs, never
-# their arguments): an agent is listed as running only while its program
+# processes.list tells which agents run now (process id, start time, folder
+# and parents of your own programs of these names, never their arguments;
+# npm names opencode's program `opencode.exe` on every system): an agent is listed as running only while its program
 # runs, in a pane or in another terminal.
 capabilities = [
   "terminal.info",
@@ -31,11 +32,12 @@ capabilities = [
   "terminal.commands",
   "scrollback.read",
   "pty.write:any",
-  "pane.open:claude,codex",
+  "pane.open:claude,codex,copilot,opencode,agy",
   "fs.read:~/.claude/projects/*,~/.claude/projects/*/*.jsonl,~/.codex/sessions/*,~/.codex/sessions/*/*,~/.codex/sessions/*/*/*,~/.codex/sessions/*/*/*/rollout-*.jsonl,~/.claude/settings.json,~/.codex/config.toml",
+  "fs.read:~/.copilot/session-state/*,~/.copilot/session-state/*/events.jsonl,~/.gemini/antigravity-cli/cache/last_conversations.json",
   "fs.write:~/.claude/settings.json,~/.codex/config.toml",
   "events.emit",
-  "processes.list:claude,codex",
+  "processes.list:claude,codex,copilot,opencode,opencode.exe,agy",
 ]
 
 [entry]
@@ -58,8 +60,17 @@ timeout_s = 10
 
 [[channel]]
 name = "agents"
-schema = 1
+schema = 2
 readonly = "observe"
+
+# The kept record of runs, for the command line of this computer and of
+# one reached over ssh. Not for paired devices: they would read months of
+# folder names.
+[[channel]]
+name = "runs"
+schema = 1
+readonly = "deny"
+peers = ["local", "ssh"]
 
 [[settings]]
 key = "permission_timeout"
@@ -101,6 +112,22 @@ min = 1
 max = 200
 title = "Most stopped agents shown"
 description = "How many agents that are no longer running the Recent group lists at most, newest first."
+
+[[settings]]
+key = "keep_runs_days"
+type = "integer"
+default = "90"
+min = 0
+max = 3650
+title = "Keep the record of agent runs (days)"
+description = "Which agent ran in which folder, from when to when, is kept on this computer for this many days. It never holds what was typed after the agent's name or anything of a conversation. The record is kept in one file for each month, and a file goes when all of it is older. 0 keeps no record and removes the one that is there."
+
+[[settings]]
+key = "also_count"
+type = "string_list"
+default = "[]"
+title = "Also count these programs as agents"
+description = "Names of further programs, such as aider, that are shown and recorded as agents while they run in a pane. At most 16 names of letters, digits, dots, dashes and underscores. They are found only when you type the name at a prompt of a shell with shell integration, because nothing more is known about them."
 
 [[settings]]
 key = "demo"

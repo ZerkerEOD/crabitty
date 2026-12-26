@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crabitty_plugin_rpc::remote as rr;
 
 use crate::host::{DirEntry, FsError, Host, Level, ProcessInfo};
+use crate::runs_schema::RunsReply;
 use crate::schema::ServerMsg;
 
 /// The fake.
@@ -30,6 +31,9 @@ pub struct FakeHost {
     pub events: Vec<(String, String)>,
     /// Messages sent, per channel.
     pub sent: BTreeMap<u64, Vec<ServerMsg>>,
+    /// Messages of the `runs` channel sent, per channel. (A message that
+    /// both schemas have, `result`, is in both lists.)
+    pub sent_runs: BTreeMap<u64, Vec<RunsReply>>,
     /// Closed channels.
     pub closed: Vec<u64>,
     /// `hooks.reply` (call id, bytes).
@@ -59,6 +63,12 @@ pub struct FakeHost {
     pub pane_pids: BTreeMap<u64, u32>,
     /// `processes.list-running` calls.
     pub proc_calls: u64,
+    /// Folders listed, in order.
+    pub listed_paths: Vec<String>,
+    /// `events.subscribe` kinds, in order.
+    pub subscribed: Vec<u8>,
+    /// `terminal2.subscribe` to started commands.
+    pub command_starts: bool,
 }
 
 impl FakeHost {
@@ -95,6 +105,11 @@ impl FakeHost {
     /// The messages sent on `chan`, taken.
     pub fn take(&mut self, chan: u64) -> Vec<ServerMsg> {
         self.sent.remove(&chan).unwrap_or_default()
+    }
+
+    /// The messages of the `runs` channel sent on `chan`, taken.
+    pub fn take_runs(&mut self, chan: u64) -> Vec<RunsReply> {
+        self.sent_runs.remove(&chan).unwrap_or_default()
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, FsError> {
@@ -144,8 +159,18 @@ impl Host for FakeHost {
         self.events.push((name.to_owned(), data_json.to_owned()));
     }
     fn send(&mut self, chan: u64, bytes: Vec<u8>) -> bool {
-        let m = ServerMsg::decode(&bytes).expect("the plugin sends schema messages");
-        self.sent.entry(chan).or_default().push(m);
+        let agents = ServerMsg::decode(&bytes);
+        let runs = RunsReply::decode(&bytes);
+        assert!(
+            agents.is_some() || runs.is_some(),
+            "the plugin sends schema messages"
+        );
+        if let Some(m) = agents {
+            self.sent.entry(chan).or_default().push(m);
+        }
+        if let Some(m) = runs {
+            self.sent_runs.entry(chan).or_default().push(m);
+        }
         true
     }
     fn close(&mut self, chan: u64) {
@@ -233,6 +258,7 @@ impl Host for FakeHost {
         Ok((m.len(), mtime(&p), m.is_dir()))
     }
     fn list_dir_timed(&mut self, path: &str) -> Result<Vec<DirEntry>, FsError> {
+        self.listed_paths.push(path.to_owned());
         let p = self.resolve(path)?;
         let mut v: Vec<DirEntry> = std::fs::read_dir(&p)
             .map_err(|e| io(&e))?
@@ -260,6 +286,14 @@ impl Host for FakeHost {
         self.procs
             .clone()
             .ok_or_else(|| "the list of processes is not available".to_owned())
+    }
+    fn subscribe(&mut self, kinds: u8) -> Result<(), String> {
+        self.subscribed.push(kinds);
+        Ok(())
+    }
+    fn subscribe_command_starts(&mut self) -> Result<(), String> {
+        self.command_starts = true;
+        Ok(())
     }
     fn pane_pid(&mut self, pane: u64) -> Option<u32> {
         self.pane_pids.get(&pane).copied()
