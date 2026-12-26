@@ -662,7 +662,7 @@ impl StatusBoard {
                 slot.pending = Some(value);
             }
         }
-        self.cleanup();
+        self.cleanup(now);
         self.deadline()
     }
 
@@ -685,16 +685,21 @@ impl StatusBoard {
         if changed {
             self.generation += 1;
         }
-        self.cleanup();
+        self.cleanup(now);
         (changed, self.deadline())
     }
 
-    fn cleanup(&mut self) {
-        // Hidden items with nothing waiting are forgotten once their
-        // interval is over (an item that comes back soon is still
-        // coalesced).
-        self.slots
-            .retain(|_, s| s.shown.is_some() || s.pending.is_some() || s.last.is_some());
+    fn cleanup(&mut self, now: Instant) {
+        // Hidden items with nothing waiting are forgotten once the settle
+        // time after their last change is over (one that comes back sooner
+        // is still coalesced; after it nothing waits any more). An item of
+        // a window that closed goes this way too.
+        self.slots.retain(|_, s| {
+            s.shown.is_some()
+                || s.pending.is_some()
+                || s.last
+                    .is_some_and(|t| now.saturating_duration_since(t) < crate::calm::SETTLE)
+        });
     }
 
     fn deadline(&self) -> Option<Instant> {
