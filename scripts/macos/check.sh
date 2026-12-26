@@ -4,7 +4,8 @@
 # the `crabitty-session` and `crabitty` executables, the plugin tool (the
 # service and the command line run its `secret` helper, which serves the
 # Keychain on macOS, though neither depends on it as a crate), the window
-# app (the `crabitty-gui` executable and the AppKit shell it links), and every
+# app (the `crabitty-gui` executable and the AppKit shell it links), the
+# bundled plugins that are native programs, and every
 # workspace crate in their dependency trees (normal, build and the
 # executables' test dependencies), found with `cargo tree` on each run.
 #
@@ -30,9 +31,15 @@
 # beyond the two above. The AppKit, CoreGraphics and CoreFoundation
 # frameworks are only named for the linker, which a type check never runs.
 #
+# The bundled plugins are found by their manifests: every `plugins/<name>`
+# whose plugin.toml names a macOS program. They run on macOS as they do on
+# Linux and nothing above depends on them, so without this a fault in one
+# would first show on a Mac. The other bundled plugins are components, built
+# for wasm and the same on every system.
+#
 # The rest of the workspace (the GTK and Windows shells, the OpenGL renderer,
-# the bundled plugins, the phone crates and the test-only tools) is not in
-# these trees and is left out.
+# the phone crates and the test-only tools) is not in these trees and is left
+# out.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=aarch64-apple-darwin
@@ -42,9 +49,14 @@ if ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
     exit 1
 fi
 root=$(pwd)
+programs=(-p crabitty -p crabitty-session -p crabitty-plugin-tool
+    -p crabitty-gui -p crabitty-shell-macos)
+for manifest in plugins/*/plugin.toml; do
+    grep -q '^macos *= *"' "$manifest" || continue
+    programs+=(-p "$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "${manifest%plugin.toml}Cargo.toml" | head -n 1)")
+done
 mapfile -t crates < <(
-    cargo tree -p crabitty -p crabitty-session -p crabitty-plugin-tool \
-        -p crabitty-gui -p crabitty-shell-macos \
+    cargo tree "${programs[@]}" \
         -e normal,build,dev --target "$target" \
         --prefix none --format '{p}' |
         awk -v root="($root/" 'index($0, root) { print $1 }' | sort -u

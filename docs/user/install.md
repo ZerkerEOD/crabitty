@@ -26,7 +26,7 @@ binaries are (default: the cargo target directory's `release`).
 | `bin/crabitty` | The launcher. Put `<prefix>/bin` on `PATH` to run it from a shell. |
 | `bin/crab` | The helper commands: plugins, the audit log's checks, themes, the terminal description ([crab](crab.md)). |
 | `lib/crabitty/crabitty-gui`, `crabitty-session`, `crabitty-plugin` | Helpers the launcher starts; not run by hand. |
-| `lib/crabitty/plugins/<id>/` | The bundled plugins (SSH manager, agents, audit log, layouts, notification channels). |
+| `lib/crabitty/plugins/<id>/` | The bundled plugins (SSH manager, agents, audit log, repositories, layouts, notification channels). |
 | `share/applications/io.zerkersec.Crabitty.desktop` | Desktop entry. `Exec=` names the installed launcher by its full path. |
 | `share/metainfo/io.zerkersec.Crabitty.metainfo.xml` | AppStream description for software centres. |
 | `share/icons/hicolor/512x512/apps/io.zerkersec.Crabitty.svg` | Icon for 64 pixels and up. Also `16x16`, `22x22`, `24x24`, `32x32` and `48x48/apps/` (each with its `@2` directory) with a simpler drawing for small sizes, and `symbolic/apps/…-symbolic.svg` for panels. |

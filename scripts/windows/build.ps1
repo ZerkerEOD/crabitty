@@ -29,7 +29,8 @@ $packages = @(
     'crabitty-pane-host',
     'crabitty-plugin-agents',
     'crabitty-plugin-audit-log',
-    'crabitty-plugin-ssh-manager'
+    'crabitty-plugin-ssh-manager',
+    'crabitty-plugin-repositories'
 )
 $env:CRABITTY_BUILD_ID = $BuildId
 try {

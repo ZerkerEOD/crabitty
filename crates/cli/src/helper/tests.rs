@@ -177,6 +177,7 @@ fn session_words_point_to_the_launcher() {
     let mut words: Vec<&str> = crabitty_core::launch::session_command_words().collect();
     words.extend(crate::PHASE6_WORDS);
     words.push(crate::LAYOUT_WORD);
+    words.push(crate::REPOS_WORD);
     assert!(words.contains(&"ls") && words.contains(&"attach"));
     // The pane moves: a tab of its own (and tmux's name for it), a swap.
     for w in ["break-pane", "swap-pane", "join-pane", "move-pane"] {

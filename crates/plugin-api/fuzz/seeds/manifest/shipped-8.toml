@@ -1,0 +1,142 @@
+manifest = 1
+id = "io.zerkersec.repositories"
+name = "Repositories"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+# The window only: the screen and the branch mark belong to a window.
+hosts = ["gui"]
+description = "Your repositories in one terminal screen: the folders you add with every repository and worktree under them, their branch and changes, when they were last used, and one key to open a shell, your editor or an agent there. The branch of the focused pane is shown in the tab bar."
+publisher = "Crabitty"
+license = "Apache-2.0"
+priority = "post-first-frame"
+activation = ["onStartupFinished", "onCommand:open", "onCommand:activity"]
+# terminal.info: which pane has the focus and which folder it reported.
+# ui.status: the branch mark.
+# pane.open: this plugin's own program, which is the screen. It runs in a
+# pane as you, outside the plugin's box, like anything started from a shell.
+# process.spawn:git: the terminal reads the state of the focused pane's
+# repository for the branch mark. The plugin names a pane, never a folder or
+# a command, and gets the facts, never git's own output.
+capabilities = [
+  "terminal.info",
+  "ui.status",
+  "pane.open:repositories",
+  "process.spawn:git",
+]
+
+[entry]
+linux = "bin/repositories"
+windows = "bin/repositories.exe"
+macos = "bin/repositories"
+
+# The argument is a folder to go to; a click on the branch mark gives the
+# repository's own.
+[[actions]]
+name = "open"
+title = "Repositories"
+argument = "optional"
+keys = ["ctrl+alt+g"]
+
+[[actions]]
+name = "activity"
+title = "Repositories: Activity"
+
+# Menus show the plugin's name before the title: "Repositories: Open".
+[[menus]]
+location = "new_tab"
+action = "open"
+title = "Open"
+
+[[menus]]
+location = "context"
+action = "open"
+title = "Open"
+
+[[status]]
+id = "branch"
+title = "Branch of the focused pane"
+side = "right"
+
+# The same keys, types, defaults and ranges as the table in
+# src/settings.rs, which the screen reads; tests/part_manifest.rs compares
+# the two.
+[[settings]]
+key = "folders"
+type = "string_list"
+default = "[]"
+title = "Locations"
+description = "The folders that hold your repositories, one whole path each; ~/ stands for your home folder. Every repository below them is listed. At most 64. You can also add and remove them on the screen with + and -. They stay on this computer and are not synced."
+
+[[settings]]
+key = "depth"
+type = "integer"
+default = "4"
+min = 1
+max = 8
+title = "Folder levels read"
+description = "How many folder levels below a location are searched for repositories."
+
+[[settings]]
+key = "skip"
+type = "string_list"
+default = "[\"node_modules\", \"target\", \"vendor\", \"dist\", \"build\", \".cache\", \".venv\"]"
+title = "Folders left out"
+description = "Names of folders that are never searched. Folders whose name begins with a dot are never searched either."
+
+[[settings]]
+key = "editor"
+type = "string"
+default = "\"\""
+title = "Editor"
+description = "The program the key e opens, such as nvim, with its options. Empty: what VISUAL or EDITOR names, else the first one found of nvim, vim and vi (on Windows nvim, vim and Notepad)."
+
+[[settings]]
+key = "open_with"
+type = "string_list"
+default = "[]"
+title = "Open with"
+description = "Further programs the key o offers for a repository, one command line each, such as lazygit. They are started without a shell; put a path with spaces in double quotes."
+
+[[settings]]
+key = "open_in"
+type = "choice"
+default = "\"tab\""
+choices = [
+    { value = "tab", label = "A new tab" },
+    { value = "split", label = "A split beside the pane" },
+    { value = "window", label = "A new window" },
+    { value = "here", label = "The screen's own pane" },
+]
+title = "Open things in"
+description = "Where a shell, an editor or an agent opens, and where the screen itself opens from the palette, the menus, its key and the branch mark. With the screen's own pane, the screen comes back when the program ends, and the screen itself opens in a new tab."
+
+[[settings]]
+key = "fetch"
+type = "bool"
+default = "false"
+title = "Fetch in the background"
+description = "While the screen is open, ask the remotes what is new, one repository at a time, so that the commits you are behind are up to date. Your files and branches are not touched. Off: nothing is fetched, and the count is as of your own last fetch."
+
+[[settings]]
+key = "fetch_minutes"
+type = "integer"
+default = "15"
+min = 5
+max = 1440
+title = "Minutes between fetches"
+description = "The least time between two fetches of one repository. A fetch of your own counts too."
+
+[[settings]]
+key = "github"
+type = "bool"
+default = "true"
+title = "Pull requests and CI from GitHub"
+description = "Ask GitHub through your own gh program for the open pull requests and the last CI run, only when the details of a repository on github.com are shown."
+
+[[settings]]
+key = "branch_mark"
+type = "bool"
+default = "true"
+title = "Show the branch in the tab bar"
+description = "The branch of the focused pane's repository, coloured when files have changed or conflict. Hold the pointer over it for the rest; a click opens the screen there. Off: no mark, and no repository is read for it."

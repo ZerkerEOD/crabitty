@@ -24,6 +24,7 @@ helper commands: `crab`](crab.md) describes the second.
 | [The relay](relay.md) | Being alerted when a host goes silent: enrol, watch, what an alert means |
 | [tmux](tmux.md) | Adopting tmux sessions, and what is refused |
 | [The agents plugin](agents.md) | Claude Code and Codex: the running and recent agents, going to one, resuming one, what it reads, hooks, permissions |
+| [Repositories](repositories.md) | The folders you add with every repository under them on one screen: branch, changes, last use, agent runs; opening a shell, your editor or an agent there; the branch in the tab bar; `crabitty repos` |
 | [The status bar](status-bar.md) | The bar of items in the window and the in-terminal client's status line: every item, formats, the computer's figures, commands of your own |
 | [Settings and the config file](settings.md) | What a row of the settings window tells you, when a change takes effect, what the session daemon and the terminal client take and when, the notice of an older session daemon, what is in your config file, profiles, which build you run |
 | [Keys](keys.md) | The help window and its key sheet, the tab bar's tooltips, changing keys in Settings or in the file, for the window and the in-terminal client |
