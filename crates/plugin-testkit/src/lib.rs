@@ -141,6 +141,9 @@ pub struct FakePanes {
     /// Where panes run (`sessions3.pane-place`, plugin API 1.4), by pane
     /// id; a listed pane not in it runs here.
     pub places: Mutex<HashMap<u64, crabitty_core::plugins::PanePlace>>,
+    /// The folder each pane reported (`git.pane-state`, plugin API 1.8), by
+    /// pane id; a listed pane not in it has none that is known.
+    pub folders: Mutex<HashMap<u64, crabitty_core::plugins::PaneFolder>>,
 }
 
 impl std::fmt::Debug for FakePanes {
@@ -199,6 +202,12 @@ impl PaneAccess for FakePanes {
             .iter()
             .any(|p| p.pane == pane)
             .then_some(crabitty_core::plugins::PanePlace::Here)
+    }
+    fn pane_folder(&self, pane: PaneId) -> Option<crabitty_core::plugins::PaneFolder> {
+        self.pane_place(pane)?;
+        let folders = self.folders.lock().unwrap();
+        let known = folders.get(&pane.0).cloned();
+        Some(known.unwrap_or(crabitty_core::plugins::PaneFolder::Unknown))
     }
     fn read_rows(
         &self,

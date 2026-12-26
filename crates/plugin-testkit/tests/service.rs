@@ -566,6 +566,7 @@ fn secrets_without_a_keychain_are_refused() {
     assert!(!found);
 }
 
+#[cfg(target_os = "linux")]
 fn walk(p: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(p) {

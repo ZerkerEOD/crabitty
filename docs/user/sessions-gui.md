@@ -454,6 +454,7 @@ everything it stands for.
 | two people and a number | after the chip | that many other accounts are attached ([Sharing](sharing.md)) |
 | plug and a number | after the chip | that many programs are attached (see below) |
 | robot and a number | a plugin's item | that many agents are running ([Agents](agents.md)); the robot turns amber with a red dot while one waits for you |
+| branch and a name | a plugin's item | the branch of the repository the focused pane is in ([Repositories](repositories.md)); amber with changed files, red with conflicts |
 | shield | a plugin's item | the audit log is on ([The audit log](audit-log.md)); amber with two words when something is wrong |
 | red dot in a ring | a plugin's item | the audit log is recording a pane's output |
 
