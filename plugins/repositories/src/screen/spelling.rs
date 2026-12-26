@@ -12,8 +12,10 @@ use crate::scan::paths;
 pub struct Wanted {
     /// As it was given.
     pub folder: PathBuf,
-    /// The rows it was last looked for in, and what was found.
-    looked: Option<(Vec<PathBuf>, Option<(PathBuf, bool)>)>,
+    /// The rows it was last looked for in; none before the first time.
+    looked_in: Vec<PathBuf>,
+    /// The row found there, and whether it is this very folder.
+    found: Option<(PathBuf, bool)>,
 }
 
 impl Wanted {
@@ -22,7 +24,8 @@ impl Wanted {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
-            looked: None,
+            looked_in: Vec::new(),
+            found: None,
         }
     }
 
@@ -30,10 +33,7 @@ impl Wanted {
     /// is this very folder. The rule asks the disk, so it is asked again
     /// only when there are other rows, not for every new fact about them.
     pub fn row(&mut self, snap: &Snapshot) -> Option<(NodeId, bool)> {
-        let same = self
-            .looked
-            .as_ref()
-            .is_some_and(|(rows, _)| rows.iter().eq(snap.nodes.iter().map(|n| &n.path)));
+        let same = self.looked_in.iter().eq(snap.nodes.iter().map(|n| &n.path));
         if !same {
             let locations: Vec<PathBuf> = snap
                 .nodes
@@ -42,12 +42,11 @@ impl Wanted {
                 .map(|n| n.path.clone())
                 .collect();
             let rows: Vec<_> = snap.nodes.iter().map(|n| n.path.as_path()).collect();
-            let found = paths::row_of(&locations, &rows, &self.folder)
+            self.found = paths::row_of(&locations, &rows, &self.folder)
                 .map(|(row, very)| (row.to_path_buf(), very));
-            let rows = snap.nodes.iter().map(|n| n.path.clone()).collect();
-            self.looked = Some((rows, found));
+            self.looked_in = snap.nodes.iter().map(|n| n.path.clone()).collect();
         }
-        let (row, very) = self.looked.as_ref()?.1.as_ref()?;
+        let (row, very) = self.found.as_ref()?;
         // Of a location and a repository in one folder the repository.
         snap.nodes
             .iter()
