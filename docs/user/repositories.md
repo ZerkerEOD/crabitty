@@ -168,8 +168,8 @@ What ran where is not tracked by this plugin. It asks two others that keep such 
 
 Neither is needed. When one is off, its column and sections are left out, the second line says
 `agents: off` or `history: off`, and nothing is recorded here in its place. `a`, `r` and `g` then
-say that the Agents plugin is switched off. An agent run
-counts for the repository, worktree or group whose folder holds the folder it ran in.
+say that the Agents plugin is switched off. An agent run counts for the repository, worktree or
+group whose folder holds the folder it ran in.
 
 ## The activity page
 
@@ -199,10 +199,10 @@ or password": fetch it yourself once, then press `R`.
 ## GitHub
 
 For a repository whose `origin` is on github.com, the details show the first eight open pull
-requests and how many more there are, and the last CI run of the branch. They come from GitHub's own program `gh`, with your sign-in there. `gh`
-is asked only when the details of a repository are shown, and an answer is kept for five minutes.
-Without `gh`, or when you are not signed in, the section says so. "Pull requests and CI from
-GitHub" switches it off.
+requests and how many more there are, and the last CI run of the branch. They come from GitHub's
+own program `gh`, with your sign-in there. `gh` is asked only when the details of a repository are
+shown, and an answer is kept for five minutes. Without `gh`, or when you are not signed in, the
+section says so. "Pull requests and CI from GitHub" switches it off.
 
 ## The branch in the tab bar
 
@@ -255,5 +255,5 @@ pane. It runs `git`, `gh` as described above, and Crabitty's own commands.
 
 It keeps the last answers, the list of repositories you trust, and pins and view, in the folder
 `repositories` of Crabitty's state folder (`~/.local/state/crabitty`, on Windows
-`%LOCALAPPDATA%\crabitty\state`). Nothing of the agent runs or the commands is kept there. Without git the screen still lists the
-repositories with their branch and says that git was not found.
+`%LOCALAPPDATA%\crabitty\state`). Nothing of the agent runs or the commands is kept there. Without
+git the screen still lists the repositories with their branch and says that git was not found.
