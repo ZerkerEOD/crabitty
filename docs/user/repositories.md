@@ -42,8 +42,8 @@ The screen needs at least 60 columns and 16 rows.
 A **location** is a folder that holds repositories. The first time, the screen asks for one: the
 folder above the current one, the current folder, or a path you type. `+` asks the same question
 again, `-` removes the one under the cursor from the list after you confirm it with `y`. Nothing in
-the folder itself changes. The list is
-the setting "Locations"; it belongs to this computer and is not synced to your other devices.
+the folder itself changes. The list is the setting "Locations"; it belongs to this computer and is
+not synced to your other devices.
 
 Below a location, folders are read level by level, four deep unless "Folder levels read" says
 otherwise. A folder between a location and its repositories is a **group**: it sums up what is
@@ -134,8 +134,7 @@ program in the screen's own pane, and the screen comes back to the same row when
   found of nvim, vim and vi (on Windows nvim, vim and Notepad). An editor that only your shell's
   start-up files make known, as an alias or through a `PATH` set there, may not be found, because
   the screen looks in the `PATH` it was started with (on macOS also in Homebrew's folders). It then
-  says which program it looked for:
-  write its full path into the setting.
+  says which program it looked for: write its full path into the setting.
 - **"Open with"** takes one command line for each program, for example `lazygit`. It is started
   without a shell; put a path with spaces in double quotes.
 
@@ -206,8 +205,9 @@ or password": fetch it yourself once, then press `R`.
 For a repository whose `origin` is on github.com, the details show the first eight open pull
 requests and how many more there are, and the last CI run of the branch. They come from GitHub's
 own program `gh`, with your sign-in there. `gh` is asked only when the details of a repository are
-shown, and an answer is kept for five minutes. Without `gh`, or when you are not signed in, the
-section says so. "Pull requests and CI from GitHub" switches it off.
+shown, and an answer is kept for five minutes. Without `gh` the section says so. When you are not
+signed in, `gh` still answers for public repositories; for the others the section shows what `gh`
+said. "Pull requests and CI from GitHub" switches it off.
 
 ## The branch in the tab bar
 
