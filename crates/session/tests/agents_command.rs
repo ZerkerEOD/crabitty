@@ -3,9 +3,9 @@
 //! files or `~/.ssh`): the plugin switched off, no session daemon, a
 //! computer that wants a password, usage errors and refusals have their
 //! states and exit statuses, nothing starts the session daemon, and every
-//! JSON line keeps its schema. On Linux also the whole way: the agents
-//! plugin in a real test daemon, a program named as an agent in a real
-//! pane, and the command that finds it.
+//! JSON line keeps its schema. On Linux and macOS also the whole way: the
+//! agents plugin in a real test daemon, a program named as an agent in a
+//! real pane, and the command that finds it.
 //!
 //! Unix only, as the other end-to-end tests of `ctl` (the fake `ssh` is a
 //! shell script).
@@ -100,7 +100,7 @@ fn usage_refusals_and_a_computer_that_wants_a_password() {
 /// The whole way, with the real plugin. It needs the plugin's `runs`
 /// channel: against a build of the plugin without it this test fails with
 /// the daemon's refusal, it does not skip.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod real_plugin {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -165,6 +165,36 @@ mod real_plugin {
         Ctl::from_output(args, c.output().expect("the session executable runs"))
     }
 
+    /// What runs as the agent on macOS: this test program under the
+    /// agent's name (see [`agent`]). It ends by itself, also when the pane
+    /// did not end it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "started by another test of this file as the agent in a pane"]
+    fn stands_in_for_an_agent() {
+        std::thread::sleep(SLOW * 2);
+    }
+
+    /// Puts a program with an agent's name that does nothing into `bin` and
+    /// returns the command line that runs it.
+    ///
+    /// Linux: the shell under that name, waiting. macOS may end a copy of
+    /// one of the system's own programs at its start, and its `/bin/sh`
+    /// hands over to another program: there it is a copy of this test
+    /// program, running [`stands_in_for_an_agent`].
+    fn agent(bin: &Path) -> String {
+        let at = bin.join("claude");
+        let quoted = support::quote(at.to_str().unwrap());
+        if cfg!(target_os = "macos") {
+            std::fs::copy(std::env::current_exe().unwrap(), &at).unwrap();
+            format!("{quoted} --ignored --exact real_plugin::stands_in_for_an_agent")
+        } else {
+            let shell = std::fs::canonicalize("/bin/sh").unwrap();
+            std::fs::copy(shell, &at).unwrap();
+            format!("{quoted} -c 'while :; do sleep 1; done'")
+        }
+    }
+
     #[test]
     fn an_agent_in_a_pane_is_found_by_the_command() {
         // Broken, the command and the plugin would not speak the same
@@ -181,7 +211,9 @@ mod real_plugin {
             );
             return;
         };
-        let root = private_root().unwrap();
+        // The real path: `/tmp` is a link on macOS, and the file broker
+        // opens no folder through a link.
+        let root = private_root().unwrap().canonicalize().unwrap();
         let _gone = Gone(root.clone());
         let bundled = root.join("bundled");
         stage(&bundled, &agents);
@@ -200,12 +232,9 @@ mod real_plugin {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        // A program with an agent's name that does nothing: the shell under
-        // that name, waiting in the pane.
         let bin = root.join("agent-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let shell = std::fs::canonicalize("/bin/sh").unwrap();
-        std::fs::copy(shell, bin.join("claude")).unwrap();
+        let agent = agent(&bin);
 
         let td = TestDaemon::start_with(TestOptions {
             services: true,
@@ -231,12 +260,7 @@ mod real_plugin {
         let quoted = |p: &Path| support::quote(p.to_str().unwrap());
         c.input(
             panes[0].pane,
-            format!(
-                "cd {} && {} -c 'while :; do sleep 1; done'\n",
-                quoted(&root.join("w")),
-                quoted(&bin.join("claude")),
-            )
-            .as_bytes(),
+            format!("cd {} && {agent}\n", quoted(&root.join("w"))).as_bytes(),
         )
         .unwrap();
 
@@ -249,9 +273,11 @@ mod real_plugin {
             );
             let l = json_lines(&r.stdout);
             let message = l[0]["message"].as_str().unwrap_or_default().to_owned();
-            if ["namespace", "sandbox", "landlock", "seccomp"]
-                .iter()
-                .any(|w| message.to_ascii_lowercase().contains(w))
+            // Never on macOS, where every account has the system sandbox.
+            if cfg!(target_os = "linux")
+                && ["namespace", "sandbox", "landlock", "seccomp"]
+                    .iter()
+                    .any(|w| message.to_ascii_lowercase().contains(w))
             {
                 skip(
                     "agents_command",
