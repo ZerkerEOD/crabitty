@@ -5,7 +5,7 @@
 //! - [`run`]: the loop on the terminal; [`source`] and [`outside`] are what
 //!   it works with (a test puts its own in their place).
 //! - [`app`]: the state, the keys and the pointer; [`rows`]: from a snapshot
-//!   to rows; [`view_state`]: what is remembered.
+//!   to rows; [`spelling`]: one folder written in two ways; [`view_state`]: what is remembered.
 //! - [`draw`], [`detail`], [`activity`], [`lists`], [`text`]: drawing.
 //! - [`open`]: where and how things open; [`request`]: what the screen asks
 //!   its guardian to run.
@@ -22,6 +22,7 @@ pub mod request;
 pub mod rows;
 pub mod run;
 pub mod source;
+pub mod spelling;
 pub mod text;
 pub mod view_state;
 

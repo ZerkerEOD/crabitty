@@ -162,6 +162,44 @@ fn a_folder_in_no_location_is_said() {
     assert_eq!(s.end(), Outcome::Left);
 }
 
+/// Broken, a press on the branch in the tab bar opens the screen on the
+/// wrong row with "in none of your locations": the terminal gives the real
+/// path, and the location is written through a link.
+#[cfg(unix)]
+#[test]
+fn a_folder_is_found_however_it_is_written() {
+    let scratch = Scratch::new("spelled");
+    let real = scratch.join("real");
+    std::fs::create_dir_all(real.join("shell/phone/src")).unwrap();
+    let link = scratch.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let opens = |location: &Path, more: Option<&Path>, at: PathBuf| {
+        let mut t = usual(location);
+        let mut folders = vec![location];
+        if let Some(m) = more {
+            t.add(None, NodeKind::Location, m);
+            folders.push(m);
+        }
+        let mut setup = Setup::new(settings(&folders), t.done());
+        setup.start.at = Some(at);
+        let s = setup.start();
+        s.selected("phone");
+        let said = s.rows().iter().any(|r| r.contains("in none of your"));
+        assert!(!said, "found and still said to be missing");
+        s.typed("q");
+        assert_eq!(s.end(), Outcome::Left);
+    };
+    // The location is a link, the folder is real, and below the repository.
+    opens(&link, None, real.join("shell/phone/src"));
+    opens(&link, None, real.join("shell/phone"));
+    // The other way round.
+    opens(&real, None, link.join("shell/phone"));
+    // Two locations hold it, and it is listed under the first.
+    let inner = scratch.join("inner");
+    std::os::unix::fs::symlink(real.join("shell"), &inner).unwrap();
+    opens(&real, Some(&inner), inner.join("phone"));
+}
+
 /// Broken, this shows find or a filter that leaves out what matches, keeps
 /// what does not, or cannot be taken back.
 #[test]

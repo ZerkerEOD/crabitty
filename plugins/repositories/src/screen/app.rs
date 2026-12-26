@@ -19,6 +19,7 @@ use super::draw::{self, Areas};
 use super::open::{Place, Places, What};
 use super::request::Back;
 use super::rows::{self, Filter, Row};
+use super::spelling::Wanted;
 use super::text;
 use super::view_state::{Sort, ViewState};
 use crate::model::{Activity, Details, Node, NodeId, NodeKind, ReadState, Shared, SourceState};
@@ -210,7 +211,7 @@ pub struct App {
     pub(super) cursor: usize,
     pub(super) top: usize,
     /// A folder to go to as soon as its row is there.
-    at: Option<PathBuf>,
+    at: Option<Wanted>,
     /// The person asked for that folder (it is not only remembered).
     at_asked: bool,
     /// The folder asked for is in no location: to be said.
@@ -287,7 +288,7 @@ impl App {
             rows: Vec::new(),
             cursor: 0,
             top: 0,
-            at,
+            at: at.map(Wanted::new),
             at_asked,
             not_found: None,
             details: None,
@@ -676,18 +677,21 @@ impl App {
     /// Goes to the folder asked for at the start, opening what holds it; the
     /// wish stays until its own row is there or the folders are read.
     fn go_when_there(&mut self) {
-        let Some(want) = self.at.clone() else { return };
+        let Some(wanted) = &mut self.at else { return };
+        // As the rows are written; what is said to the person stays as it
+        // was asked.
+        let (asked, want) = (wanted.folder.clone(), wanted.in_rows(&self.snap));
         if self.snap.nodes.is_empty() {
             if !self.snap.reading && self.snap.read_at_ms.is_some() {
                 self.at = None;
-                self.not_found = self.at_asked.then_some(want);
+                self.not_found = self.at_asked.then_some(asked);
             }
             return;
         }
         let Some(id) = rows::nearest(&self.snap, &want) else {
             if !self.snap.reading {
                 self.at = None;
-                self.not_found = self.at_asked.then_some(want);
+                self.not_found = self.at_asked.then_some(asked);
             }
             return;
         };
