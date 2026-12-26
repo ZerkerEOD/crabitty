@@ -17,20 +17,25 @@ and "Agents: Remove Hooks (…)" for Claude Code and Codex, and "Agents: Demo".
 | Found in a pane | yes | yes | yes | yes | yes |
 | Found in another terminal | yes | yes | yes | no | yes |
 | Transcript to read | yes | yes | no | no | no |
-| Shows "waiting" | yes | yes | no | no | no |
+| Shows "waiting" | yes | after a turn, with the hook | no | no | no |
 | Resumed with | `claude --resume ID` | `codex resume ID` | `copilot --resume=ID` | not from here | `agy --conversation ID` |
 | Hooks | yes | yes | no | no | no |
 
 - **Copilot CLI** is found by its program. The start of its session files
   (`~/.copilot/session-state`) gives the session's id, folder and start, so a stopped one can be
-  resumed. A folder set with `COPILOT_HOME` is not looked at.
+  resumed. Only that folder is looked at: one set with `COPILOT_HOME` is not, and an agent that
+  uses it is found by its program but cannot be resumed from here.
 - **opencode** is found in panes only. It can keep one shared program running in the background
   for your whole account, whose folder says nothing about the project you work in, so an
   `opencode` outside the panes is never listed. It keeps its sessions in a database that the
-  plugin does not read: there is nothing to resume from here.
+  plugin does not read: there is nothing to resume from here, so a stopped `opencode` leaves the
+  list. The record of runs keeps it.
 - **Antigravity** is followed through its terminal command `agy` only, not through its desktop
   app or its editor. It records the newest conversation of each folder, and that conversation is
   the one resumed.
+
+These three show that they run and that they ended, never that they wait for you: that takes a
+hook, and the plugin installs none for them.
 
 What is said here about Copilot CLI, opencode and Antigravity follows their published
 documentation. It has not been tried with the programs themselves.
@@ -44,8 +49,7 @@ has two groups, and each agent appears once, however many sessions the window is
   session reads "Running in session work, tab 2". An agent started in another terminal, or in a
   tmux that the daemon did not adopt, reads "Running outside Crabitty, pid 4242". With no agent
   running, the group says "No agent is running. Recent agents appear below."
-- **Recent** holds agents that no longer run and whose transcript changed lately, newest
-  first. It is folded until you open it; its heading counts them, for example "Recent (3)".
+- **Recent** holds agents that no longer run and whose session changed lately, newest first. It is folded until you open it; its heading counts them, for example "Recent (3)".
 
 The plugin's item in the status area is a robot and the number of running agents. While running
 agents wait for you the robot turns amber with a red dot on its corner, and holding the pointer
@@ -67,11 +71,12 @@ Enter, a click, or "Open" on a row:
   its transcript instead, for the agents that have one.
 - **An agent running in another terminal**: its transcript is shown, read only, under the line
   "This agent is running in another terminal (pid N). It cannot be resumed here while it runs."
+  For an agent without transcripts you get that sentence alone.
 - **A stopped agent**: it is resumed with the command of the table above, in the folder it worked
-  in, from the window you are in. One that cannot be resumed says so. Where it opens follows the
-  setting `open_in`: a new tab, a split beside the focused pane, or a new window. When that folder no longer exists, nothing starts and the list says "The folder this
-  agent worked in no longer exists:" with the folder. An agent that runs anywhere is never
-  resumed a second time.
+  in, from the window you are in. One that cannot be resumed says why. Where it opens follows
+  the setting `open_in`: a new tab, a split beside the focused pane, or a new window. When that
+  folder no longer exists, nothing starts and the list says "The folder this agent worked in no
+  longer exists:" with the folder. An agent that runs anywhere is never resumed a second time.
 
 "Agents: Start Claude Code Here", and the same action for each other agent, starts a new agent in
 the folder of the focused pane, which must have reported its folder. Starting and resuming from
@@ -81,9 +86,10 @@ another device.
 ## The record of runs
 
 The daemon part records each run of an agent: which agent, in which folder, when it started and
-ended, and its session ids. It never records what the agent was started with or anything of the
-conversation. The record is on this computer only, in the plugin's own folder, for 90 days unless
-`keep_runs_days` says otherwise.
+ended, its session ids, and the pane and process id it had. It never records what followed the
+program's name or anything of the conversation. The record is on this computer only, in the
+plugin's own folder, for 90 days unless `keep_runs_days` says otherwise. It is kept in one file
+for each month, and a file goes when all of it is older than that.
 
 ```sh
 crabitty agents runs                              # the latest runs
@@ -91,9 +97,12 @@ crabitty agents runs --under ~/work --since 7d    # below one folder, in the las
 crabitty agents list                              # the known agents and how each is started
 ```
 
-- The start is the moment the command was typed, when shell integration
-  marks it; else what the agent's hook or session file says; else the first time the plugin saw
-  the program, shown with `~` because it may have started earlier.
+- The start is the moment the command was typed, when shell integration marks it; else what the
+  agent's hook or session file says; else what the list of running programs says. On macOS and
+  Windows that list tells the real start. On Linux it does not, so the start is the time the
+  plugin first saw the program, which may have started earlier. Such a start is shown with `~`.
+- Only a run that has ended has a command line to resume it, and only while no other agent runs,
+  or may be running, that session.
 - A run that was going when the daemon stopped, and is gone when it starts again, has no known
   end. Its length is shown with `+`.
 - `also_count` names other programs to record. They are found only by the command typed in a
@@ -130,15 +139,15 @@ before it is shown, stored or logged.
 
 The settings are in the plugin's card on the Plugins page of the settings window, under
 "Settings", or under `[plugin."io.zerkersec.agents"]` and `[plugin."io.zerkersec.agents-ui"]`
-in the configuration file.
+in the configuration file. A change applies at once.
 
 - `recent_hours` (default 24, 0 to 8760): a stopped agent is listed under Recent while its
-  transcript changed within this many hours; 0 hides the group.
+  session changed within this many hours; 0 hides the group.
 - `recent_max` (default 20, 1 to 200): how many stopped agents Recent lists at most.
-- `keep_runs_days` (default 90, 0 to 3650): how many days the record of runs is kept. 0 removes
-  what is there and keeps nothing.
-- `also_count` (empty): names of other programs to record as agents, such as `gemini`, at most
-  16.
+- `keep_runs_days` (default 90, 0 to 3650): how many days the record of runs is kept, by whole
+  months. 0 removes what is there and keeps nothing.
+- `also_count` (empty): names of other programs to show and record as agents, such as `aider`, at
+  most 16, each up to 32 letters, digits, dots, dashes and underscores.
 - `open_in` (window part; `tab`, `split` or `window`, default `tab`): where a resumed or newly
   started agent opens.
 - `workspaces`: absolute folder patterns, such as `/home/you/work/*` or `C:\Users\you\work\*`
@@ -151,9 +160,9 @@ in the configuration file.
 
 ## Installing the hooks
 
-The hooks exist for Claude Code and Codex. The plugin works without them. With them, Claude Code tells it at once when it starts, works,
-waits, asks for permission and ends, and what the hooks say wins over what the plugin works out
-by itself. "Agents: Install Hooks (Claude Code)" shows the exact change to
+The hooks exist for Claude Code and Codex. The plugin works without them. With them, Claude Code
+tells it at once when it starts, works, waits, asks for permission and ends, and what the hooks
+say wins over what the plugin works out by itself. "Agents: Install Hooks (Claude Code)" shows the exact change to
 `~/.claude/settings.json` first, and writes it only if the file is still the one you looked at.
 It adds one hook group each for SessionStart, UserPromptSubmit, Notification, Stop, SessionEnd and
 PermissionRequest, each running `crabitty hook io.zerkersec.agents claude`: the status hooks with a

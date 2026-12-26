@@ -86,7 +86,8 @@ const MORE: &str = "More runs match: raise --limit or narrow the question.";
 /// The usage and help.
 pub(crate) fn usage() -> String {
     format!(
-        "usage: {0} agents runs [--under DIR] [--since WHEN] [--limit N] [-H HOST] [--json]\n\
+        "usage: {0} agents runs [--under DIR] [--since WHEN | --since-ms N]\n\
+         \x20                     [--limit N] [-H HOST] [--json]\n\
          \x20      {0} agents list [--json]\n\
          \n\
          Asks the agents plugin which coding agents ran on this computer.\n\
@@ -101,7 +102,11 @@ pub(crate) fn usage() -> String {
          \x20 --under DIR   Only runs in DIR or a folder below it.\n\
          \x20 --since WHEN  Only runs that changed since then: 30m, 2h, 3d or a date\n\
          \x20               such as 2026-12-01.\n\
-         \x20 --limit N     Runs at most: {DEFAULT_LIMIT} unless given, {MAX_LIMIT} at most.\n\
+         \x20 --since-ms N  The same as an exact time, in milliseconds since 1970: a\n\
+         \x20               program that asks again gives the as_of_ms of its last answer.\n\
+         \x20 --limit N     Runs at most: {DEFAULT_LIMIT} unless given. {MAX_LIMIT} is the most the\n\
+         \x20               plugin gives for one question; when it gives that many there may\n\
+         \x20               be older ones, so narrow the question to see them.\n\
          \x20 -H HOST       Ask HOST over ssh, as if the command ran there. DIR is then a\n\
          \x20               whole path on HOST.\n\
          \x20 --json        One JSON object a line.\n\
@@ -133,6 +138,8 @@ struct Args {
     under: Option<String>,
     /// `--since WHEN`, as given.
     since: Option<String>,
+    /// `--since-ms N`.
+    since_ms: Option<u64>,
     limit: Option<u16>,
     /// `-H HOST`.
     host: Option<String>,
@@ -182,7 +189,7 @@ fn parse(args: &[OsString]) -> Result<Args, Bad> {
         }
         let known = match x {
             "--json" => true,
-            "--under" | "--since" | "--limit" | "-H" => a.sub == Sub::Runs,
+            "--under" | "--since" | "--since-ms" | "--limit" | "-H" => a.sub == Sub::Runs,
             _ => false,
         };
         if !known {
@@ -208,6 +215,12 @@ fn parse(args: &[OsString]) -> Result<Args, Bad> {
         match x {
             "--under" => a.under = Some(v.to_owned()),
             "--since" => a.since = Some(v.to_owned()),
+            "--since-ms" => {
+                let n = v.parse::<u64>().ok();
+                a.since_ms = Some(n.filter(|n| *n <= MAX_TIME_MS).ok_or_else(|| {
+                    usage_err("--since-ms takes a time in milliseconds since 1970.")
+                })?);
+            }
             "--limit" => {
                 let n = v.parse::<u16>().ok();
                 a.limit = Some(n.filter(|n| (1..=MAX_LIMIT).contains(n)).ok_or_else(|| {
@@ -224,6 +237,9 @@ fn parse(args: &[OsString]) -> Result<Args, Bad> {
                 a.host = Some(v.to_owned());
             }
         }
+    }
+    if a.since.is_some() && a.since_ms.is_some() {
+        return Err(usage_err("Give either --since or --since-ms, not both."));
     }
     Ok(a)
 }
@@ -665,12 +681,15 @@ fn pages(
                 got.runs.push(r);
             }
         }
-        if go_on.is_none() {
+        // One more than wanted could not be asked for at the channel's own
+        // bound, and the plugin ends its list there whether or not runs are
+        // left: a full answer says that there may be more, so that nobody
+        // takes it for everything.
+        if seen.len() == usize::from(limit) {
+            got.more |= limit == wanted;
             return Ok(());
         }
-        if seen.len() == usize::from(limit) {
-            // Only at the channel's own bound is this not known yet.
-            got.more |= limit == wanted;
+        if go_on.is_none() {
             return Ok(());
         }
         if seen.len() == before {
@@ -1023,11 +1042,10 @@ fn question(a: &Args, w: &World<'_>) -> Result<Question, Bad> {
                 .map(|d| folders(d, w.cwd.as_deref(), a.host.is_some()))
                 .transpose()?
                 .unwrap_or_default(),
-            since_ms: a
-                .since
-                .as_deref()
-                .map(|s| since_ms(s, w.now_ms, &w.local))
-                .transpose()?,
+            since_ms: match &a.since {
+                Some(s) => Some(since_ms(s, w.now_ms, &w.local)?),
+                None => a.since_ms,
+            },
             limit: a.limit.unwrap_or(DEFAULT_LIMIT),
         },
     })
@@ -1090,7 +1108,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Err(b) => {
             let c = o.bad(&b);
             if matches!(b, Bad::Usage(_)) && !o.json {
-                for l in usage().lines().take(2) {
+                for l in usage().lines().take(3) {
                     let _ = writeln!(o.err, "{l}");
                 }
             }

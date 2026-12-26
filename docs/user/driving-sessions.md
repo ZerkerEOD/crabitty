@@ -430,6 +430,7 @@ running, and never start the daemon of this computer.
 |---|---|
 | `--under DIR` | only runs in `DIR` or a folder below it; a relative `DIR` is taken from the folder the command runs in |
 | `--since WHEN` | only runs that changed since then: `30m`, `2h`, `3d` or a date such as `2026-12-01` |
+| `--since-ms N` | the same as an exact time, in milliseconds since 1970; not together with `--since` |
 | `--limit N` | at most N runs, 1 to 5000; 200 unless given |
 | `-H HOST` | ask `HOST` over ssh, without ever asking for a password; `DIR` is then a whole path there |
 
@@ -438,9 +439,16 @@ With `--json` each line is one object (`agents-schema.json`) with `"v":1` first 
 | `type` | Keys |
 |---|---|
 | `status` (first) | `state`: `on`, `off` (switched off in the configuration, nothing was contacted), `no-daemon` or `not-reachable`; `message`: a sentence, `null` when `on`; `keep_days`: how long runs are kept; `as_of_ms`: the plugin's clock |
-| `run` | `id`, `agent` (`claude`, `codex`, `copilot`, `opencode`, `agy` or a program of the plugin's `also_count`), `title`, `cwd`, `started_ms`, `start_from` (`command`, `hook`, `file` or `seen`: how the start is known), `ended_ms` (`null` while it runs), `end_known` (`false`: `ended_ms` is the last time it was known to run), `state` (`working`, `waiting` or `ended`), `session_ids`, `resume` (the command line that resumes it, or `null`), `in_pane`, `changed_ms`, `untrusted` |
+| `run` | `id`, `agent` (`claude`, `codex`, `copilot`, `opencode`, `agy` or a program of the plugin's `also_count`), `title`, `cwd`, `started_ms`, `start_from` (`command`, `hook`, `file` or `seen`: how the start is known), `ended_ms` (`null` while it runs), `end_known` (`false`: `ended_ms` is the last time it was known to run), `state` (`working`, `waiting` or `ended`), `session_ids`, `resume` (the command line that resumes it; `null` while it runs, while its session is or may be in use, and when it cannot be resumed), `in_pane`, `changed_ms`, `untrusted` |
 | `agent` | `name`, `title`, `start` (the command line that starts it) |
 | `end` (last) | `count`; `more`: `true` when more runs match than `--limit` let through; `left_out`: entries that were not valid |
+
+5000 is the most the plugin gives for one question. When it gives that many, `more` is `true`,
+because there may be older ones: narrow the question with `--under` to see them.
+
+A program that shows the runs and wants to stay up to date asks again with `--since-ms` and the
+`as_of_ms` of its last answer. It gets every run that changed since, a run that ended among them,
+and replaces the ones it has by `id`.
 
 Times are milliseconds since 1970, UTC. A usage error or a refusal is the error object alone.
 

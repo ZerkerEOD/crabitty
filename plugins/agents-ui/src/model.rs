@@ -221,6 +221,9 @@ pub enum Choice {
 /// an unknown transcript runs in its folder.
 pub const MAY_RUN: &str = "An agent whose transcript is not known is running in this folder, and this may be its transcript. It is not resumed while that agent runs.";
 
+/// The same for an agent that has no transcripts here.
+pub const MAY_RUN_SESSION: &str = "An agent whose session is not known is running in this folder, and this may be its session. It is not resumed while that agent runs.";
+
 /// What the window says when the folder of a resumed agent is gone.
 pub fn folder_gone(path: &str) -> String {
     format!(
@@ -242,25 +245,46 @@ pub fn outside_note(pid: Option<u32>) -> String {
     }
 }
 
-/// The command that resumes an agent session: `claude --resume <id>` or
-/// `codex resume <id>` (both checked against the programs' own help and
-/// documentation). `None` for an id that is not a plain session id.
-pub fn resume_argv(agent: Agent, session_id: &str) -> Option<Vec<String>> {
-    if session_id.is_empty()
-        || session_id.len() > 128
-        || !session_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        || session_id.starts_with("pane-")
-        || session_id.starts_with("pid-")
-    {
-        return None;
+pub use crate::cmdline::resume_argv;
+
+/// Whether the plugin reads this agent's transcripts. The others are known
+/// by their program and their session only.
+pub fn has_transcripts(agent: Agent) -> bool {
+    matches!(agent, Agent::Claude | Agent::Codex)
+}
+
+/// The agent's program name: of one this build does not know, the name its
+/// row came with.
+pub fn name_of(s: &SessionView) -> &str {
+    match (s.agent, &s.agent_name) {
+        (Agent::Other, Some(n)) => n,
+        (a, _) => a.name(),
     }
-    Some(match agent {
-        Agent::Claude => vec!["claude".into(), "--resume".into(), session_id.into()],
-        Agent::Codex => vec!["codex".into(), "resume".into(), session_id.into()],
-        Agent::Copilot | Agent::Opencode | Agent::Antigravity | Agent::Other => return None,
-    })
+}
+
+/// The agent's name for people, likewise.
+pub fn title_of(s: &SessionView) -> &str {
+    match (s.agent, &s.agent_name) {
+        (Agent::Other, Some(n)) => n,
+        (a, _) => a.title(),
+    }
+}
+
+/// Why a stopped agent without a transcript to show is not resumed.
+fn cannot_resume(s: &SessionView) -> String {
+    let title = title_of(s);
+    if resume_argv(s.agent, "id").is_some() {
+        format!("The session of this {title} agent is not known, so it cannot be resumed.")
+    } else {
+        format!("{title} cannot be resumed from here.")
+    }
+}
+
+/// The agent a `start-…` action starts; `None` for any other action, and
+/// for an agent this build does not know.
+pub fn start_agent(action: &str) -> Option<Agent> {
+    let name = action.strip_prefix("start-")?;
+    Agent::KNOWN.into_iter().find(|a| a.name() == name)
 }
 
 /// Whether a path is absolute on Linux, macOS or Windows (`/...`, `C:\...`,
@@ -275,10 +299,13 @@ pub fn absolute(p: &str) -> bool {
 }
 
 /// A new agent in the focused pane's folder, started by the person in
-/// their own window: `claude` or `codex`, no other check. (The daemon's
+/// their own window: its program alone, no other check. (The daemon's
 /// `workspaces` setting is the rule only for a start asked from another
 /// device over the channel; the window never asks the daemon.)
 pub fn start(agent: Agent, cwd: Option<&str>) -> Result<Launch, String> {
+    if agent == Agent::Other {
+        return Err("This agent is not known here, so it cannot be started.".into());
+    }
     let cwd = cwd.filter(|c| absolute(c)).ok_or(
         "The focused pane does not report its folder, so the agent cannot be started there.",
     )?;
@@ -309,6 +336,10 @@ fn clean_view(mut v: SessionView) -> SessionView {
     v.key = sanitize::line(&v.key, 160);
     v.session_id = sanitize::line(&v.session_id, 128);
     v.title = sanitize::line(&v.title, 96);
+    v.agent_name = v
+        .agent_name
+        .map(|n| sanitize::line(&n, 32))
+        .filter(|n| !n.is_empty());
     // The folder is used to resume in: kept exactly (spaces and all), and
     // dropped when it holds a line break or is over the length an agent's
     // path may have.
@@ -641,7 +672,7 @@ impl Model {
 
     fn row(&self, l: &Listed, group: &str) -> RowView {
         let s = &l.view;
-        let mut badges = vec![s.agent.name().to_owned()];
+        let mut badges = vec![name_of(s).to_owned()];
         if s.permissions > 0 {
             badges.push("permission".into());
         }
@@ -673,7 +704,7 @@ impl Model {
         } else {
             parts.push("Not running".into());
         }
-        if s.running && !s.transcript && !s.demo {
+        if s.running && !s.transcript && !s.demo && has_transcripts(s.agent) {
             parts.push("transcript not known".into());
         }
         if let Some(c) = &s.cwd {
@@ -693,10 +724,14 @@ impl Model {
     /// - an agent running in a session pane: go to that pane;
     /// - running in another terminal: its transcript, read-only, with a
     ///   sentence that it cannot be resumed while it runs;
-    /// - not running: resume it in the folder its transcript records,
-    ///   unless an agent of unknown transcript runs in that folder, the
-    ///   folder or the session id is not known, or the same agent runs
-    ///   anywhere (then the running one is the answer).
+    /// - not running: resume it in the folder it worked in, unless an
+    ///   agent of unknown transcript runs in that folder, the folder or
+    ///   the session id is not known, or the same agent runs anywhere
+    ///   (then the running one is the answer).
+    ///
+    /// Where a transcript would be shown and there is none to show (an
+    /// agent without transcripts, a stopped one whose transcript is not
+    /// known), a sentence says why instead of an empty panel.
     pub fn choose(&self, row: &str) -> Choice {
         match row {
             RECENT_ROW => return Choice::ToggleRecent,
@@ -720,12 +755,18 @@ impl Model {
             key: s.key.clone(),
             note,
         };
+        let shows = has_transcripts(s.agent);
         if s.demo {
             return transcript(None);
         }
         if s.running {
             if s.outside {
-                return transcript(Some(outside_note(s.pid)));
+                let note = outside_note(s.pid);
+                return if shows {
+                    transcript(Some(note))
+                } else {
+                    Choice::Refuse(note)
+                };
             }
             return match (s.session, s.pane) {
                 (Some(session), Some(pane)) => Choice::Focus {
@@ -736,14 +777,25 @@ impl Model {
                     pane,
                     name: s.session_name.clone(),
                 },
-                _ => transcript(None),
+                _ if shows => transcript(None),
+                _ => Choice::Refuse("The pane this agent runs in is not known.".into()),
             };
         }
         if s.may_run {
-            return transcript(Some(MAY_RUN.into()));
+            return if shows {
+                transcript(Some(MAY_RUN.into()))
+            } else {
+                Choice::Refuse(MAY_RUN_SESSION.into())
+            };
         }
-        let Some(argv) = resume_argv(s.agent, &s.session_id).filter(|_| s.transcript) else {
-            return transcript(None);
+        // An agent with transcripts is resumed only when this one is known.
+        let known = s.transcript || !shows;
+        let Some(argv) = resume_argv(s.agent, &s.session_id).filter(|_| known) else {
+            return if s.transcript {
+                transcript(None)
+            } else {
+                Choice::Refuse(cannot_resume(s))
+            };
         };
         let Some(cwd) = s.cwd.as_deref().filter(|c| absolute(c)) else {
             return Choice::Refuse(
@@ -756,7 +808,8 @@ impl Model {
         })
     }
 
-    /// "Show Transcript" on a row: the transcript, whatever the agent does.
+    /// "Show Transcript" on a row: the transcript, whatever the agent does,
+    /// or a sentence for an agent that has none.
     pub fn transcript_of(&self, row: &str) -> Option<Choice> {
         let (chan, key) = Self::parse_row(row)?;
         let listed = self.listed();
@@ -764,6 +817,12 @@ impl Model {
             .iter()
             .find(|l| l.chan == chan && l.view.key == key)
             .or_else(|| listed.iter().find(|l| l.view.key == key))?;
+        if !has_transcripts(l.view.agent) && !l.view.demo {
+            return Some(Choice::Refuse(format!(
+                "There is no transcript to show for {}.",
+                title_of(&l.view)
+            )));
+        }
         let note = (l.view.running && l.view.outside).then(|| outside_note(l.view.pid));
         Some(Choice::Transcript {
             chan: l.chan,
@@ -791,7 +850,7 @@ impl Model {
     pub fn transcript(&self, chan: u64, key: &str) -> (String, String) {
         let title = self.session(chan, key).map_or_else(
             || "Agent".to_owned(),
-            |s| format!("{}: {}", s.agent.title(), s.title),
+            |s| format!("{}: {}", title_of(s), s.title),
         );
         let Some(t) = self.remotes.get(&chan).and_then(|r| r.transcripts.get(key)) else {
             return (title, "No transcript yet.".into());
@@ -830,7 +889,7 @@ impl Model {
             .find(|s| s.key == p.agent_session)
             .map_or_else(
                 || "An agent".to_owned(),
-                |s| format!("{} ({})", s.agent.title(), s.title),
+                |s| format!("{} ({})", title_of(s), s.title),
             );
         Some((
             sanitize::line(&format!("{who} asks to use {}", p.tool), 120),
@@ -1562,5 +1621,165 @@ mod tests {
             m.session(1, "claude:a2").unwrap().cwd.as_deref(),
             Some("/home/u/proj  two")
         );
+    }
+
+    /// A stopped row of another agent.
+    fn stopped_of(agent: Agent, id: &str) -> SessionView {
+        let mut v = stopped(&format!("{}:{id}", agent.name()), 5);
+        v.agent = agent;
+        v.agent_name = Some(agent.name().into());
+        v.transcript = has_transcripts(agent);
+        v
+    }
+
+    fn choice_of(v: SessionView) -> Choice {
+        let mut m = Model::default();
+        m.connect(1, 10);
+        let row = format!("1/{}", v.key);
+        m.apply(1, ServerMsg::Sessions { sessions: vec![v] });
+        m.choose(&row)
+    }
+
+    /// Broken, a stopped Copilot CLI or Antigravity session would open an
+    /// empty transcript instead of being resumed, or one that cannot be
+    /// resumed would do the same instead of saying so.
+    #[test]
+    fn agents_without_transcripts_are_resumed_or_say_why_not() {
+        for (agent, argv) in [
+            (Agent::Copilot, vec!["copilot", "--resume=0199a1b2"]),
+            (
+                Agent::Antigravity,
+                vec!["agy", "--conversation", "0199a1b2"],
+            ),
+        ] {
+            assert_eq!(
+                choice_of(stopped_of(agent, "0199a1b2")),
+                Choice::Resume(Launch {
+                    argv: argv.into_iter().map(str::to_owned).collect(),
+                    cwd: "/home/u/proj  two".into(),
+                })
+            );
+            // A row that only stood for a process, or an id that would
+            // read as an option.
+            for id in ["pid-12", "pane-7", "--yolo"] {
+                match choice_of(stopped_of(agent, id)) {
+                    Choice::Refuse(why) => {
+                        assert!(why.contains(agent.title()), "{why}");
+                        assert!(why.contains("is not known"), "{why}");
+                    }
+                    other => panic!("{agent:?} {id}: {other:?}"),
+                }
+            }
+            let mut nowhere = stopped_of(agent, "0199a1b2");
+            nowhere.cwd = None;
+            assert!(matches!(choice_of(nowhere), Choice::Refuse(_)));
+            let mut maybe = stopped_of(agent, "0199a1b2");
+            maybe.may_run = true;
+            assert_eq!(choice_of(maybe), Choice::Refuse(MAY_RUN_SESSION.into()));
+        }
+        assert_eq!(
+            choice_of(stopped_of(Agent::Opencode, "0199a1b2")),
+            Choice::Refuse("opencode cannot be resumed from here.".into())
+        );
+        // An agent with transcripts whose own is not known: a sentence too,
+        // and never a resume.
+        let mut lost = stopped_of(Agent::Claude, "0199a1b2");
+        lost.transcript = false;
+        assert!(matches!(choice_of(lost), Choice::Refuse(_)));
+        // The window refuses an id that starts like an option, as the
+        // service does.
+        assert_eq!(
+            choice_of(stopped_of(Agent::Claude, "--yolo")),
+            Choice::Transcript {
+                chan: 1,
+                key: "claude:--yolo".into(),
+                note: None
+            }
+        );
+    }
+
+    /// Broken, a running agent of the three later ones would open an empty
+    /// transcript, or its row would complain of a transcript that nobody
+    /// expects.
+    #[test]
+    fn running_agents_without_transcripts() {
+        let mut v = sv("copilot:pid-9", State::Unknown, 0);
+        v.agent = Agent::Copilot;
+        v.session_id = "pid-9".into();
+        v.transcript = false;
+        let mut m = Model::default();
+        m.connect(1, 10);
+        m.apply(
+            1,
+            ServerMsg::Sessions {
+                sessions: vec![v.clone()],
+            },
+        );
+        assert_eq!(
+            m.rows()[0].detail,
+            "Running in session work, tab 2 \u{b7} /w"
+        );
+        assert!(matches!(m.choose("1/copilot:pid-9"), Choice::Focus { .. }));
+        assert_eq!(
+            m.transcript_of("1/copilot:pid-9"),
+            Some(Choice::Refuse(
+                "There is no transcript to show for Copilot CLI.".into()
+            ))
+        );
+        v.outside = true;
+        v.pane = None;
+        v.session = None;
+        v.pid = Some(9);
+        assert_eq!(choice_of(v), Choice::Refuse(outside_note(Some(9))));
+    }
+
+    /// Broken, a program the person counts as an agent, or an agent of a
+    /// newer version, would be shown as "other" or with text that was not
+    /// cleaned.
+    #[test]
+    fn an_agent_this_build_does_not_know_keeps_its_name() {
+        let mut v = sv("aider:pane-1", State::Unknown, 0);
+        v.agent = Agent::Other;
+        v.agent_name = Some("aider\u{1b}[2J\u{202e}".into());
+        v.transcript = false;
+        let mut m = Model::default();
+        m.connect(1, 10);
+        // As it comes over the channel from a newer peer.
+        let bytes = ServerMsg::Sessions {
+            sessions: vec![v.clone()],
+        }
+        .encode();
+        m.receive(1, &bytes);
+        assert_eq!(m.rows()[0].badges, ["aider[2J"]);
+        assert_eq!(m.transcript(1, "aider:pane-1").0, "aider[2J: proj");
+        v.agent_name = None;
+        assert_eq!((name_of(&v), title_of(&v)), ("other", "Agent"));
+        assert!(start(Agent::Other, Some("/w")).is_err());
+        let mut gone = stopped_of(Agent::Other, "0199a1b2");
+        gone.agent_name = Some("aider".into());
+        assert_eq!(
+            choice_of(gone),
+            Choice::Refuse("aider cannot be resumed from here.".into())
+        );
+    }
+
+    /// Broken, "Start opencode Here" (or an action this build does not
+    /// know) would start another agent.
+    #[test]
+    fn each_start_action_starts_its_own_agent() {
+        for a in Agent::KNOWN {
+            assert_eq!(start_agent(&format!("start-{}", a.name())), Some(a));
+            assert_eq!(start(a, Some("/w")).unwrap().argv, [a.name()]);
+        }
+        for other in [
+            "start-",
+            "start-other",
+            "start-gemini",
+            "start-claude.exe",
+            "install-claude",
+            "claude",
+        ] {
+            assert_eq!(start_agent(other), None, "{other}");
+        }
     }
 }

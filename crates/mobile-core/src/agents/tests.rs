@@ -140,13 +140,14 @@ fn transcript_of(c: &Channel, key: &str) -> Vec<crate::api::TranscriptEntry> {
 
 #[test]
 fn hello_and_list_go_first() {
+    // Broken, the phone would say a schema it was not built for (the
+    // window's, say) and be sent agents it shows without a name.
     let f = open(true);
     assert_eq!(
         f.pipe.take(),
         vec![
-            ClientMsg::Hello {
-                schema: schema::SCHEMA
-            },
+            // The number itself, so that a change of the constant shows.
+            ClientMsg::Hello { schema: 1 },
             ClientMsg::List
         ]
     );

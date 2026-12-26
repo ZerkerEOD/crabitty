@@ -1,11 +1,11 @@
 //! The agents channel over the reused agents model (MAGENTS; mobile spec
 //! 9, 18.1, 11.2 `AgentsChannel`).
 //!
-//! The channel's schema and sanitiser are `plugins/agents/src/{schema,
-//! sanitize}.rs` and the platform-neutral model is
-//! `plugins/agents-ui/src/model.rs`, all compiled into this crate with
-//! `#[path]` (the model names the other two `crate::schema` and
-//! `crate::sanitize`, so those two sit at the crate root). One channel is
+//! The channel's schema, sanitiser and command lines are
+//! `plugins/agents/src/{schema,sanitize,cmdline}.rs` and the
+//! platform-neutral model is `plugins/agents-ui/src/model.rs`, all compiled
+//! into this crate with `#[path]` (the model names the others
+//! `crate::schema` and so on, so they sit at the crate root). One channel is
 //! one model "remote" (channel 0); [`channel`] turns the model's state into
 //! the records of 11.2 and its effects into `AgentsEvents` calls.
 //!

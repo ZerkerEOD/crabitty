@@ -4,6 +4,7 @@
 //! `agents` channel served by `plugins/agents`.
 //!
 //! - [`schema`]: the channel's messages (the daemon plugin's own file).
+//! - [`cmdline`]: the command lines that resume an agent (its own file too).
 //! - [`model`]: the views, built from messages; tested natively.
 //! - [`glue`]: host calls around the model (compiled everywhere so it is
 //!   checked; exported only in the WebAssembly build).
@@ -13,12 +14,15 @@
 
 #![deny(unsafe_code)]
 
+#[path = "../../agents/src/cmdline.rs"]
+pub mod cmdline;
 #[path = "../../agents/src/sanitize.rs"]
 pub mod sanitize;
 #[path = "../../agents/src/schema.rs"]
 pub mod schema;
 
 pub mod model;
+pub mod registry;
 
 pub mod glue;
 
