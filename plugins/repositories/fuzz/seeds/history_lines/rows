@@ -1,0 +1,4 @@
+{"v":1,"type":"row","id":"local/1","handle":"1","source":"local","kind":"command","at":1765990000000,"ended":1765990001000,"exit":0,"state":"exited","command":"make test","cwd":"/code/one","host":"here","via":null,"inside":null,"untrusted":["command"]}
+{"v":1,"type":"row","kind":"command","at":1765980000000,"exit":null,"command":"ls\n\u001b[2J","cwd":"/code/two","host":"far","via":{"alias":"far"}}
+{"v":1,"type":"source","id":"local","title":"Windows","state":"done"}
+{"v":1,"type":"end","rows":2,"next":null,"truncated":false}

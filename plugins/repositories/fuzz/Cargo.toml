@@ -1,0 +1,63 @@
+# cargo-fuzz project of the Repositories plugin: the answers of other
+# programs and the screen's own kept answers.
+#
+# Kept out of the repository workspace like the other plugins' fuzz
+# projects: it declares its own workspace, so the root `cargo` commands and
+# `cargo deny` never see libFuzzer. The target bodies are in
+# `crabitty_plugin_repositories::scan::fuzzing`, which the stable test
+# `tests/read_fuzz_replay.rs` also runs over `seeds/` and `regressions/`.
+#
+#   cd plugins/repositories/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       runs_lines -- -max_total_time=600 corpus/runs_lines seeds/runs_lines
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "crabitty-plugin-repositories-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+crabitty-plugin-repositories = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "runs_lines"
+path = "fuzz_targets/runs_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agents_lines"
+path = "fuzz_targets/agents_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "history_lines"
+path = "fuzz_targets/history_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kept_answers"
+path = "fuzz_targets/kept_answers.rs"
+test = false
+doc = false
+bench = false

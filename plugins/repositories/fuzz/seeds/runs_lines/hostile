@@ -1,0 +1,2 @@
+{"v":1,"type":"run","id":"../x","agent":"cl aude","title":"\u001b]0;x\u0007","cwd":"rel","started_ms":-1,"state":"asleep","resume":["/bin/sh","-c","x"]}
+{"v":1,"type":"end","count":1}

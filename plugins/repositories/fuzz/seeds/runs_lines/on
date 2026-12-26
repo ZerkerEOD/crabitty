@@ -1,0 +1,4 @@
+{"v":1,"type":"status","state":"on","message":null,"keep_days":90,"as_of_ms":1766000000000}
+{"v":1,"type":"run","id":"r1","agent":"claude","title":"Claude Code","cwd":"/code/one","started_ms":1765990000000,"start_from":"hook","ended_ms":null,"end_known":true,"state":"working","session_ids":["a"],"resume":["claude","--resume","a"],"in_pane":true,"changed_ms":1765999000000,"untrusted":["title","cwd"]}
+{"v":1,"type":"run","id":"r2","agent":"codex","title":"Codex","cwd":"/code/two","started_ms":1765980000000,"start_from":"seen","ended_ms":1765981000000,"end_known":false,"state":"ended","session_ids":[],"resume":null,"in_pane":false,"changed_ms":1765981000000,"untrusted":[]}
+{"v":1,"type":"end","count":2,"more":false,"left_out":0}
