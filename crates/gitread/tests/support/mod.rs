@@ -13,15 +13,22 @@ pub struct Temp(PathBuf);
 
 impl Temp {
     pub fn new() -> Self {
+        Self::below(&std::env::temp_dir()).unwrap()
+    }
+
+    /// One below `base`, which may refuse it.
+    pub fn below(base: &Path) -> std::io::Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("gitread-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = base.join(format!("gitread-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
         // The real path: `enclosing` answers with real paths, and the
         // temporary folder is behind a link on macOS.
         let real = std::fs::canonicalize(&dir).unwrap();
         let text = real.to_str().unwrap();
-        Self(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)))
+        Ok(Self(PathBuf::from(
+            text.strip_prefix(r"\\?\").unwrap_or(text),
+        )))
     }
 
     pub fn path(&self) -> &Path {
@@ -85,8 +92,12 @@ pub struct Place {
 
 impl Place {
     pub fn new() -> Option<Self> {
+        Self::on(Temp::new())
+    }
+
+    /// The same in a folder of the caller's choosing.
+    pub fn on(temp: Temp) -> Option<Self> {
         let git = git()?;
-        let temp = Temp::new();
         let runner = Runner {
             git,
             empty_dir: temp.folder("empty"),

@@ -279,6 +279,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: ./scripts/windows/package-check.ps1 -Part throwaway-sign -Folder $env:UNZIPPED
+      # The update runs while a session and the Repositories screen of the
+      # previous build are open; both must go on.
       - name: install, update with a live session and remove the installer as the runner (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 30

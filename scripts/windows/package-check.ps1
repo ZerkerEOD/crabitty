@@ -12,7 +12,8 @@ Every program it starts is bounded in time; a hang is ended and reported.
 
 Parts (-Part):
   msi-cycle       install -PreviousMsi for this account, check it, start a
-                  session, install -Msi over it (the session must survive),
+                  session and the Repositories screen, install -Msi over them
+                  (both must survive),
                   turn starting at login on, uninstall, check that the
                   files, the PATH entry and the start-at-login entry are gone
   zip-cycle       unzip -Zip, run its install.ps1 with Windows PowerShell,
@@ -62,6 +63,17 @@ $SessionBinary = 'crabitty-session'
 $PaneHostBinary = 'crabitty-pane-host'
 $PluginToolBinary = 'crabitty-plugin'
 $ShownVersion = '0.0.0'
+# Every bundled plugin, by the id in its plugin.toml.
+$BundledPlugins = @(
+    'io.zerkersec.agents',
+    'io.zerkersec.agents-ui',
+    'io.zerkersec.audit-log',
+    'io.zerkersec.layouts',
+    'io.zerkersec.notify-channels',
+    'io.zerkersec.repositories',
+    'io.zerkersec.ssh-manager'
+)
+$ScreenProgram = 'plugins\io.zerkersec.repositories\bin\repositories.exe'
 
 $Failures = New-Object System.Collections.Generic.List[string]
 function Fail([string]$message) {
@@ -178,7 +190,10 @@ function Test-Installed([string]$what, [string]$older = '') {
         $plugins = @(Get-ChildItem -LiteralPath (Join-Path $build 'plugins') -Directory -ErrorAction SilentlyContinue |
                 Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'plugin.toml') })
         Observe "${what}: bundled plugins $(($plugins | ForEach-Object { $_.Name }) -join ', ')"
-        if ($plugins.Count -lt 1) { Fail "${what}: no bundled plugin" }
+        $ids = @($plugins | ForEach-Object { $_.Name })
+        foreach ($missing in @($BundledPlugins | Where-Object { $ids -notcontains $_ })) { Fail "${what}: the bundled plugin $missing is missing" }
+        foreach ($extra in @($ids | Where-Object { $BundledPlugins -notcontains $_ })) { Fail "${what}: a bundled plugin nobody expects: $extra" }
+        if (-not (Test-Path -LiteralPath (Join-Path $build $ScreenProgram))) { Fail "${what}: $id\$ScreenProgram is missing" }
     }
     if (Test-OnUserPath $InstallDir) { Observe "${what}: the install folder is on the account's PATH" }
     else { Fail "${what}: the install folder is not on the account's PATH" }
@@ -308,6 +323,28 @@ function Invoke-MsiCycle {
     $before = Wait-Session $console $session 30
     Observe "session before the update: listed $($before.Listed), pane processes $($before.Pids -join ', ')"
     if (-not $before.Listed) { Fail "no session was listed before the update: $($before.Text)" }
+    # The Repositories screen, open in a pane through the update: a running
+    # program's file cannot be written over on Windows. The update puts the
+    # new build in a folder of its own, so it must neither fail nor end the
+    # screen, and the new build's program must be there afterwards.
+    $screenPids = @()
+    $oldScreen = Join-Path (Join-Path $InstallDir $previous) $ScreenProgram
+    $screenSession = 'pkgscreen'
+    if (Test-Path -LiteralPath $oldScreen) {
+        $r = Invoke-Bounded $console @('new', '-d', '-s', $screenSession, '--', "`"$oldScreen`"", 'screen') 60 'new-screen'
+        Observe "new -d with the Repositories screen: exit $($r.Code) $($r.Out) $($r.Err)"
+        $deadline = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 500
+            $screenPids = @(Get-Process -Name 'repositories' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $oldScreen } | ForEach-Object { $_.Id } | Sort-Object)
+        } while ($screenPids.Count -lt 2 -and (Get-Date) -lt $deadline)
+        # Two processes: the screen and the one that guards its terminal.
+        Observe "the Repositories screen before the update: processes $($screenPids -join ', ')"
+        # The list to compare with now holds this pane too.
+        $before = Wait-Session $console $screenSession 30
+        Observe "both sessions before the update: listed $($before.Listed), pane processes $($before.Pids -join ', ')"
+        if ($screenPids.Count -ne 2) { Fail "$($screenPids.Count) processes of the Repositories screen ran before the update, not two" }
+    }
     # The daemon before the update, with a handle of each process kept: its
     # id then names no other process, and its end can be waited for.
     $oldDaemons = @(Get-Process -Name $SessionBinary -ErrorAction SilentlyContinue)
@@ -368,6 +405,20 @@ function Invoke-MsiCycle {
                 Observe "the session is served by daemon $($d.Id) of the new build $current"
             }
         }
+    }
+
+    if ($screenPids.Count -gt 0) {
+        $now = @(Get-Process -Name 'repositories' -ErrorAction SilentlyContinue | Where-Object { $screenPids -contains $_.Id } | ForEach-Object { "$($_.Id) $($_.Path)" })
+        Observe "the Repositories screen after the update: $($now -join '; ')"
+        Observe "its old program is still listed: $(Test-Path -LiteralPath $oldScreen)"
+        Observe "the old build's session program, with which that screen opens tabs, is still listed: $(Test-Path -LiteralPath (Join-Path (Join-Path $InstallDir $previous) "$SessionBinary.exe"))"
+        if ($now.Count -ne $screenPids.Count) { Fail 'the update ended the Repositories screen' }
+        $r = Invoke-Bounded $console @('capture', '-t', "=$screenSession") 30 'capture-screen'
+        Observe "what it shows: exit $($r.Code) $($r.Out)"
+        if ($r.Code -ne 0 -or $r.Out -notmatch 'repositories') { Fail 'the Repositories screen is not in its pane after the update' }
+        # Leaving it ends its pane, and with it its session.
+        $r = Invoke-Bounded $console @('kill', '-t', "=$screenSession", '-y') 30 'kill-screen'
+        Observe "the screen's session ended: exit $($r.Code) $($r.Err)"
     }
 
     $r = Invoke-Bounded $console @('sessiond', '--at-login', 'on') 30 'at-login-on'
