@@ -161,7 +161,7 @@ pub fn requested(command: &str) -> Option<Mark> {
 /// The kernel's host name where no file holds it: `uname` on macOS, which
 /// has neither `/proc` nor `/etc/hostname`. Linux reads the files (the same
 /// name), so this is `None` there.
-pub(crate) fn kernel_host_name() -> Option<String> {
+pub fn kernel_host_name() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         let name = rustix::system::uname();

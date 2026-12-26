@@ -371,15 +371,16 @@ pub fn parse_commands(out: &[u8], this_host: Option<&str>) -> Told<Vec<Command>>
     whole(told, commands)
 }
 
-/// This computer's name, from where the window looks for it too: a file on
-/// Linux, the environment on Windows. On macOS only the system call has it,
-/// which this program cannot reach, unless the shell passed its own on.
+/// This computer's name, from where the window looks for it too, in the
+/// window's order: the system call on macOS, a file on Linux, the
+/// environment on Windows.
 #[must_use]
 pub fn this_host() -> Option<String> {
     let file = |p: &str| std::fs::read_to_string(p).ok();
     let known = |n: String| Some(n.trim().to_owned()).filter(|n| !n.is_empty());
-    file("/proc/sys/kernel/hostname")
+    crabitty_core::elevation::kernel_host_name()
         .and_then(known)
+        .or_else(|| file("/proc/sys/kernel/hostname").and_then(known))
         .or_else(|| file("/etc/hostname").and_then(known))
         .or_else(|| std::env::var("COMPUTERNAME").ok().and_then(known))
         .or_else(|| std::env::var("HOSTNAME").ok().and_then(known))
