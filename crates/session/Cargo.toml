@@ -45,6 +45,10 @@ crabitty-tui = { version = "0.0.0", path = "../tui" }
 # `ls --json` against its schema in the end-to-end tests. Already in this
 # executable's graph through the daemon. MIT OR Apache-2.0.
 serde_json = { workspace = true }
+# `agents …`: the messages of the agents plugin's `runs` channel
+# (plugins/agents/src/runs_schema.rs, compiled here too). Already in this
+# executable's graph. MIT OR Apache-2.0.
+serde = { workspace = true }
 # The control API's tokens on the caller's side (session-control 6.2):
 # the OS keychain through the plugin tool's secret helper (no GIO in this
 # executable's graph), wiped copies of a token's text. Both are already in
