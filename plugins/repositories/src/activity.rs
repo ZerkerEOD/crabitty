@@ -152,12 +152,12 @@ pub fn count(i: &Input<'_>) -> Activity {
         ..Activity::default()
     };
     let seconds = |t: i64| u64::try_from(t).ok().map(|t| t.saturating_mul(1000));
-    let mut commits: HashMap<&Path, u32> = HashMap::new();
+    let mut commits: HashMap<PathBuf, u32> = HashMap::new();
     for (shared, u) in &used {
         for (t, c) in &u.commits {
             if let Some(a) = seconds(*t).and_then(ago).filter(|a| *a < SHOWN_DAYS) {
                 out.commits_per_day[SHOWN_DAYS - 1 - a] += c;
-                *commits.entry(shared).or_default() += c;
+                *commits.entry(shared.clone()).or_default() += c;
             }
         }
     }
@@ -204,7 +204,7 @@ pub fn count(i: &Input<'_>) -> Activity {
     let mut most: Vec<(PathBuf, u32, u32, u32)> = used
         .iter()
         .map(|(shared, u)| {
-            let c = commits.get(shared.as_path()).copied().unwrap_or(0);
+            let c = commits.get(shared).copied().unwrap_or(0);
             (u.path.clone(), c, u.runs, u.commands)
         })
         .filter(|(_, c, r, k)| c + r + k > 0)
@@ -303,6 +303,7 @@ mod tests {
             kind,
             name: path.into(),
             path: p(path),
+            missing: false,
             children: vec![],
             repo: is_repo.then(|| RepoFacts {
                 head: HeadFact::Unknown,

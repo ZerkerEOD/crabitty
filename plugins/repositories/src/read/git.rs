@@ -1,5 +1,5 @@
 //! Everything the reading side asks about a repository, behind one trait:
-//! [`SystemGit`] passes it to `crabitty_gitread`, the tests answer it from
+//! [`SystemGit`] passes it to the git-reading crate, the tests answer it from
 //! folders made by hand.
 
 use std::path::{Path, PathBuf};

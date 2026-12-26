@@ -99,7 +99,7 @@ pub struct Walked {
     pub repos: Vec<Found>,
     /// The key each location really is, in the order of the setting.
     pub location_ids: Vec<PathBuf>,
-    /// Locations that are not there or are not folders.
+    /// Locations that are not there, are not folders or cannot be read.
     pub missing: Vec<PathBuf>,
     /// The first folders that could not be read.
     pub unreadable: Vec<PathBuf>,
@@ -116,7 +116,7 @@ impl Walked {
         let mut out = Vec::new();
         for m in &self.missing {
             out.push(format!(
-                "The location {} is not there.",
+                "The location {} is not there or cannot be read.",
                 paths::shown(m, home)
             ));
         }
@@ -237,6 +237,10 @@ impl Walk<'_> {
                 continue;
             }
             let Ok(list) = std::fs::read_dir(&dir) else {
+                if level == 0 {
+                    out.missing.push(dir);
+                    continue;
+                }
                 out.unreadable_count += 1;
                 if out.unreadable.len() < MAX_NAMED {
                     out.unreadable.push(dir);
@@ -447,6 +451,14 @@ mod tests {
         let w = walk(&git, 4, &[])
             .run(&[t.dir("code")], &mut |_| {})
             .expect("not cancelled");
+        // As a location of its own it is marked, not counted.
+        let own = walk(&git, 4, &[])
+            .run(std::slice::from_ref(&closed), &mut |_| {})
+            .expect("not cancelled");
+        assert_eq!(
+            (own.missing.as_slice(), own.unreadable_count),
+            (std::slice::from_ref(&closed), 0)
+        );
         set(0o700);
         assert_eq!((w.repos.len(), w.unreadable_count), (1, 1));
         assert_eq!(w.unreadable, [closed]);

@@ -13,7 +13,7 @@ use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::model::{Activity, Details, NodeId, Snapshot};
+use crate::model::{Activity, Details, Snapshot};
 use crate::scan::paths;
 use crate::settings::Settings;
 
@@ -127,17 +127,10 @@ impl Store {
         self.shared.change(|s, _| s.permit(folder, always));
     }
 
-    /// Asks for the detail side of a row; the answer comes with a wake.
-    /// Asking again for the same row within its keep time costs nothing.
-    pub fn want_details(&self, node: NodeId) {
-        let path = self
-            .snapshot()
-            .nodes
-            .get(node as usize)
-            .map(|n| n.path.clone());
-        if let Some(path) = path {
-            self.shared.want_details(&path);
-        }
+    /// Asks for the detail side of the row with this folder; the answer
+    /// comes with a wake. Asking again for the same folder costs nothing.
+    pub fn want_details(&self, folder: &Path) {
+        self.shared.want_details(folder);
     }
 
     /// The details asked for last, as far as they are read.

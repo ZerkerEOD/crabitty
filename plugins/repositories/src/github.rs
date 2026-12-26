@@ -40,7 +40,7 @@ pub fn is_name(s: &str) -> bool {
     }
 }
 
-/// `owner/name` of a remote's address on github.com: over https, over ssh,
+/// `owner/name` of a remote's address on github.com: over http, over ssh,
 /// or in the short form `git@github.com:owner/name.git`.
 #[must_use]
 pub fn name_of(address: &str) -> Option<String> {
@@ -51,6 +51,7 @@ pub fn name_of(address: &str) -> Option<String> {
     let (place, path) = if let Some((scheme, rest)) = a.split_once("://") {
         let port = match scheme.to_ascii_lowercase().as_str() {
             "https" => ":443",
+            "http" => ":80",
             "ssh" => ":22",
             _ => return None,
         };
@@ -254,6 +255,7 @@ mod tests {
         for good in [
             "https://github.com/o/n",
             "https://github.com/o/n.git",
+            "http://github.com/o/n",
             "https://GitHub.com/o/n/",
             "https://someone@github.com/o/n.git",
             "ssh://git@github.com/o/n.git",

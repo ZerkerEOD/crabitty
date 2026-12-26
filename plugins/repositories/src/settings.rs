@@ -530,7 +530,7 @@ mod tests {
     }
 
     fn quoted(p: &Path) -> String {
-        toml::Value::String(p.to_str().expect("text").to_owned()).to_string()
+        PluginValue::String(p.to_str().expect("text").to_owned()).to_toml_text()
     }
 
     // Broken, a setting nobody touched would not have the value the

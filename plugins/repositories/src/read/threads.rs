@@ -548,6 +548,11 @@ impl Shared {
     /// The details of the row with the folder `path` are wanted.
     pub fn want_details(&self, path: &Path) {
         let now = self.now();
+        // The screen asks after every snapshot; most ask nothing new.
+        let is_same = |st: &State| st.want_details.as_ref().is_some_and(|w| w.path == path);
+        if is_same(&open(&self.state)) {
+            return;
+        }
         let known = self.change(|st, sig| {
             let d = st.details_wanted(path, now, sig)?;
             // Under the lock of the state, as every other change of it.
@@ -876,24 +881,29 @@ impl Shared {
                         } else {
                             git.user_email(r).or_else(|| own.clone())
                         };
-                        let times = e.access.trust(git, r).and_then(|t| {
-                            git.commit_times(r, t, activity::DAYS, email.as_deref())
-                                .ok()
-                        });
-                        let _ = tx.send((e, times.unwrap_or_default(), email.is_none()));
+                        // Without an address no commit is known to be the
+                        // person's, and nobody else's is shown as theirs.
+                        let times = e
+                            .access
+                            .trust(git, r)
+                            .filter(|_| want.everybody || email.is_some())
+                            .and_then(|t| {
+                                git.commit_times(r, t, activity::DAYS, email.as_deref())
+                                    .ok()
+                            });
+                        let _ = tx.send((e, times.unwrap_or_default()));
                     }
                 });
             }
             drop(tx);
             let mut shown = Instant::now();
-            for (e, times, everybody) in rx {
+            for (e, times) in rx {
                 let kept = KeptTimes {
                     at: self.now(),
                     times: Times {
                         shared: e.found.shared.clone(),
                         times: Arc::new(times),
                     },
-                    everybody,
                 };
                 open(&self.state)
                     .times
@@ -909,12 +919,10 @@ impl Shared {
     /// Counts the page from what is known and puts it out.
     fn put_activity(&self, want: &WantActivity, entries: &[Entry], complete: bool) {
         let g = open(&self.state);
-        let mut everybody = want.everybody;
         let times = entries
             .iter()
             .filter_map(|e| {
                 let t = g.times.get(&(e.found.id.clone(), want.everybody))?;
-                everybody |= t.everybody;
                 Some((e.found.repo.root.clone(), t.times.clone()))
             })
             .collect();
@@ -932,7 +940,7 @@ impl Shared {
             snapshot: &snapshot,
             owners: &owners,
             scope: want.scope.as_deref(),
-            everybody,
+            everybody: want.everybody,
             times: &times,
             runs: &runs,
             commands: &commands,

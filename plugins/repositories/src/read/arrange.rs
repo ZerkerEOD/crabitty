@@ -51,6 +51,8 @@ pub struct Input<'a> {
     pub locations: &'a [PathBuf],
     /// The keys they really are, when the folders were read.
     pub location_ids: &'a [PathBuf],
+    /// The locations that are not there or cannot be read.
+    pub missing: &'a [PathBuf],
     /// The home folder, shown as `~`.
     pub home: Option<&'a Path>,
     /// The repositories and worktrees.
@@ -246,7 +248,7 @@ pub fn arrange(input: &Input<'_>) -> Arranged {
 
     let mut out = Arranged::default();
     for i in 0..input.locations.len() {
-        let id = emit(&drafts, i, None, String::new(), input.home, &mut out.nodes);
+        let id = emit(&drafts, i, None, String::new(), input, &mut out.nodes);
         out.roots.push(id);
         add(&mut out.totals, &out.nodes[id as usize].totals);
     }
@@ -287,18 +289,18 @@ fn emit(
     i: usize,
     parent: Option<NodeId>,
     before: String,
-    home: Option<&Path>,
+    input: &Input<'_>,
     nodes: &mut Vec<Node>,
 ) -> NodeId {
     let d = &drafts[i];
     let own = if d.kind == NodeKind::Location {
-        paths::shown(d.path, home)
+        paths::shown(d.path, input.home)
     } else {
         paths::name(d.path)
     };
     let name = before + &own;
     if d.folded {
-        return emit(drafts, d.below[0], parent, name + "/", home, nodes);
+        return emit(drafts, d.below[0], parent, name + "/", input, nodes);
     }
     let id = NodeId::try_from(nodes.len()).unwrap_or(NodeId::MAX);
     let mut runs: Vec<&Run> = d.runs.clone();
@@ -336,6 +338,7 @@ fn emit(
         kind: d.kind,
         name,
         path: d.path.to_path_buf(),
+        missing: d.kind == NodeKind::Location && input.missing.iter().any(|m| m == d.path),
         children: Vec::new(),
         repo: d.row.map(|r| r.facts.clone()),
         worktree_of: d.worktree_of.clone(),
@@ -354,7 +357,7 @@ fn emit(
     below.sort_by(|a, b| (&a.0, drafts[a.1].path).cmp(&(&b.0, drafts[b.1].path)));
     let mut children = Vec::with_capacity(below.len());
     for (_, c) in below {
-        let child = emit(drafts, c, Some(id), String::new(), home, nodes);
+        let child = emit(drafts, c, Some(id), String::new(), input, nodes);
         let n = &nodes[child as usize];
         add(&mut totals, &n.totals);
         if let (Some(at), Some(from)) = (n.last_used_ms, n.last_used_from)
@@ -485,6 +488,7 @@ mod tests {
             arrange(&Input {
                 locations: &self.locations,
                 location_ids: &[],
+                missing: &[abs("srv")],
                 home: Some(&abs("home/dana")),
                 rows: &rows,
                 runs: &self.runs,
@@ -577,6 +581,14 @@ mod tests {
             ]
         );
         let by = |n: &str| a.nodes.iter().find(|x| x.name == n).expect("a row");
+        // Only a location is marked as not there.
+        let gone: Vec<&Path> = a
+            .nodes
+            .iter()
+            .filter(|n| n.missing)
+            .map(|n| n.path.as_path())
+            .collect();
+        assert_eq!(gone, [abs("srv")]);
         // Marked with its repository only where that cannot be seen.
         assert_eq!(by("w").worktree_of, Some(abs("home/dana/code/shell/app")));
         assert_eq!(by("x").worktree_of, None);

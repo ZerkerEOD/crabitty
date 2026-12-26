@@ -189,6 +189,15 @@ fn whole<T>(told: Told<()>, value: T) -> Told<T> {
     }
 }
 
+/// An answer of the agents plugin begins with its state. One without is
+/// not taken for "no runs", whatever the command's exit code was.
+fn with_state<T>(told: Told<T>, said: bool) -> Told<T> {
+    match told {
+        Told::Whole(_) if !said => Told::Not(NOT_UNDERSTOOD.to_owned()),
+        t => t,
+    }
+}
+
 fn string<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
@@ -269,23 +278,29 @@ fn run_of(v: &Value) -> Option<Run> {
 #[must_use]
 pub fn parse_runs(out: &[u8]) -> Told<Runs> {
     let mut answer = Runs::default();
+    let mut said = false;
     let told = lines(out, |kind, v| {
         match kind {
             "run" => answer.runs.extend(run_of(v)),
-            "status" => answer.as_of_ms = number(v, "as_of_ms"),
+            "status" => {
+                said = true;
+                answer.as_of_ms = number(v, "as_of_ms");
+            }
             _ => {}
         }
         kind == "run"
     });
-    whole(told, answer)
+    with_state(whole(told, answer), said)
 }
 
 /// Reads the answer to [`agents_question`].
 #[must_use]
 pub fn parse_agents(out: &[u8]) -> Told<Vec<AgentStart>> {
     let mut agents: Vec<AgentStart> = Vec::new();
+    let mut said = false;
     let told = lines(out, |kind, v| {
         if kind != "agent" {
+            said |= kind == "status";
             return false;
         }
         if let (Some(name), Some(argv)) = (
@@ -305,7 +320,7 @@ pub fn parse_agents(out: &[u8]) -> Told<Vec<AgentStart>> {
         }
         true
     });
-    whole(told, agents)
+    with_state(whole(told, agents), said)
 }
 
 /// The first label of a host name, in lower case.
@@ -470,6 +485,13 @@ mod tests {
         }
     }
 
+    const ON: &str = r#"{"v":1,"type":"status","state":"on","message":null}"#;
+
+    /// Reads runs after the line that says the plugin is on.
+    fn after_on(s: &str) -> Told<Runs> {
+        parse_runs(format!("{ON}\n{s}").as_bytes())
+    }
+
     fn run_line(id: &str, more: &str) -> String {
         format!(
             r#"{{"v":1,"type":"run","id":"{id}","agent":"claude","title":"Claude Code","cwd":"{}","started_ms":10,"start_from":"hook","state":"working","changed_ms":20{more}}}"#,
@@ -502,8 +524,13 @@ mod tests {
             Some(&["claude", "--resume", "x"].map(str::to_owned)[..])
         );
         assert_eq!(runs[1].fact.ended_ms, Some(20));
-        let none = parse_runs(b"{\"v\":1,\"type\":\"end\",\"count\":0}\n");
+        // Nothing new since the last question.
+        let end = "{\"v\":1,\"type\":\"end\",\"count\":0}\n";
+        let none = after_on(end);
         assert_eq!(none, Told::Whole(Runs::default()));
+        // Without its state it is no answer at all.
+        assert!(matches!(parse_runs(end.as_bytes()), Told::Not(_)));
+        assert!(matches!(parse_agents(end.as_bytes()), Told::Not(_)));
     }
 
     // Broken, "off" would look like a fault, or a fault like "no runs".
@@ -528,7 +555,7 @@ mod tests {
     #[test]
     fn hostile_answers() {
         let end = "\n{\"v\":1,\"type\":\"end\",\"count\":1}\n";
-        let not = |s: &str| assert!(matches!(parse_runs(s.as_bytes()), Told::Not(_)), "{s}");
+        let not = |s: &str| assert!(matches!(after_on(s), Told::Not(_)), "{s}");
         not("");
         not("nonsense");
         not("[]\n");
@@ -559,7 +586,7 @@ mod tests {
         ] {
             let line = run_line("a", "");
             assert!(line.contains(from), "{from}");
-            let got = parse_runs(format!("{}{end}", line.replace(from, to)).as_bytes());
+            let got = after_on(&format!("{}{end}", line.replace(from, to)));
             assert_eq!(got, Told::Whole(Runs::default()), "{to}");
         }
         for resume in [
@@ -572,7 +599,7 @@ mod tests {
             r#""claude""#,
         ] {
             let line = run_line("a", &format!(",\"resume\":{resume}"));
-            let Told::Whole(r) = parse_runs(format!("{line}{end}").as_bytes()) else {
+            let Told::Whole(r) = after_on(&format!("{line}{end}")) else {
                 panic!("{resume}");
             };
             assert_eq!(r.runs[0].fact.resume, None, "{resume}");
@@ -589,7 +616,7 @@ mod tests {
 {"v":1,"type":"agent","name":"agy","title":"","start":["agy","chat"]}
 {"v":1,"type":"end","count":4}
 "#;
-        let Told::Whole(a) = parse_agents(text.as_bytes()) else {
+        let Told::Whole(a) = parse_agents(format!("{ON}\n{text}").as_bytes()) else {
             panic!("not read");
         };
         let got: Vec<(&str, &str)> = a
@@ -652,7 +679,7 @@ mod tests {
                 err: err.into(),
             })
         };
-        let end = "{\"v\":1,\"type\":\"end\",\"count\":0}\n";
+        let end = &format!("{ON}\n{{\"v\":1,\"type\":\"end\",\"count\":0}}\n");
         assert_eq!(
             told(who, out(1, end, ""), parse_runs),
             Some(Told::Whole(Runs::default()))
@@ -695,7 +722,7 @@ mod tests {
                 "{}\n{{\"v\":1,\"type\":\"end\",\"count\":1}}",
                 run_line(id, "").replace("\"changed_ms\":20", &format!("\"changed_ms\":{changed}"))
             );
-            match parse_runs(text.as_bytes()) {
+            match after_on(&text) {
                 Told::Whole(mut r) => r.runs.remove(0),
                 t => panic!("{t:?}"),
             }

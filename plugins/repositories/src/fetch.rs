@@ -134,7 +134,7 @@ mod tests {
     const MINUTE: u64 = 60_000;
     const NOW: u64 = 1_000 * MINUTE;
 
-    fn take<'a>(f: &mut Fetches, all: &'a [(Found, bool, Option<u64>)], now: u64) -> String {
+    fn take(f: &mut Fetches, all: &[(Found, bool, Option<u64>)], now: u64) -> String {
         f.take(
             all.iter().map(|(found, visible, last)| Candidate {
                 found,

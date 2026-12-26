@@ -169,9 +169,6 @@ pub struct KeptTimes {
     pub at: u64,
     /// The times.
     pub times: Times,
-    /// Whether they are everybody's, asked for or because no address of
-    /// the person is known.
-    pub everybody: bool,
 }
 
 /// Everything known.
@@ -195,6 +192,7 @@ pub struct State {
     pub read_at_ms: Option<u64>,
     walked_notes: Vec<String>,
     location_ids: Vec<PathBuf>,
+    missing: Vec<PathBuf>,
     walked: Vec<Found>,
     /// Rows from the kept answers that were not seen yet.
     kept: Vec<Found>,
@@ -274,6 +272,7 @@ impl State {
             read_at_ms: None,
             walked_notes: Vec::new(),
             location_ids: Vec::new(),
+            missing: Vec::new(),
             walked: Vec::new(),
             kept: Vec::new(),
             listed: HashMap::new(),
@@ -321,6 +320,7 @@ impl State {
     pub fn put_walked(&mut self, w: &Walked, complete: bool, wall_ms: u64) {
         self.walked.clone_from(&w.repos);
         self.location_ids.clone_from(&w.location_ids);
+        self.missing.clone_from(&w.missing);
         if complete {
             self.walked_notes = w.notes(self.home.as_deref());
             self.read_at_ms = Some(wall_ms);
@@ -592,27 +592,18 @@ impl State {
         }
     }
 
-    /// The details of `path` are wanted; what is known of them, when the
-    /// request is a new one.
+    /// The details of `path` are wanted; what is known of them, when they
+    /// were not the ones wanted already. While a row stays chosen nothing
+    /// is asked again by the clock: every search of the audit log is
+    /// written down there. Its commits follow each read of the row.
     pub fn details_wanted(&mut self, path: &Path, now: u64, signals: &Signals) -> Option<Details> {
-        let key = paths::key(path);
-        let same = self.want_details.as_ref().is_some_and(|w| w.path == path);
-        let k = self.kept_details.entry(key.clone()).or_default();
-        let before = (
-            k.commits.is_some(),
-            k.commands.is_some(),
-            k.github.is_some(),
-        );
-        k.age(now);
-        k.used = now;
-        let after = (
-            k.commits.is_some(),
-            k.commands.is_some(),
-            k.github.is_some(),
-        );
-        if same && before == after {
+        if self.want_details.as_ref().is_some_and(|w| w.path == path) {
             return None;
         }
+        let key = paths::key(path);
+        let k = self.kept_details.entry(key.clone()).or_default();
+        k.age(now);
+        k.used = now;
         let out = k.details(path);
         if self.kept_details.len() > MAX_DETAILS
             && let Some(oldest) = self
@@ -760,6 +751,7 @@ impl State {
         let a = arrange::arrange(&Input {
             locations: &self.settings.folders,
             location_ids: &self.location_ids,
+            missing: &self.missing,
             home: self.home.as_deref(),
             rows: &rows,
             runs: &self.runs,

@@ -81,13 +81,14 @@ struct World {
     wakes: Arc<AtomicU64>,
 }
 
+const ON: &str = r#"{"v":1,"type":"status","state":"on"}"#;
 const END: &str = r#"{"v":1,"type":"end","count":0}"#;
 
 impl World {
     fn new(name: &str) -> Self {
         let answers = Arc::new(Answers::default());
         for what in ["list", "runs", "search", "folder"] {
-            answers.set(what, END.to_owned());
+            answers.set(what, format!("{ON}\n{END}"));
         }
         Self {
             t: Temp::new(name),
@@ -263,7 +264,7 @@ fn settings_of_its_own_wait_for_the_person() {
     let n = fresh(&store, "odd");
     assert_eq!(n.repo.as_ref().unwrap().changed, 2);
     let runs = w.git.runs().len();
-    store.want_details(n.id);
+    store.want_details(&n.path);
     let commits = wait("commits", || {
         store.details().and_then(|d| d.commits.clone())
     });
@@ -295,7 +296,7 @@ fn the_other_plugins() {
     w.answers.set(
         "list",
         format!(
-            "{}\n{}",
+            "{ON}\n{}\n{}",
             r#"{"v":1,"type":"agent","name":"claude","title":"Claude Code","start":["claude"]}"#,
             END.replace('0', "1")
         ),
@@ -361,7 +362,7 @@ fn the_other_plugins() {
     assert_eq!(w.answers.count("search"), 1);
 
     // The details have the commands of this row, not of the one above.
-    store.want_details(n.id);
+    store.want_details(&n.path);
     let c = wait("commands", || {
         store.details().and_then(|d| d.commands.clone())
     });
@@ -412,6 +413,8 @@ fn new_settings_are_followed() {
     });
     assert_eq!(row(&last, "one"), None);
     assert_eq!(last.roots.len(), 2);
+    let missing: Vec<bool> = last.nodes.iter().map(|n| n.missing).collect();
+    assert_eq!(missing, [false, false, true]);
 }
 
 // Broken, a commit made in another pane would show only a minute later.
@@ -507,7 +510,7 @@ fn details_and_github() {
     let store = w.start(w.settings());
     assert!(store.details().is_none());
     let (one, two) = (fresh(&store, "one"), fresh(&store, "two"));
-    store.want_details(one.id);
+    store.want_details(&one.path);
     let d = wait("GitHub", || {
         store
             .details()
@@ -523,17 +526,17 @@ fn details_and_github() {
     // Asking again within the time kept starts nothing.
     let asked = w.answers.count("--repo");
     for _ in 0..20 {
-        store.want_details(one.id);
+        store.want_details(&one.path);
     }
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(w.answers.count("--repo"), asked);
-    store.want_details(two.id);
+    store.want_details(&two.path);
     assert_eq!(store.details().unwrap().path, two.path);
     let d = wait("why not", || store.details().filter(|d| d.github.is_some()));
     assert!(matches!(&d.github, Some(GithubFacts::Not(s)) if s.contains("github.com")));
     assert_eq!(w.answers.count("--repo"), asked);
     // A location has neither commits nor GitHub.
-    store.want_details(0);
+    store.want_details(&w.t.dir("code"));
     let d = wait("a location", || {
         store
             .details()
@@ -583,6 +586,27 @@ fn the_activity_page() {
     store.want_activity(Some(&w.t.dir("code/one")), true);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(w.git.runs().len(), runs, "kept for ten minutes");
+}
+
+// Broken, the commits of others would be shown as the person's when their
+// address is not known, or the answer would not match the question.
+#[test]
+fn without_an_address_nothing_is_shown_as_the_persons() {
+    let w = World::new("store10");
+    let one = repository(&w.t, "code/one", "main", "");
+    let now = i64::try_from(crate::scan::repo::wall_ms() / 1000).unwrap();
+    let mut s = status("main", 0);
+    s.times = HashMap::from([(String::new(), vec![now])]);
+    w.git.set("one", s);
+    let store = w.start(w.settings());
+    store.want_activity(Some(&one), false);
+    let a = wait("the page", || store.activity().filter(|a| a.complete));
+    assert_eq!(
+        (a.scope.as_deref(), a.everybody),
+        (Some(one.as_path()), false)
+    );
+    assert_eq!(a.commits_per_day.iter().sum::<u32>(), 0);
+    assert!(w.git.runs().iter().all(|r| !r.starts_with("times")));
 }
 
 // Broken, a computer without git would show an empty screen.
