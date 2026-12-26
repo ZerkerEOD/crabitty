@@ -1,0 +1,46 @@
+[package]
+name = "crabitty-plugin-repositories"
+description = "Bundled Repositories plugin: one program with two roles. Started by the plugin host it is a small sandboxed service plugin (palette entry, key, menus, settings, the branch mark). Started with `screen` it is a full-screen terminal program that runs as the person in a pane: locations, groups, repositories and worktrees with branch and change state, last use, agent runs and commands when those plugins are on, an activity page, and one key to open a shell, an editor or an agent in a repository."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "repositories"
+path = "src/main.rs"
+
+# Every dependency is a workspace crate or already in the workspace's lock
+# file and product graph (ADR 0108: no new crate, no new licence).
+[dependencies]
+crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+# Finding repositories, judging their config, running git, parsing.
+crabitty-gitread = { version = "0.0.0", path = "../../crates/gitread" }
+# The screen reads the plugin's settings from the person's config file,
+# follows changes and edits the list of locations.
+crabitty-config = { version = "0.0.0", path = "../../crates/config" }
+# The manifest's defaults (`plugins::effective_settings`), width functions.
+crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+# The terminal: raw mode and restore, probe, input decoder, the canvas.
+crabitty-tui = { version = "0.0.0", path = "../../crates/tui" }
+# Key and mouse event types, text width.
+crabitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+# The plugin part: the API version and the service RPC.
+crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+# Answers of the product's command line (agent runs, command history, new
+# panes) and of `gh` are JSON; the kept answers and the view state too.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Setting values arrive as TOML text of their declared type.
+toml.workspace = true
+
+# build.rs embeds the Windows resources (manifest, icon, version
+# information) through crabitty-winres; nothing happens for other targets.
+[build-dependencies]
+crabitty-winres = { version = "0.0.0", path = "../../crates/winres" }
+
+[lints]
+workspace = true

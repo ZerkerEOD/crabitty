@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod canvas;
 pub mod caps;
 pub mod compose;
 pub mod encode;

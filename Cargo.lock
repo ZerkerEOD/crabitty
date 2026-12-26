@@ -651,6 +651,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-gitread"
+version = "0.0.0"
+
+[[package]]
 name = "crabitty-grant"
 version = "0.0.0"
 dependencies = [
@@ -1040,6 +1044,24 @@ dependencies = [
  "sha2 0.11.1",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "crabitty-plugin-repositories"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-core",
+ "crabitty-gitread",
+ "crabitty-plugin-api",
+ "crabitty-plugin-rpc",
+ "crabitty-tui",
+ "crabitty-vt-core",
+ "crabitty-winres",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

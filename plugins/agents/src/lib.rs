@@ -32,6 +32,7 @@ pub mod install;
 pub mod json;
 pub mod live;
 pub mod registry;
+pub mod runs_schema;
 pub mod sanitize;
 pub mod schema;
 pub mod service;
