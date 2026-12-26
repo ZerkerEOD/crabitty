@@ -242,15 +242,15 @@ mod platform {
     //! given to another process meanwhile).
 
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Child, Command};
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::Errno;
-    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
     use super::{End, LineBuf, Output, RunError, pause};
+    use crate::tree::{self, Tree};
 
     /// Whether `pid` (our child) has exited, without reaping it.
     fn exited(pid: Pid) -> bool {
@@ -265,21 +265,11 @@ mod platform {
         }
     }
 
-    /// Ends the group and the command itself (in case it left its group),
-    /// then reaps it: its exit code, none when a signal ended it.
-    fn end(child: &mut Child, group: Option<Pid>) -> Option<i32> {
-        if let Some(g) = group {
-            let _ = kill_process_group(g, Signal::KILL);
-        }
-        let _ = child.kill();
-        child.wait().ok().and_then(|s| s.code())
-    }
-
     pub(super) fn run(mut cmd: Command, deadline: Instant) -> Result<Output, RunError> {
-        cmd.process_group(0);
+        tree::prepare(&mut cmd);
         let mut child = cmd.spawn().map_err(RunError::Spawn)?;
+        let tree = Tree::hold(&mut child).map_err(RunError::Spawn)?;
         let pid = child.id();
-        let group = i32::try_from(pid).ok().and_then(Pid::from_raw);
         let mut stdout = child.stdout.take();
         let mut line = LineBuf::default();
         let mut timed_out = false;
@@ -317,7 +307,7 @@ mod platform {
             }
         }
         // Its end.
-        if !timed_out && let Some(p) = group {
+        if !timed_out && let Some(p) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
             let mut step = Duration::from_millis(1);
             while !exited(p) {
                 if !pause(&mut step, deadline) {
@@ -326,7 +316,9 @@ mod platform {
                 }
             }
         }
-        let code = end(&mut child, group);
+        // Its exit code, none when a signal ended it.
+        tree.end(&mut child);
+        let code = child.wait().ok().and_then(|s| s.code());
         Ok(Output {
             line: line.finish(),
             end: if timed_out {
@@ -351,34 +343,21 @@ mod platform {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
-    use std::os::windows::process::CommandExt;
-
     use super::{End, LineBuf, Output, RunError, pause, read_line};
-    use crate::sys::{CREATION_FLAGS, Job, resume};
+    use crate::tree::{self, Tree};
 
-    /// Ends the job (or, without one, the command), then reaps the
-    /// command: its exit code.
-    fn end(child: &mut Child, job: Option<&Job>) -> Option<i32> {
-        match job {
-            Some(j) => j.terminate(),
-            None => {
-                let _ = child.kill();
-            }
-        }
+    /// Ends the command and what it started, then reaps the command: its
+    /// exit code.
+    fn end(child: &mut Child, tree: &Tree) -> Option<i32> {
+        tree.end(child);
         child.wait().ok().and_then(|s| s.code())
     }
 
     pub(super) fn run(mut cmd: Command, deadline: Instant) -> Result<Output, RunError> {
-        cmd.creation_flags(CREATION_FLAGS);
+        tree::prepare(&mut cmd);
         let mut child = cmd.spawn().map_err(RunError::Spawn)?;
         let pid = child.id();
-        // Without a job (the system refused one) only the command itself
-        // can be ended.
-        let job = Job::new().filter(|j| j.assign(&child).is_ok());
-        if let Err(e) = resume(pid) {
-            end(&mut child, job.as_ref());
-            return Err(RunError::Spawn(e));
-        }
+        let tree = Tree::hold(&mut child).map_err(RunError::Spawn)?;
         let (tx, rx) = mpsc::channel();
         if let Some(out) = child.stdout.take() {
             let reader = std::thread::Builder::new()
@@ -387,7 +366,7 @@ mod platform {
                     let _ = tx.send(read_line(out));
                 });
             if let Err(e) = reader {
-                end(&mut child, job.as_ref());
+                end(&mut child, &tree);
                 return Err(RunError::Spawn(e));
             }
         }
@@ -410,7 +389,7 @@ mod platform {
                 }
             }
         }
-        let code = end(&mut child, job.as_ref());
+        let code = end(&mut child, &tree);
         Ok(Output {
             line: line.finish(),
             end: if timed_out {

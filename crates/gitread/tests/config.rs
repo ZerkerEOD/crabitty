@@ -170,8 +170,16 @@ fn addresses_of_remotes() {
         assert!(judged(url, false), "{url}, reading");
         assert!(judged(url, true), "{url}, fetching");
     }
-    assert!(judged("file:///srv/a.git", false));
-    assert!(!judged("file:///srv/a.git", true));
+    // Reading contacts nothing; a fetch uses https and ssh alone.
+    for url in [
+        "file:///srv/a.git",
+        "http://example.com/a.git",
+        "http://person@example.com:8080/a.git",
+        "git://example.com/a.git",
+    ] {
+        assert!(judged(url, false), "{url}, reading");
+        assert!(!judged(url, true), "{url}, fetching");
+    }
     for url in [
         "",
         "ext::sh -c x",
@@ -179,8 +187,10 @@ fn addresses_of_remotes() {
         "ssh://a::b/c",
         "ext:a",
         "ext://a",
-        "http://example.com/a.git",
-        "git://example.com/a.git",
+        "http://-x/a",
+        "http:///a",
+        "git://-x/a",
+        "git://a@-x/b",
         "HTTPS://example.com/a.git",
         "-oProxyCommand=x",
         "-oProxyCommand=x:a",
@@ -314,6 +324,13 @@ fn judges_both_files_of_a_repository() {
     let r = repo(&t.path().join("a"));
     assert_eq!(judge(&r), Judgement::Plain);
     assert_eq!(judge_for_fetch(&r), Judgement::Plain);
+    for scheme in ["http", "git"] {
+        let text = CLONE.replace("https", scheme);
+        t.write("a/.git/config", text);
+        assert_eq!(judge(&r), Judgement::Plain, "{scheme}");
+        assert_eq!(judge_for_fetch(&r), not_plain(&["remote.origin.url"]));
+    }
+    t.write("a/.git/config", CLONE);
     t.write("a/.git/config.worktree", "[core]\nfsmonitor = x\n");
     assert_eq!(judge(&r), not_plain(&["core.fsmonitor"]));
     std::fs::remove_file(t.path().join("a/.git/config.worktree")).unwrap();

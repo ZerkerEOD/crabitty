@@ -108,56 +108,85 @@ fn an_error_is_one_clean_line() {
 }
 
 /// Broken, a variable of the person's shell could change what git does or
-/// which program it starts.
+/// which program it starts, a window could open during a fetch, or a fetch
+/// would not reach the person's ssh agent.
 #[test]
 fn the_environment_is_a_fixed_list() {
     let t = Temp::new();
-    let program = t.0.join("programs").join("git");
-    let runner = t.runner(program);
+    let runner = t.runner(t.0.join("programs").join("git"));
     let root = t.0.join("a");
     std::fs::create_dir_all(&root).unwrap();
-    let known = [
-        "LC_ALL",
-        "PATH",
-        "GIT_OPTIONAL_LOCKS",
-        "GIT_TERMINAL_PROMPT",
-        "GIT_ASKPASS",
-        "GIT_NO_LAZY_FETCH",
-        "GIT_ALLOW_PROTOCOL",
-        "GIT_SSH_COMMAND",
-        "GIT_CEILING_DIRECTORIES",
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "USERPROFILE",
-        "SystemRoot",
-        "SystemDrive",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "ProgramFiles",
-        "TEMP",
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let set_for_both = [
+        ("LC_ALL", "C"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", ""),
+        ("GIT_NO_LAZY_FETCH", "1"),
+        (home, t.0.to_str().unwrap()),
     ];
-    for what in [Use::Reading, Use::Fetching] {
+    let set_for_reading: &[(&str, &str)] = &[("GIT_ALLOW_PROTOCOL", "")];
+    let set_for_fetching: &[(&str, &str)] = &[
+        ("GIT_ALLOW_PROTOCOL", "https:ssh"),
+        ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+        ("SSH_ASKPASS", ""),
+        ("SSH_ASKPASS_REQUIRE", "never"),
+        ("GCM_INTERACTIVE", "never"),
+    ];
+    // Passed on when the caller has them.
+    let passed_for_both: &[&str] = if cfg!(windows) {
+        &[
+            "SystemRoot",
+            "SystemDrive",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ProgramFiles",
+            "TEMP",
+            "USER",
+            "LOGNAME",
+        ]
+    } else {
+        &["USER", "LOGNAME"]
+    };
+    let passed_for_fetching: &[&str] = if cfg!(windows) {
+        &["SSH_AUTH_SOCK"]
+    } else {
+        &[
+            "SSH_AUTH_SOCK",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ]
+    };
+    for (what, set, passed) in [
+        (Use::Reading, set_for_reading, &[][..]),
+        (Use::Fetching, set_for_fetching, passed_for_fetching),
+    ] {
         let env = runner.environment(&root, what);
-        let value = |name: &str| {
-            env.iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, v)| v.to_string_lossy().into_owned())
+        let mut want: Vec<(&str, OsString)> = set_for_both
+            .iter()
+            .chain(set)
+            .map(|(name, value)| (*name, OsString::from(value)))
+            .collect();
+        for name in passed_for_both.iter().chain(passed) {
+            if let Some(value) = std::env::var_os(name) {
+                want.push((*name, value));
+            }
+        }
+        // These two depend on the folders; they are looked at below.
+        let (folders, mut rest): (Vec<_>, Vec<_>) = env
+            .into_iter()
+            .partition(|(name, _)| ["PATH", "GIT_CEILING_DIRECTORIES"].contains(name));
+        rest.sort();
+        want.sort();
+        // The names first: a failure then shows no value of the caller's.
+        let names = |env: &[(&str, OsString)]| -> Vec<String> {
+            env.iter().map(|(name, _)| (*name).to_owned()).collect()
         };
-        assert!(env.iter().all(|(n, _)| known.contains(n)), "{env:?}");
-        assert_eq!(value("GIT_ASKPASS").as_deref(), Some(""));
-        assert_eq!(value("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
-        assert_eq!(value("GIT_OPTIONAL_LOCKS").as_deref(), Some("0"));
-        assert_eq!(value("GIT_NO_LAZY_FETCH").as_deref(), Some("1"));
-        let (protocols, ssh) = match what {
-            Use::Reading => ("", None),
-            Use::Fetching => ("https:ssh", Some("ssh -o BatchMode=yes")),
-        };
-        assert_eq!(value("GIT_ALLOW_PROTOCOL").as_deref(), Some(protocols));
-        assert_eq!(value("GIT_SSH_COMMAND").as_deref(), ssh);
-        assert!(value("GIT_CEILING_DIRECTORIES").is_some());
-        let path = value("PATH").unwrap();
-        let first = std::env::split_paths(&path).next();
+        assert_eq!(names(&rest), names(&want));
+        assert!(rest == want, "a variable has another value");
+        assert_eq!(folders.len(), 2);
+        let path = &folders.iter().find(|(name, _)| *name == "PATH").unwrap().1;
+        let first = std::env::split_paths(path).next();
         assert_eq!(first, Some(t.0.join("programs")));
     }
 }

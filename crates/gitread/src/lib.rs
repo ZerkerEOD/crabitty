@@ -11,6 +11,9 @@
 //! Everything read from a repository is hostile input: sizes are capped,
 //! paths are never trusted to stay inside the repository, and text is given
 //! back as it is (callers clean it before showing it).
+//!
+//! The only dependency is the workspace crate whose `tree` module ends a
+//! program together with everything it started.
 
 #![forbid(unsafe_code)]
 
