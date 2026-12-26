@@ -1,7 +1,17 @@
 //! The loop on the terminal: probe, the alternate screen, input, snapshots
 //! and answers in, frames and effects out, and the restore on every way out.
+//!
+//! **Nothing is read that is not for the screen.** The terminal's input is
+//! read one key at a time ([`super::typed`]), and only while the loop
+//! waits: the reader thread gets a leave for each key. A key that opens
+//! something here or leaves is therefore the last thing taken from the
+//! terminal. What was typed behind it is still there for the shell, editor
+//! or agent that has the terminal next, and no read of ours waits beside
+//! theirs. A read that waits cannot be called back, so where one does (a
+//! lone Escape is known only by nothing following it) the terminal is given
+//! back last, right before this process ends.
 
-use std::io::Read as _;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -20,6 +30,7 @@ use super::open::{Openers, Plan};
 use super::outside::{Outside, run_or_look_again};
 use super::request::Request;
 use super::source::Source;
+use super::typed::{Follow, Piece, read_one};
 use super::view_state::ViewState;
 use crate::product::Product;
 use crate::settings::Settings;
@@ -76,7 +87,7 @@ pub enum Outcome {
 }
 
 enum Ev {
-    Input(Vec<u8>),
+    Input(Piece),
     InputClosed,
     Resized,
     Wake,
@@ -91,11 +102,19 @@ enum Ev {
 /// Puts the terminal back when the loop ends, before the reading side is
 /// told to stop: that may wait a moment for its threads, and nobody should
 /// have to watch it.
-struct RestoreFirst(Restorer);
+///
+/// Not while a read of the input waits: until this process is gone it would
+/// take the first keys typed for whoever has the terminal by then.
+struct RestoreFirst<'a> {
+    restorer: &'a Restorer,
+    reading: &'a Cell<bool>,
+}
 
-impl Drop for RestoreFirst {
+impl Drop for RestoreFirst<'_> {
     fn drop(&mut self) {
-        self.0.restore(&[]);
+        if !self.reading.get() {
+            self.restorer.restore(&[]);
+        }
     }
 }
 
@@ -116,23 +135,18 @@ pub fn run_on(io: Io, parts: Parts) -> Outcome {
             let _ = tx.send(Ev::Resized);
         }));
     }
+    let (leave, leaves) = mpsc::channel::<()>();
     {
         let tx = tx.clone();
         let started = std::thread::Builder::new()
             .name("screen-input".into())
             .spawn(move || {
-                let mut buf = vec![0u8; 16 << 10];
-                loop {
-                    match input.read(&mut buf) {
-                        Ok(0) | Err(_) => {
-                            let _ = tx.send(Ev::InputClosed);
-                            return;
-                        }
-                        Ok(n) => {
-                            if tx.send(Ev::Input(buf[..n].to_vec())).is_err() {
-                                return;
-                            }
-                        }
+                let mut follow = Follow::default();
+                while leaves.recv().is_ok() {
+                    let to = |p| tx.send(Ev::Input(p)).is_ok();
+                    if !read_one(&mut *input, &mut follow, to) {
+                        let _ = tx.send(Ev::InputClosed);
+                        return;
                     }
                 }
             });
@@ -146,6 +160,8 @@ pub fn run_on(io: Io, parts: Parts) -> Outcome {
         tx,
         woken: Arc::new(AtomicBool::new(false)),
         restorer: restorer.clone(),
+        leave,
+        reading: Cell::new(false),
     }
     .main(size.as_ref(), parts);
     restorer.restore(&[]);
@@ -158,6 +174,10 @@ struct Loop {
     /// A wake is in the queue already.
     woken: Arc<AtomicBool>,
     restorer: Restorer,
+    /// Lets the reader read one key.
+    leave: Sender<()>,
+    /// It was let and has not read it to its end.
+    reading: Cell<bool>,
 }
 
 /// The view state's file, written when it changed, at most once a second.
@@ -188,7 +208,12 @@ impl Saver {
 }
 
 impl Loop {
+    /// Waits for what comes next, the terminal's input included.
     fn next(&self, deadline: Option<Instant>) -> Option<Ev> {
+        if !self.reading.replace(true) {
+            // Fails only when the reader ended, which it said.
+            let _ = self.leave.send(());
+        }
         let ev = match deadline {
             None => self.rx.recv().ok(),
             Some(d) => match self
@@ -200,8 +225,11 @@ impl Loop {
                 Err(RecvTimeoutError::Disconnected) => Some(Ev::InputClosed),
             },
         };
-        if matches!(ev, Some(Ev::Wake)) {
-            self.woken.store(false, Ordering::Release);
+        match ev {
+            Some(Ev::Wake) => self.woken.store(false, Ordering::Release),
+            Some(Ev::Input(ref p)) => self.reading.set(p.more),
+            Some(Ev::InputClosed) => self.reading.set(false),
+            _ => {}
         }
         ev
     }
@@ -225,7 +253,7 @@ impl Loop {
         self.restorer.write(&probe.request_bytes());
         loop {
             let state = match self.next(Some(probe.deadline())) {
-                Some(Ev::Input(b)) => probe.feed(&b, Instant::now()),
+                Some(Ev::Input(p)) => probe.feed(&p.bytes, Instant::now()),
                 Some(Ev::InputClosed) => return None,
                 Some(Ev::Settings) => {
                     *resettled = true;
@@ -259,7 +287,10 @@ impl Loop {
         // Reading starts before the terminal is asked: the first frame has
         // more to show.
         let source = source(settings.clone(), self.wake());
-        let _restore_first = RestoreFirst(self.restorer.clone());
+        let _restore_first = RestoreFirst {
+            restorer: &self.restorer,
+            reading: &self.reading,
+        };
         let _watching = watch({
             let tx = Mutex::new(self.tx.clone());
             Box::new(move || {
@@ -339,7 +370,9 @@ impl Loop {
                 saver.waiting = Some(v);
             }
             saver.save(now, false);
-            if dirty && last_frame.is_none_or(|l| now >= l + FRAME_INTERVAL) {
+            // Not in the middle of a key: drawing takes longer than its bytes.
+            let in_key = decoder.deadline().is_some();
+            if dirty && !in_key && last_frame.is_none_or(|l| now >= l + FRAME_INTERVAL) {
                 app.draw(&mut canvas);
                 let mut out = Vec::new();
                 canvas.flush(&caps, &mut out);
@@ -347,7 +380,9 @@ impl Loop {
                 last_frame = Some(now);
                 dirty = false;
             }
-            let frame = last_frame.filter(|_| dirty).map(|l| l + FRAME_INTERVAL);
+            let frame = last_frame
+                .filter(|_| dirty && !in_key)
+                .map(|l| l + FRAME_INTERVAL);
             let deadline = [
                 Some(ages),
                 frame,
@@ -361,8 +396,8 @@ impl Loop {
             let ev = self.next(deadline);
             let now = Instant::now();
             match ev {
-                Some(Ev::Input(b)) => {
-                    waiting = decoder.feed(&b, now);
+                Some(Ev::Input(p)) => {
+                    waiting = decoder.feed(&p.bytes, p.at);
                     dirty = true;
                 }
                 Some(Ev::InputClosed) => {

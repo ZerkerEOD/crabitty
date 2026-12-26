@@ -94,7 +94,9 @@ impl KeyBytes {
 
 /// The console's input as a byte stream (Windows): reads records, turns
 /// keys into bytes with [`KeyBytes`] and calls the resize hook for every
-/// size change. `read` blocks until at least one byte is there.
+/// size change. `read` blocks until at least one byte is there. It takes no
+/// more records from the console than it was asked for bytes, so that a
+/// reader that asks for one leaves the next key to whoever reads next.
 #[cfg(windows)]
 #[derive(Debug, Default)]
 pub struct ConsoleInput {
@@ -112,7 +114,7 @@ impl std::io::Read for ConsoleInput {
         }
         while self.pending.is_empty() {
             self.events.clear();
-            console::read_events(&mut self.events)?;
+            console::read_events(&mut self.events, buf.len())?;
             let mut out = Vec::new();
             for ev in &self.events {
                 match ev {

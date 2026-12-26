@@ -160,6 +160,39 @@ fn it_opens_on_the_repository_when_the_location_is_a_link() {
     ended(&p);
 }
 
+/// Broken, a program run "here" (a shell, an editor, an agent) misses the
+/// first keys typed for it: the screen that made room for it was still
+/// reading the terminal.
+#[test]
+fn a_program_here_gets_every_key_typed_for_it() {
+    let private = filled("listen", "");
+    let editor =
+        serde_json::to_string(&private.listener("listener").to_string_lossy()).expect("a string");
+    private.config(
+        &[&private.root.join("code")],
+        &format!("open_in = \"here\"\neditor = {editor}"),
+        false,
+    );
+    let at = private.root.join("code").join("group").join("beta");
+    let p = Program::start(&private, &["--at", &at.to_string_lossy()], 100, 30);
+    for _ in 0..3 {
+        p.selected("beta");
+        // One piece with the key that opens it, one as soon as the screen
+        // is gone, and one once the program asks.
+        p.typed("eone ");
+        p.hides("NAME");
+        p.typed("two ");
+        p.shows("READY");
+        p.typed("three\r");
+        p.shows("GOT [one two three]");
+        observed(&p, "the line, said back");
+        p.shows("NAME");
+    }
+    p.selected("beta");
+    p.typed("q");
+    ended(&p);
+}
+
 /// The request files anywhere below `dir`.
 fn requests(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();

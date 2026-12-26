@@ -182,16 +182,38 @@ pub fn size() -> Option<(u16, u16)> {
 
 /// The bytes the outer terminal sends: standard input on Unix; on Windows
 /// the console's input records turned into those bytes (size changes call
-/// the [`on_resize`] hook).
+/// the [`on_resize`] hook). A read takes no more from the terminal than it
+/// was asked for: what is left is there for the next program that reads.
 #[must_use]
 pub fn input() -> Box<dyn io::Read + Send> {
     #[cfg(windows)]
     {
         Box::new(super::console::ConsoleInput::default())
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        Box::new(Unbuffered)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Box::new(io::stdin())
+    }
+}
+
+/// Standard input without the buffer of [`io::Stdin`], which takes all the
+/// terminal has whatever it was asked for.
+#[cfg(unix)]
+struct Unbuffered;
+
+#[cfg(unix)]
+impl io::Read for Unbuffered {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match rustix::io::read(io::stdin(), &mut *buf) {
+                Err(rustix::io::Errno::INTR) => {}
+                r => return Ok(r?),
+            }
+        }
     }
 }
 

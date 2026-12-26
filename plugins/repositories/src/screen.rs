@@ -2,7 +2,7 @@
 //! here, and the screen itself, which it starts.
 //!
 //! - [`args`]: the arguments.
-//! - [`run`]: the loop on the terminal; [`source`] and [`outside`] are what
+//! - [`run`]: the loop on the terminal, [`typed`] its keys; [`source`] and [`outside`] are what
 //!   it works with (a test puts its own in their place).
 //! - [`app`]: the state, the keys and the pointer; [`rows`]: from a snapshot
 //!   to rows; [`spelling`]: one folder written in two ways; [`view_state`]: what is remembered.
@@ -24,6 +24,7 @@ pub mod run;
 pub mod source;
 pub mod spelling;
 pub mod text;
+pub mod typed;
 pub mod view_state;
 
 use std::ffi::OsString;

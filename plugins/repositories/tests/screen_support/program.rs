@@ -106,6 +106,20 @@ impl Private {
         p
     }
 
+    /// A program in the private `bin` folder that says `READY`, reads a line,
+    /// says it back as `GOT [the line]`, stays for a moment and ends.
+    pub fn listener(&self, name: &str) -> PathBuf {
+        let p = self.speaker(name, "");
+        let text = if cfg!(windows) {
+            "@set /p LINE=READY \r\n@echo GOT [%LINE%]\r\n@ping -n 3 127.0.0.1 >nul\r\n"
+        } else {
+            "#!/bin/sh\nprintf 'READY '\nread -r LINE\necho \"GOT [$LINE]\"\nsleep 2\n"
+        };
+        // Written over: the rights stay.
+        std::fs::write(&p, text).expect("script");
+        p
+    }
+
     /// The environment.
     pub fn env(&self) -> Vec<(String, OsString)> {
         let d = |s: &str| self.root.join(s).into_os_string();
