@@ -27,8 +27,10 @@ use crate::settings::{EditError, Settings};
 /// How long a message stays in the foot line.
 pub const MESSAGE_TIME: Duration = Duration::from_secs(4);
 /// How long the cursor rests on a row before its details are asked for
-/// (each asks git and may ask `gh`).
+/// (each may ask git, the audit log and `gh`).
 pub const REST: Duration = Duration::from_millis(120);
+/// Most repositories whose settings are looked at for the person's address.
+const ADDRESS_FROM: usize = 200;
 /// The least size the screen draws in.
 pub const LEAST: (u16, u16) = (60, 16);
 
@@ -154,6 +156,9 @@ pub enum Effect {
     ReadNotPlain(PathBuf, bool),
     /// Fill the detail side of the row in this folder.
     Details(PathBuf),
+    /// Find out whether git knows the person's address, from their own
+    /// settings or those of these repositories.
+    Address(Vec<PathBuf>),
     /// Fill the activity page.
     Activity(Option<PathBuf>, bool),
     /// Open something.
@@ -217,6 +222,10 @@ pub struct App {
     pub(super) activity: Option<Arc<Activity>>,
     activity_asked: Option<(Option<PathBuf>, bool)>,
     pub(super) everybody: bool,
+    /// Whether git knows the person's address; asked for when a finished
+    /// page has no commit of theirs.
+    pub(super) address_known: Option<bool>,
+    address_asked: bool,
     /// The day under the cursor (29 is today).
     pub(super) day: usize,
     pub(super) named: usize,
@@ -288,6 +297,8 @@ impl App {
             activity: None,
             activity_asked: None,
             everybody: false,
+            address_known: None,
+            address_asked: false,
             day: 29,
             named: 0,
             named_drawn: 0,
@@ -374,6 +385,26 @@ impl App {
         });
         let last = self.named_folders().len().saturating_sub(1);
         self.named = self.named.min(last);
+        let nothing = self.activity.as_ref().is_some_and(|a| {
+            a.complete && !a.everybody && a.commits_per_day.iter().all(|n| *n == 0)
+        });
+        if nothing && !self.address_asked {
+            self.address_asked = true;
+            let folders = self
+                .snap
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Repository)
+                .take(ADDRESS_FROM)
+                .map(|n| n.path.clone())
+                .collect();
+            self.effects.push(Effect::Address(folders));
+        }
+    }
+
+    /// Whether git knows the person's address.
+    pub fn set_address_known(&mut self, known: bool) {
+        self.address_known = Some(known);
     }
 
     /// The settings changed.
@@ -1281,6 +1312,8 @@ impl App {
         );
         if self.activity_asked.as_ref() != Some(&want) {
             self.activity_asked = Some(want.clone());
+            self.address_known = None;
+            self.address_asked = false;
             self.activity = None;
             self.named = 0;
             self.named_top = 0;

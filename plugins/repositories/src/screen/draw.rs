@@ -534,7 +534,14 @@ fn row(app: &App, c: &mut Canvas, i: usize, y: u16, cols: &Columns, hits: &mut H
     let room = name_end.saturating_sub(x);
     x = c.text(x, y, name_end, &cut_middle(&name, room), shade(style, pale));
     if row.hidden {
-        c.text(x + 1, y, name_end, "hidden", FAINT);
+        x = c.text(x + 1, y, name_end, "hidden", FAINT);
+    }
+    if let Some(aside) = aside(app, node) {
+        // Only where enough of it fits to be read.
+        let room = name_end.saturating_sub(x + 2);
+        if room >= 12 {
+            c.text(x + 2, y, name_end, &cut_middle(&aside, room), FAINT);
+        }
     }
     if node.kind == NodeKind::Location && node.children.is_empty() {
         let end = cols.others.last().map_or(name_end, |(_, _, e)| *e);
@@ -563,6 +570,24 @@ fn row(app: &App, c: &mut Canvas, i: usize, y: u16, cols: &Columns, hits: &mut H
             put(c, *x, y, *end, &spans);
         }
     }
+}
+
+/// What stands beside the name of a worktree that is not where it would be
+/// looked for: whose it is, or where it is.
+fn aside(app: &App, node: &Node) -> Option<String> {
+    let main = node.worktree_of.as_ref()?;
+    Some(if node.kind == NodeKind::Worktree {
+        app.shown_path(&node.path)
+    } else {
+        let name = main
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        format!(
+            "worktree of {}",
+            crabitty_core::status_bar::clip(&name, 200)
+        )
+    })
 }
 
 fn shade(s: OuterStyle, pale: bool) -> OuterStyle {
@@ -696,7 +721,8 @@ fn push(node: &Node, now_ms: u64, room: u16) -> Vec<Span> {
             }
             v
         }
-        None if matches!(r.head, HeadFact::Branch(_)) => vec![span("local", FAINT)],
+        // Not pushed, though there is somewhere to push it to.
+        None if r.not_pushed() => vec![span("local", hue(CYAN))],
         None => Vec::new(),
     }
 }
@@ -767,8 +793,8 @@ fn keys(app: &App) -> Vec<(&'static str, &'static str)> {
             .as_ref()
             .is_some_and(|r| matches!(r.read, ReadState::NotPlain(_)))
         {
-            v.push(("t", "read it once"));
-            v.push(("T", "trust it"));
+            v.push(("t", "read once"));
+            v.push(("T", "trust"));
         }
         v.push(("Enter", "shell"));
         v.push(("e", "editor"));

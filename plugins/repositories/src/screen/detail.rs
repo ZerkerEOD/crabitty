@@ -171,7 +171,13 @@ fn group(app: &App, node: &Node, w: &mut Writer) {
 
 fn repository(app: &App, node: &Node, r: &RepoFacts, details: Option<&Details>, w: &mut Writer) {
     if let Some(main) = &node.worktree_of {
-        w.say(&format!("Worktree of {}", app.shown_path(main)), FAINT);
+        let whose = if node.kind == NodeKind::Worktree {
+            "A worktree outside your locations, of"
+        } else {
+            "A worktree of a repository that is not in your locations,"
+        };
+        w.say(whose, FAINT);
+        w.say(&app.shown_path(main), FAINT);
     }
     w.lines.push(Line::default());
     branch(app, r, w);
@@ -276,7 +282,10 @@ fn read_state(app: &App, r: &RepoFacts, w: &mut Writer) {
             if !keys.is_empty() {
                 w.say(&format!("Its settings: {}", keys.join(", ")), PLAIN);
             }
-            w.line(vec![span("t", BOLD), span(" reads it once", PLAIN)]);
+            w.line(vec![
+                span("t", BOLD),
+                span(" reads it once; R reads it again", PLAIN),
+            ]);
             w.line(vec![
                 span("T", BOLD),
                 span(" trusts it until its settings change", PLAIN),
@@ -445,6 +454,7 @@ fn github(app: &App, node: &Node, details: Option<&Details>, w: &mut Writer) {
     let name = || vec![span(repo.clone(), FAINT)];
     match details.and_then(|d| d.github.as_ref()) {
         None if !app.settings.github => {}
+        Some(GithubFacts::Not(why)) if why.is_empty() => {}
         None => {
             w.heading("GitHub", name());
             w.say("Asking\u{2026}", FAINT);

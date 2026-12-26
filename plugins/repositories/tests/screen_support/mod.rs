@@ -369,6 +369,8 @@ pub struct FakeOutside {
     pub answer: Mutex<Result<(), String>>,
     /// What an edit of the locations answers.
     pub edit: Mutex<Result<(), EditError>>,
+    /// Whether git knows the person's address.
+    pub address: Mutex<bool>,
 }
 
 impl Outside for FakeOutside {
@@ -388,6 +390,9 @@ impl Outside for FakeOutside {
     }
     fn settings(&self) -> (Settings, Vec<String>) {
         (lock(&self.settings).clone(), Vec::new())
+    }
+    fn knows_address(&self, _: &[PathBuf]) -> bool {
+        *lock(&self.address)
     }
 }
 
@@ -506,6 +511,7 @@ impl Screen {
             commands: Mutex::new(Vec::new()),
             answer: Mutex::new(Ok(())),
             edit: Mutex::new(Ok(())),
+            address: Mutex::new(true),
         });
         let (keys, from) = channel();
         // The answer that ends the probe: a terminal that names nothing it

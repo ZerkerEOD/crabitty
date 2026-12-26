@@ -667,22 +667,70 @@ fn wait_passing_on(mut child: Command, keys: bool) -> io::Result<(ExitStatus, i3
     Ok((status?, first.load(Ordering::Acquire)))
 }
 
+/// Makes this process's group the terminal's foreground group again when a
+/// child left another one there: a shell with job control gives the
+/// terminal back when it ends by itself, not when it is killed. Without
+/// this, the next change of the terminal's settings would stop us.
+///
+/// The system lets a process in the background do this only while it
+/// ignores `SIGTTOU`, which this crate cannot ask for itself (it has no
+/// `unsafe`). A shell can, and what is ignored stays ignored over an
+/// `exec`: so `/bin/sh` ignores it and becomes `foreground`, a program that
+/// calls [`take_foreground`] in our process group.
+#[cfg(unix)]
+fn take_back_foreground(foreground: &Command) {
+    if in_foreground() {
+        return;
+    }
+    let _ = Command::new("/bin/sh")
+        .args(["-c", "trap '' TTOU; exec \"$@\"", "sh"])
+        .arg(foreground.get_program())
+        .args(foreground.get_args())
+        .env_remove(guarded_variable())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Whether this process's group has the terminal; true when the terminal
+/// does not say.
+#[cfg(unix)]
+fn in_foreground() -> bool {
+    rustix::termios::tcgetpgrp(io::stdin()).map_or(true, |g| g == rustix::process::getpgrp())
+}
+
+/// Makes this process's group the terminal's foreground group (standard
+/// input). For the short process [`run_between`] starts; anywhere else a
+/// process in the background would be stopped by it. Nothing on systems
+/// without process groups.
+///
+/// # Errors
+/// Standard input is not this session's terminal.
+pub fn take_foreground() -> io::Result<()> {
+    #[cfg(unix)]
+    rustix::termios::tcsetpgrp(io::stdin(), rustix::process::getpgrp())?;
+    Ok(())
+}
+
 /// Runs `child` on the terminal as it is, waits for it, and puts the
 /// terminal's settings back if it left others: what a guardian does with
 /// another program between two runs of its own screen. The child does not
-/// inherit [`guarded_variable`]. Ctrl+C, Ctrl+Break and Ctrl+\ reach the
-/// child and leave this process alone; on Unix a `SIGTERM` or `SIGHUP` is
+/// inherit [`guarded_variable`]. `foreground` starts this program again to
+/// call [`take_foreground`], when the child left the terminal to another
+/// process group. Ctrl+C, Ctrl+Break and Ctrl+\ reach the child and leave this process alone; on Unix a `SIGTERM` or `SIGHUP` is
 /// passed on, and once the child ended this process dies by it.
 ///
 /// # Errors
 /// The settings cannot be read, the signals cannot be watched, or the
 /// child cannot be started.
-pub fn run_between(mut child: Command) -> io::Result<ExitStatus> {
+pub fn run_between(mut child: Command, foreground: &Command) -> io::Result<ExitStatus> {
     let settings = Settings::get()?;
     child.env_remove(guarded_variable());
     #[cfg(unix)]
     {
         let ended = wait_passing_on(child, true);
+        // Before the settings: from the background they would stop us.
+        take_back_foreground(foreground);
         let _ = settings.apply();
         let (status, sig) = ended?;
         if sig != 0 {
@@ -693,6 +741,9 @@ pub fn run_between(mut child: Command) -> io::Result<ExitStatus> {
     #[cfg(windows)]
     {
         use crabitty_pty::console::{self, CtrlEvent};
+        // A console has no foreground group: every process attached to it
+        // may read and set it, however the child ended.
+        let _ = foreground;
         console::on_ctrl(Box::new(|ev| matches!(ev, CtrlEvent::C | CtrlEvent::Break)))?;
         let ended = child.spawn().and_then(|mut c| c.wait());
         let _ = settings.apply();
@@ -700,6 +751,7 @@ pub fn run_between(mut child: Command) -> io::Result<ExitStatus> {
     }
     #[cfg(not(any(unix, windows)))]
     {
+        let _ = foreground;
         let ended = child.status();
         let _ = settings.apply();
         ended

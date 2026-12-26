@@ -27,7 +27,7 @@ pub mod view_state;
 
 use std::ffi::OsString;
 use std::io::IsTerminal as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ use crabitty_tui::app::run::Io;
 use crabitty_tui::app::{status, term};
 use crabitty_tui::probe::ProbeContext;
 
-use args::{Args, INNER};
+use args::{Args, FOREGROUND, INNER};
 use request::{Back, Request};
 use run::{Outcome, Parts};
 
@@ -51,6 +51,12 @@ const FOLDER: &str = "repositories";
 /// Runs the screen role. `args` are the arguments after `screen`:
 /// `[--at FOLDER] [--page activity]`, and the guardian's own inner word.
 pub fn main(args: Vec<OsString>) -> ExitCode {
+    if args.len() == 1 && args[0] == FOREGROUND {
+        return match term::take_foreground() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let parsed = match args::parse(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -124,7 +130,7 @@ fn guardian(args: &[OsString]) -> ExitCode {
             return ExitCode::from(term::passed_on(&status));
         }
         back = Some(match Request::take(&file) {
-            Ok(r) => here(r),
+            Ok(r) => here(r, &exe),
             Err(e) => Back {
                 note: Some(format!(
                     "The program was not started. {}",
@@ -138,15 +144,17 @@ fn guardian(args: &[OsString]) -> ExitCode {
 
 /// Runs one request on the clean terminal; returns where the screen comes
 /// back to and what it says there.
-fn here(r: Request) -> Back {
+fn here(r: Request, exe: &Path) -> Back {
     let mut cmd = Command::new(&r.program);
     cmd.args(&r.args).current_dir(&r.dir);
+    let mut foreground = Command::new(exe);
+    foreground.args([SCREEN_WORD, FOREGROUND]);
     let mut back = r.back;
     let name = PathBuf::from(&r.program)
         .file_stem()
         .map(|n| text::cut_end(&n.to_string_lossy(), 40))
         .unwrap_or_default();
-    back.note = match term::run_between(cmd) {
+    back.note = match term::run_between(cmd, &foreground) {
         Ok(s) if s.success() || r.shell => None,
         Ok(s) => Some(match s.code() {
             Some(c) => format!("{name} ended with exit code {c}."),
@@ -180,7 +188,7 @@ fn inner(args: Args) -> ExitCode {
     };
     let parts = Parts {
         source: Box::new(|settings, wake| Box::new(Store::start(settings, wake))),
-        outside: Arc::new(outside::System),
+        outside: Arc::new(outside::System { folder: folder() }),
         watch: Box::new(settings::watch),
         openers: open::Openers {
             product: Product::find(),

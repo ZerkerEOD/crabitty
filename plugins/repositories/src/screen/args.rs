@@ -10,6 +10,10 @@ use super::request::Back;
 /// the file for a request.
 pub const INNER: &str = "inner";
 
+/// The word with which the guardian starts this program for a moment to take
+/// the terminal back from a program that was killed.
+pub const FOREGROUND: &str = "foreground";
+
 /// What was asked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
