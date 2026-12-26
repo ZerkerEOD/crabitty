@@ -655,6 +655,34 @@ impl PaneAccess for PaneRegistry {
         }))
     }
 
+    /// The folder is read from the pane's engine with the host part of the
+    /// report, and used only when that names this computer and the pane
+    /// runs here or in this account's own session daemon.
+    fn pane_folder(&self, pane: PaneId) -> Option<crate::plugins::PaneFolder> {
+        use crate::plugins::{PaneFolder, PanePlace, ServiceLink};
+        match self.pane_place(pane)? {
+            PanePlace::Here => {}
+            PanePlace::Session(s) if s.link == ServiceLink::ThisService => {}
+            PanePlace::Session(_) => return Some(PaneFolder::Elsewhere),
+            PanePlace::Unknown => return Some(PaneFolder::Unknown),
+        }
+        let h = self.handle(pane)?;
+        let reported = h
+            .terminal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .working_directory()
+            .cloned();
+        let Some(reported) = reported else {
+            return Some(PaneFolder::Unknown);
+        };
+        let ours = crate::TerminalWindow::computer_name().unwrap_or_default();
+        Some(
+            crate::integration::validated_cwd(&reported, &ours)
+                .map_or(PaneFolder::Elsewhere, PaneFolder::Here),
+        )
+    }
+
     fn writable(&self, pane: PaneId) -> bool {
         let i = self.lock();
         i.handles

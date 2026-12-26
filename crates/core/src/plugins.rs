@@ -803,6 +803,20 @@ pub struct ServicePane {
     pub tmux: bool,
 }
 
+/// The folder a pane reported, as [`PaneAccess::pane_folder`] answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneFolder {
+    /// A folder that exists on this computer, of a pane that runs on it
+    /// under this account.
+    Here(std::path::PathBuf),
+    /// The pane reported none, or it is not known (yet) where it runs.
+    Unknown,
+    /// The pane runs on another computer or under another account, the
+    /// folder it reported names another computer, or there is no such
+    /// folder on this one.
+    Elsewhere,
+}
+
 /// Where a pane runs (`sessions3.place`), as [`PaneAccess::pane_place`]
 /// answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1226,6 +1240,8 @@ pub enum StatusIcon {
     Bell,
     /// A magnifier.
     Search,
+    /// A line with a fork: a branch (named through `ui3` only).
+    Branch,
 }
 
 /// A contributed profile (`docs/specs/plugins.md` 9.4; the
@@ -1619,6 +1635,11 @@ pub enum PluginRequest {
         window: Option<WindowId>,
         /// 0 tab, 1 split right, 2 split down, 3 window.
         placement: u8,
+        /// The program is the plugin's own (`own-program.open`): `argv[0]`
+        /// is a path of this computer. It is never handed to a session
+        /// that runs elsewhere (another computer, another account, tmux):
+        /// a window showing one opens a new window of this computer for it.
+        own: bool,
     },
     /// Open a pane that connects with ssh (`terminal3.open-ssh`, plugin
     /// API 1.6; checked by the host: the capability, the alias, the texts,
@@ -1951,6 +1972,16 @@ pub trait PaneAccess: Send + Sync {
             .iter()
             .any(|p| p.pane == pane)
             .then_some(PanePlace::Here)
+    }
+
+    /// The folder `pane` last reported, when it is one of this computer;
+    /// `None` when there is no such pane. A pane that runs `ssh` is a pane
+    /// of this computer whose report names another one, which only the
+    /// report's host part tells, so an implementation that does not keep
+    /// that part answers [`PaneFolder::Unknown`], the default. Called on
+    /// plugin threads: it may look at the folder on disk.
+    fn pane_folder(&self, pane: PaneId) -> Option<PaneFolder> {
+        self.pane_place(pane).map(|_| PaneFolder::Unknown)
     }
 
     /// Whether plugins may write to `pane` (`pty.write`): not to a pane of
