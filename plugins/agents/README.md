@@ -183,27 +183,12 @@ word only, and keeps it only when it names an agent; at most 30 such commands ar
 minute. A command without a folder of this computer (typed over ssh) is no run of this one.
 `scrollback.read` is not used by the plugin's code yet.
 
-A plugin that reads a pane and types into it can be steered by what it reads: text on a screen
-can ask whoever reads it to type it. The session daemon guards against text that comes straight
-back:
-
-- for one minute after the daemon hands the plugin a row, a command line, a folder, a pane title
-  or a line of output, it remembers that text. It keeps at most 512 such lines per session, only
-  lines of 16 bytes or more that contain a space, and the same memory holds the text it gave to
-  programs that control the session. Text no plugin or program received is not remembered;
-- a write of the plugin (`pty.write`) that contains one of those lines is held, not written. The
-  daemon logs it as held and asks the person at the session who was active most recently, with
-  the same question programs get: the exact bytes, the plugin's name from this manifest and the
-  pane the text came from, without "Allow for this session". Only "Allow once" writes it. With
-  nobody to ask, a denial, no answer within a minute, or during the pause after three denials in
-  a row (30 seconds, doubling up to 10 minutes, counted per plugin), nothing is written and the
-  call returns an error;
-- a write that repeats nothing goes through as before;
-- every read and every write is in the daemon's access log (`plugin_read`, summed per pane and
-  minute; `plugin_write`, written before the bytes reach the pane).
-
-The guard cannot be turned off for this plugin. It catches only text sent back exactly as it was
-read: a reworded, split or older line passes, and then only the `pty.write` grant stands.
+A plugin that reads a pane and types into it can be steered by what it reads: text on a screen can ask
+whoever reads it to type it. The session daemon types what a plugin sends at once, also when it
+repeats what the plugin was shown; nobody is asked. What stands against that is that this plugin types
+only a prompt a client with full rights sent, and that every read and every write is in the daemon's
+access log (`plugin_read`, summed per pane and minute; `plugin_write`, written before the bytes reach
+the pane).
 
 ## Corrections to spec 17.8
 

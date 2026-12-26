@@ -20,12 +20,13 @@ activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onChannel:ru
 # fs.write is used only by "install hooks" after the user confirmed the diff.
 # terminal.commands tells when a command starts and ends in a pane: only
 # the name of its program is looked at, and kept only when it is an agent.
-# scrollback.read lets it read a pane's rows; a write that repeats text it (or any program) was just
-# shown is held for a person by the session daemon (see the README).
+# scrollback.read lets it read a pane's rows. Every read and every write is
+# in the session daemon's access log (see the README).
 # processes.list tells which agents run now (process id, start time, folder
 # and parents of your own programs of these names, never their arguments;
-# npm names opencode's program `opencode.exe` on every system): an agent is listed as running only while its program
-# runs, in a pane or in another terminal.
+# npm names opencode's program `opencode.exe` on every system): an agent is
+# listed as running only while its program runs, in a pane or in another
+# terminal.
 capabilities = [
   "terminal.info",
   "terminal.processes",
