@@ -149,12 +149,22 @@ mod mac {
 
     /// Does `open` and waits for a tab with the screen on the repository;
     /// then leaves the screen with its own key and waits for the tab to go.
-    /// The line says: the screen came, it went, and what the tab showed.
+    /// The line says: the screen came, it went, what the tab showed, and
+    /// what the plugin's item in the strip said meanwhile (an opening that
+    /// was refused is told there for eight seconds, the reason in its
+    /// tooltip).
     fn screen_from(name: &str, key: u64, open: impl FnOnce()) {
         let tabs = window(key).map_or(0, |w| w.tabs);
         open();
         let mut last = WindowFacts::default();
+        let mut said: Vec<(String, String, String)> = Vec::new();
         let came = wait(Duration::from_secs(60), || {
+            for (plugin, text, tip, action) in strip(key).items {
+                let item = (text, tip, action);
+                if plugin == ID && said.len() < 8 && !said.contains(&item) {
+                    said.push(item);
+                }
+            }
             last = window(key).unwrap_or_default();
             last.tabs == tabs + 1
                 && last.rows.iter().any(|r| r.contains("BRANCH"))
@@ -180,7 +190,7 @@ mod mac {
         say(
             name,
             format!(
-                "{came} {went} tabs={tabs}->{} banner={:?} rows={rows:?}",
+                "{came} {went} tabs={tabs}->{} banner={:?} items={said:?} rows={rows:?}",
                 last.tabs, last.banner
             ),
         );
@@ -331,19 +341,27 @@ mod mac {
         screen_from("by_entry", key, || {
             on_main(move || pt::perform(key, &format!("{ID}.open")));
         });
-        let mut at = None;
-        wait(Duration::from_secs(20), || {
-            at = mark(&strip(key));
-            at.is_some()
+        // The item settles after the tabs came and went (it may go and come
+        // back): it is pressed once it stood still for longer than that, as
+        // a person presses what they see.
+        let mut stood: Option<((f64, f64), Instant)> = None;
+        let still = wait(Duration::from_secs(30), || {
+            match (mark(&strip(key)), stood) {
+                (Some(at), Some((was, since))) if at == was => {
+                    since.elapsed() >= Duration::from_secs(2)
+                }
+                (at, _) => {
+                    stood = at.map(|at| (at, Instant::now()));
+                    false
+                }
+            }
         });
-        match at {
-            Some((x, y)) => screen_from("by_mark", key, || {
-                testing::later(move || {
-                    testing::click(key, x, y, false);
-                });
-            }),
-            None => say("by_mark", "false false no branch in the strip"),
-        }
+        let mut press = testing::PillPress::default();
+        screen_from("by_mark", key, || {
+            press = on_main(move || testing::press_pill(key, BRANCH));
+        });
+        say("mark_press", format!("still={still} {press:?}"));
+        say("strip_after", format!("{:?}", strip(key)));
 
         // The window made narrower step by step: before the branch has no
         // room at all, it is drawn cut, and still found by its tooltip.
@@ -610,10 +628,15 @@ mod mac {
                 ("by_entry", "the entries' action opens"),
                 ("by_mark", "a press on the branch opens"),
             ] {
+                let press = if key == "by_mark" {
+                    format!("\n    {}\n    after: {}", g("mark_press"), g("strip_after"))
+                } else {
+                    String::new()
+                };
                 check(
                     &format!("{what} the screen on the repository in a tab, which goes with it"),
                     g(key).starts_with("true true "),
-                    g(key),
+                    &format!("{}{press}", g(key)),
                 );
             }
             check(

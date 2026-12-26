@@ -598,10 +598,13 @@ pub struct StripStatus {
     /// Each pill that found room: its whole text and the text drawn, which
     /// is cut where the strip is short.
     pub drawn: Vec<(String, String)>,
-    /// Each pill that found room: its tooltip and a point on it, physical
+    /// Each pill that found room: its tooltip and its middle, physical
     /// pixels, from the left.
     pub places: Vec<(String, f64, f64)>,
-    /// A point on the button beside "new tab" that opens its menu.
+    /// The plugins' items as the window shows them now, with or without
+    /// room for them: plugin, text, tooltip and the action a press runs.
+    pub items: Vec<(String, String, String, String)>,
+    /// The middle of the button beside "new tab" that opens its menu.
     pub new_tab_menu: Option<(f64, f64)>,
 }
 
@@ -612,7 +615,6 @@ pub fn strip_status(key: u64) -> Option<StripStatus> {
     use crabitty_core::chrome::ChromeHit;
     window::with_shell(key, |s| {
         let t = s.terminal()?;
-        let g = t.geometry();
         let model = t.chrome_model();
         let layout = t.strip_layout();
         let mut out = StripStatus {
@@ -636,27 +638,84 @@ pub fn strip_status(key: u64) -> Option<StripStatus> {
                 .collect(),
             ..StripStatus::default()
         };
-        let mut seen = Vec::new();
-        for x in (0..g.surface.width).step_by(4) {
-            for y in (0..g.surface.height.min(120)).step_by(4) {
-                let (x, y) = (f64::from(x), f64::from(y));
-                let hit = t.chrome_hit(x, y);
-                match hit {
-                    ChromeHit::Status(_) if !seen.contains(&hit) => {
-                        seen.push(hit);
-                        let tip = t.chrome_tooltip(hit).unwrap_or_default();
-                        out.places.push((tip, x + 2.0, y + 2.0));
-                    }
-                    ChromeHit::ProfileMenu if out.new_tab_menu.is_none() => {
-                        out.new_tab_menu = Some((x + 2.0, y + 2.0));
-                    }
-                    _ => {}
-                }
+        // From the boxes of one layout: asking what is at every point of
+        // the strip lays it out each time, which held the main thread for
+        // over a second on a runner.
+        let middle = |r: crabitty_core::layout::Rect| {
+            (
+                f64::from(r[0]) + f64::from(r[2]) / 2.0,
+                f64::from(r[1]) + f64::from(r[3]) / 2.0,
+            )
+        };
+        for (_, area) in &layout.status {
+            let (x, y) = middle(*area);
+            let hit = t.chrome_hit(x, y);
+            if matches!(hit, ChromeHit::Status(_)) {
+                let tip = t.chrome_tooltip(hit).unwrap_or_default();
+                out.places.push((tip, x, y));
             }
         }
+        out.places.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (x, y) = middle(layout.profile_menu);
+        if t.chrome_hit(x, y) == ChromeHit::ProfileMenu {
+            out.new_tab_menu = Some((x, y));
+        }
+        out.items = t
+            .plugin_status()
+            .into_iter()
+            .map(|i| {
+                let action = i.action.map(|a| a.as_str().to_owned());
+                (
+                    i.plugin,
+                    i.text,
+                    i.tooltip.unwrap_or_default(),
+                    action.unwrap_or_default(),
+                )
+            })
+            .collect();
         Some(out)
     })
     .flatten()
+}
+
+/// A press on a pill of the strip ([`press_pill`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PillPress {
+    /// The strip just before the press.
+    pub strip: StripStatus,
+    /// Where it was pressed, physical pixels; `None` without such a pill.
+    pub at: Option<(f64, f64)>,
+    /// What the window says is at that point just before the press.
+    pub hit: String,
+    /// The press and the release were handed to the view.
+    pub pressed: bool,
+}
+
+/// Clicks ([`click`]) the pill of window `key`'s strip whose tooltip holds
+/// `tip`, in its middle. It is looked for and pressed in one turn of the
+/// main thread, so nothing can move it or take it away in between. Call on
+/// the main thread.
+pub fn press_pill(key: u64, tip: &str) -> PillPress {
+    let strip = strip_status(key).unwrap_or_default();
+    let at = strip
+        .places
+        .iter()
+        .find(|(t, ..)| t.contains(tip))
+        .map(|(_, x, y)| (*x, *y));
+    let mut out = PillPress {
+        strip,
+        at,
+        ..PillPress::default()
+    };
+    if let Some((x, y)) = at {
+        out.hit = window::with_shell(key, |s| {
+            s.terminal().map(|t| format!("{:?}", t.chrome_hit(x, y)))
+        })
+        .flatten()
+        .unwrap_or_default();
+        out.pressed = click(key, x, y, false).is_some();
+    }
+    out
 }
 
 /// The virtual key code of a lower-case letter, a digit or a space on an
