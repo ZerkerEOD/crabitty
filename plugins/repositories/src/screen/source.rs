@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::model::{Activity, Details, NodeId, Shared};
+use crate::model::{Activity, Details, Shared};
 use crate::settings::Settings;
 use crate::store::Store;
 
@@ -23,8 +23,8 @@ pub trait Source {
     fn read_all_again(&self);
     /// Reads a repository that has settings of its own.
     fn read_not_plain(&self, folder: &Path, always: bool);
-    /// Asks for the detail side of a row.
-    fn want_details(&self, node: NodeId);
+    /// Asks for the detail side of the row in this folder.
+    fn want_details(&self, folder: &Path);
     /// The details asked for last.
     fn details(&self) -> Option<Arc<Details>>;
     /// Asks for the activity page.
@@ -52,8 +52,8 @@ impl Source for Store {
     fn read_not_plain(&self, folder: &Path, always: bool) {
         Store::read_not_plain(self, folder, always);
     }
-    fn want_details(&self, node: NodeId) {
-        Store::want_details(self, node);
+    fn want_details(&self, folder: &Path) {
+        Store::want_details(self, folder);
     }
     fn details(&self) -> Option<Arc<Details>> {
         Store::details(self)

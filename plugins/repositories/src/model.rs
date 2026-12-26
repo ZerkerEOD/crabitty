@@ -126,7 +126,8 @@ pub struct RepoFacts {
     pub last_fetch_ms: Option<u64>,
     /// `owner/name` when `origin` is on github.com.
     pub github: Option<String>,
-    /// Whether it has a remote the current branch follows.
+    /// Whether it has a remote called `origin`, or the current branch
+    /// follows a branch of a remote.
     pub has_remote: bool,
     /// The background fetch.
     pub fetch: FetchState,

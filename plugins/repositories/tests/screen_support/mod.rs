@@ -128,6 +128,7 @@ impl Tree {
             children: Vec::new(),
             repo: matches!(kind, NodeKind::Repository | NodeKind::Worktree).then(facts),
             worktree_of: None,
+            missing: false,
             runs: Vec::new(),
             last_command_ms: None,
             last_used_ms: None,
@@ -344,12 +345,8 @@ impl Source for FakeSource {
     fn read_not_plain(&self, folder: &Path, always: bool) {
         lock(&self.0).not_plain.push((folder.to_owned(), always));
     }
-    fn want_details(&self, node: NodeId) {
-        let mut a = lock(&self.0);
-        let path = a.snapshot.as_ref().expect("a snapshot").nodes[node as usize]
-            .path
-            .clone();
-        a.want_details.push(path);
+    fn want_details(&self, folder: &Path) {
+        lock(&self.0).want_details.push(folder.to_owned());
     }
     fn details(&self) -> Option<Arc<Details>> {
         lock(&self.0).details.clone()

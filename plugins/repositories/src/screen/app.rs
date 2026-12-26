@@ -152,8 +152,8 @@ pub enum Effect {
     ReadAgain,
     /// Read a repository with settings of its own.
     ReadNotPlain(PathBuf, bool),
-    /// Fill the detail side.
-    Details(NodeId),
+    /// Fill the detail side of the row in this folder.
+    Details(PathBuf),
     /// Fill the activity page.
     Activity(Option<PathBuf>, bool),
     /// Open something.
@@ -339,7 +339,7 @@ impl App {
             if let Some(n) = rows::get(&self.snap, *r)
                 && n.children.is_empty()
             {
-                self.missing.insert(n.path.clone(), !n.path.is_dir());
+                self.missing.insert(n.path.clone(), n.missing);
             }
         }
         self.rebuild();
@@ -404,9 +404,9 @@ impl App {
         if self.details_due.is_some_and(|d| d <= now) {
             self.details_due = None;
             if self.detail_shown()
-                && let Some(n) = self.current().map(|n| n.id)
+                && let Some(folder) = self.current().map(|n| n.path.clone())
             {
-                self.effects.push(Effect::Details(n));
+                self.effects.push(Effect::Details(folder));
             }
         }
     }

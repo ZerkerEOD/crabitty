@@ -419,8 +419,8 @@ impl Loop {
                 Effect::Focus(on) => source.set_focused(on),
                 Effect::ReadAgain => source.read_all_again(),
                 Effect::ReadNotPlain(folder, always) => source.read_not_plain(&folder, always),
-                Effect::Details(node) => {
-                    source.want_details(node);
+                Effect::Details(folder) => {
+                    source.want_details(&folder);
                     app.set_details(source.details());
                 }
                 Effect::Activity(scope, everybody) => {
