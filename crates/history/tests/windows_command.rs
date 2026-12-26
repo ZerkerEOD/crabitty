@@ -8,9 +8,10 @@
 //!
 //! The log is written into the private data folder by the audit log's own
 //! recorder, as a window writes it (`common::write_log`). The audit
-//! plugin itself is not run here: no test starts a service plugin inside
-//! a session daemon on Windows yet (`local_e2e.rs`, which does, stages
-//! the plugin the Unix way and runs on Linux and macOS only), and the
+//! plugin itself is not run here (`local_e2e.rs`, which runs it, stages
+//! the plugin the Unix way and runs on Linux and macOS only; a service
+//! plugin inside a session daemon on Windows is run by
+//! `crates/session/tests/windows_panes.rs`), and the
 //! window's own test (`shells/windows/tests/history_e2e.rs`) records a
 //! command with the real plugin. No daemon runs: a search never starts
 //! one, and the daemon's log is read from its folder, which is empty.
